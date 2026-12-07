@@ -11,7 +11,7 @@
   `lsblk -o NAME,PATH,SIZE,MODEL,TRAN,MOUNTPOINTS` <br>
   Unmount its mounted partitions, then open the Linux terminal and use the following command: <br>
   `dd bs=4M if=path/to/archlinux-version-x86_64.iso of=/dev/sdx conv=fsync oflag=direct status=progress` - **_Restore the USB drive :_** After you have used the bootable USB flash drive, you need to restore it back to its normal not-bootable state
-  `sudo wipefs --all /dev/sdX`br
+  `sudo wipefs --all /dev/sdX` 
   After that create a new partition on it: <br>
   `fdisk /dev/sdX`
 - #### Firmware / BIOS settings
@@ -1122,7 +1122,7 @@ sudo pacman -S --needed gnome-themes-extra
 ```
 
 ```bash
-yay -S yaru-icon-theme
+yay -S yaru-icon-theme yaru-gtk-theme
 ```
 
 And sets these gsettings values :

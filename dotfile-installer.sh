@@ -396,7 +396,7 @@ PACKAGES=(
     "9|photocraft-bin|aur|An open-source, clean-room reimplementation of Adobe Photoshop in pure Rust||"
 
     # Install Flatpack and gearlevel to install appimages by drag and drop
-    "9|flatpack|pacman|Linux application sandboxing and distribution framework||command:flatpak install flathub it.mijorus.gearlever|"
+    "9|flatpak|pacman|Linux application sandboxing and distribution framework||command:flatpak install flathub it.mijorus.gearlever|"
 )
 
 
