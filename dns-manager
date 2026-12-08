@@ -1,0 +1,346 @@
+#!/usr/bin/env bash
+
+# ==========================================
+# NetworkManager DNS Manager
+# Arch Linux / Hyprland
+# ==========================================
+
+set -Eeuo pipefail
+
+# Colors
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+YELLOW='\033[1;33m'
+RED='\033[0;31m'
+RESET='\033[0m'
+
+info()    { echo -e "${BLUE}[INFO]${RESET} $*"; }
+success() { echo -e "${GREEN}[OK]${RESET} $*"; }
+warn()    { echo -e "${YELLOW}[!]${RESET} $*"; }
+error()   { echo -e "${RED}[ERROR]${RESET} $*" >&2; }
+
+# ==========================================
+# Dependency checks
+# ==========================================
+
+if ! command -v nmcli >/dev/null 2>&1; then
+    error "NetworkManager (nmcli) is not installed."
+    exit 1
+fi
+
+if ! systemctl is-active --quiet NetworkManager; then
+    error "NetworkManager is not running."
+    exit 1
+fi
+
+# ==========================================
+# Detect active connections
+# ==========================================
+
+mapfile -t ACTIVE_UUIDS < <(
+    nmcli -t -f UUID connection show --active
+)
+
+if ((${#ACTIVE_UUIDS[@]} == 0)); then
+    error "No active NetworkManager connections found."
+    exit 1
+fi
+
+VPN_CONNECTIONS=()
+PHYSICAL_CONNECTIONS=()
+
+for UUID in "${ACTIVE_UUIDS[@]}"; do
+
+    TYPE=$(nmcli -g connection.type connection show uuid "$UUID")
+    NAME=$(nmcli -g connection.id connection show uuid "$UUID")
+
+    case "$TYPE" in
+        vpn|wireguard)
+            VPN_CONNECTIONS+=("$UUID")
+            ;;
+        802-3-ethernet|802-11-wireless)
+            PHYSICAL_CONNECTIONS+=("$UUID")
+            ;;
+    esac
+
+done
+
+# ==========================================
+# Header
+# ==========================================
+
+echo
+echo -e "${GREEN}========================================${RESET}"
+echo -e "${GREEN}       NetworkManager DNS Manager       ${RESET}"
+echo -e "${GREEN}========================================${RESET}"
+echo
+
+# ==========================================
+# Show VPN connections
+# ==========================================
+
+if ((${#VPN_CONNECTIONS[@]} > 0)); then
+
+    warn "Active VPN connections detected:"
+
+    for UUID in "${VPN_CONNECTIONS[@]}"; do
+        NAME=$(nmcli -g connection.id connection show uuid "$UUID")
+        echo "  - $NAME"
+    done
+
+    info "VPN connections will not be modified."
+
+else
+    info "No active VPN connections detected."
+fi
+
+# ==========================================
+# Physical connection detection
+# ==========================================
+
+if ((${#PHYSICAL_CONNECTIONS[@]} == 0)); then
+    error "No active Wi-Fi or Ethernet connection found."
+    exit 1
+fi
+
+echo
+info "Active physical connections:"
+echo
+
+for i in "${!PHYSICAL_CONNECTIONS[@]}"; do
+
+    UUID="${PHYSICAL_CONNECTIONS[$i]}"
+
+    NAME=$(nmcli -g connection.id connection show uuid "$UUID")
+    TYPE=$(nmcli -g connection.type connection show uuid "$UUID")
+
+    case "$TYPE" in
+        802-3-ethernet) TYPE_NAME="Ethernet" ;;
+        802-11-wireless) TYPE_NAME="Wi-Fi" ;;
+        *) TYPE_NAME="$TYPE" ;;
+    esac
+
+    echo "$((i+1))) $NAME ($TYPE_NAME)"
+
+done
+
+echo
+
+# ==========================================
+# Select connection
+# ==========================================
+
+if ((${#PHYSICAL_CONNECTIONS[@]} == 1)); then
+
+    CONNECTION_UUID="${PHYSICAL_CONNECTIONS[0]}"
+
+    info "Automatically selected: $(nmcli -g connection.id connection show uuid "$CONNECTION_UUID")"
+
+else
+
+    while true; do
+
+        read -rp "Select connection [1-${#PHYSICAL_CONNECTIONS[@]}]: " CHOICE
+
+        if [[ "$CHOICE" =~ ^[0-9]+$ ]] &&
+           (( CHOICE >= 1 && CHOICE <= ${#PHYSICAL_CONNECTIONS[@]} )); then
+
+            CONNECTION_UUID="${PHYSICAL_CONNECTIONS[$((CHOICE-1))]}"
+            break
+
+        fi
+
+        warn "Invalid selection. Try again."
+
+    done
+
+fi
+
+CONNECTION=$(nmcli -g connection.id connection show uuid "$CONNECTION_UUID")
+
+# ==========================================
+# DNS provider selection
+# ==========================================
+
+echo
+echo "========================================"
+echo "Choose DNS provider:"
+echo "========================================"
+echo
+echo "1) Cloudflare"
+echo "2) Google"
+echo "3) Quad9"
+echo "4) Custom DNS"
+echo "5) Restore automatic DNS (DHCP)"
+echo
+
+read -rp "Provider [1-5]: " PROVIDER
+
+case "$PROVIDER" in
+
+    1)
+        DNS4="1.1.1.1 1.0.0.1"
+        DNS6="2606:4700:4700::1111 2606:4700:4700::1001"
+        PROVIDER_NAME="Cloudflare"
+        ;;
+
+    2)
+        DNS4="8.8.8.8 8.8.4.4"
+        DNS6="2001:4860:4860::8888 2001:4860:4860::8844"
+        PROVIDER_NAME="Google"
+        ;;
+
+    3)
+        DNS4="9.9.9.9 149.112.112.112"
+        DNS6="2620:fe::fe 2620:fe::9"
+        PROVIDER_NAME="Quad9"
+        ;;
+
+    4)
+        PROVIDER_NAME="Custom"
+
+        read -rp "Enter IPv4 DNS (space separated): " DNS4
+        read -rp "Enter IPv6 DNS (space separated): " DNS6
+        ;;
+
+    5)
+        PROVIDER_NAME="Automatic DHCP"
+        DNS4=""
+        DNS6=""
+        ;;
+
+    *)
+        error "Invalid provider."
+        exit 1
+        ;;
+
+esac
+
+# ==========================================
+# IP protocol selection
+# ==========================================
+
+echo
+echo "========================================"
+echo "Choose IP protocol:"
+echo "========================================"
+echo
+echo "1) IPv4 only"
+echo "2) IPv6 only"
+echo "3) Both IPv4 and IPv6"
+echo
+
+read -rp "Selection [1-3]: " FAMILY
+
+case "$FAMILY" in
+    1) FAMILIES=("4") ;;
+    2) FAMILIES=("6") ;;
+    3) FAMILIES=("4" "6") ;;
+    *)
+        error "Invalid IP protocol selection."
+        exit 1
+        ;;
+esac
+
+# ==========================================
+# Validate custom DNS
+# ==========================================
+
+if [[ "$PROVIDER" == "4" ]]; then
+
+    for family in "${FAMILIES[@]}"; do
+
+        if [[ "$family" == "4" && -z "$DNS4" ]]; then
+            error "IPv4 DNS cannot be empty."
+            exit 1
+        fi
+
+        if [[ "$family" == "6" && -z "$DNS6" ]]; then
+            error "IPv6 DNS cannot be empty."
+            exit 1
+        fi
+
+    done
+
+fi
+
+# ==========================================
+# Confirm changes
+# ==========================================
+
+echo
+echo "========================================"
+echo "Connection : $CONNECTION"
+echo "Provider   : $PROVIDER_NAME"
+
+case "$FAMILY" in
+    1) echo "IP family  : IPv4" ;;
+    2) echo "IP family  : IPv6" ;;
+    3) echo "IP family  : IPv4 + IPv6" ;;
+esac
+
+echo "========================================"
+echo
+
+read -rp "Apply DNS configuration? [y/N]: " CONFIRM
+
+if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
+    warn "Operation cancelled."
+    exit 0
+fi
+
+# ==========================================
+# Apply DNS
+# ==========================================
+
+sudo -v
+
+for family in "${FAMILIES[@]}"; do
+
+    if [[ "$PROVIDER" == "5" ]]; then
+
+        sudo nmcli connection modify uuid "$CONNECTION_UUID" \
+            "ipv${family}.dns" "" \
+            "ipv${family}.ignore-auto-dns" no
+
+    else
+
+        if [[ "$family" == "4" ]]; then
+            DNS="$DNS4"
+        else
+            DNS="$DNS6"
+        fi
+
+        sudo nmcli connection modify uuid "$CONNECTION_UUID" \
+            "ipv${family}.dns" "$DNS" \
+            "ipv${family}.ignore-auto-dns" yes
+
+    fi
+
+done
+
+# ==========================================
+# Reconnect
+# ==========================================
+
+echo
+info "Reconnecting network..."
+
+sudo nmcli connection up uuid "$CONNECTION_UUID"
+
+# ==========================================
+# Show results
+# ==========================================
+
+echo
+success "DNS configuration applied successfully!"
+echo
+
+echo "Current DNS configuration:"
+echo
+
+nmcli -f GENERAL.CONNECTION,IP4.DNS,IP6.DNS device show
+
+echo
+success "Done!"
+
