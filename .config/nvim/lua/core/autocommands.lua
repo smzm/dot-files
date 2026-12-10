@@ -29,12 +29,6 @@ vim.api.nvim_create_autocmd({ "InsertEnter", "WinLeave" }, {
 	end,
 })
 
--- Automatically rebalance windows on vim resize
-autocmd("VimResized", {
-	pattern = "",
-	command = "wincmd =",
-})
-
 -- Close man and help with just with <q>
 autocmd("FileType", {
 	pattern = {
