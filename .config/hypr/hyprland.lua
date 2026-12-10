@@ -22,7 +22,7 @@
 hl.monitor({
 	output = "",
 	position = "0x0",
-	mode = "3440x1440@99.99Hz",
+	mode = "3440x1440@120Hz",
 	scale = "1.25",
 })
 
@@ -50,13 +50,14 @@ local colorPicker = "hyprpicker"
 hl.on("hyprland.start", function()
 	hl.exec_cmd("gnome-keyring-daemon --start --components=secrets")
 	-- hl.exec_cmd("xrdb -merge ~/.Xresources")
-	hl.exec_cmd("hyprpaper")
+	hl.exec_cmd("waypaper --restore")
 	hl.exec_cmd("hypridle")
 	hl.exec_cmd("hyprpolkitagent")
 	hl.exec_cmd("waybar")
 	hl.exec_cmd("nm-applet")
 	hl.exec_cmd("clipse -listen")
 	hl.exec_cmd("gammastep -l 36.2605:59.6168 -t 6500:4000 -b 1.0:0.9")
+	hl.exec_cmd("dex -a")
 end)
 
 -------------------------------
@@ -107,7 +108,7 @@ hl.config({
 		gaps_in = 4,
 		gaps_out = 8,
 
-		border_size = 0,
+		border_size = 2,
 
 		col = {
 			active_border = { colors = { "rgb(312289)", "rgb(6615B2)" }, angle = 45 },
@@ -211,7 +212,7 @@ hl.curve("quick", { type = "bezier", points = { { 0.15, 0 }, { 0.1, 1 } } })
 -- Default springs
 hl.curve("easy", { type = "spring", mass = 1, stiffness = 238.1191, dampening = 24.21279333 })
 
-hl.animation({ leaf = "global", enabled = true, speed = 10, bezier = "default" })
+hl.animation({ leaf = "global", enabled = true, speed = 20, bezier = "default" })
 hl.animation({ leaf = "border", enabled = true, speed = 5.39, bezier = "easeOutQuint" })
 hl.animation({ leaf = "windows", enabled = true, speed = 4.79, spring = "easy" })
 hl.animation({ leaf = "windowsIn", enabled = true, speed = 4.1, spring = "easy", style = "popin 87%" })

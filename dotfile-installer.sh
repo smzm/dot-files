@@ -161,6 +161,8 @@ PACKAGES=(
     "2|xdg-desktop-portal|pacman|Desktop integration portal framework||"
     "2|xdg-desktop-portal-hyprland|pacman|XDG desktop portal backend for Hyprland||"
     "2|xdg-desktop-portal-gtk|pacman|GTK XDG desktop portal backend||"
+    "2|dex|pacman|Program to generate and execute DesktopEntry files of type Application||"
+
 
     "2|hyprpicker|pacman|Color picker for Hyprland and Wayland||"
     "2|hyprpaper|pacman|Fast Wayland wallpaper utility||"
@@ -212,6 +214,7 @@ PACKAGES=(
     "3|gammastep|pacman|Screen color temperature and brightness adjustment||"
 
     "3|gnome-keyring|pacman|Stores passwords and encryption keys||"
+    "3|seahorse|pacman|GNOME application for managing PGP keys||"
     "3|libsecret|pacman|Library for storing and retrieving passwords and other secrets||"
     
     "3|smile|aur|An emoji picker with custom tags support||"
