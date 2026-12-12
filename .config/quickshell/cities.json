@@ -1,0 +1,14 @@
+{
+    "cities": [
+        "America/New_York|New York",
+        "Asia/Dubai|Dubai",
+        "Europe/Warsaw|Warsaw"
+    ],
+    "defaultsMigrated": true,
+    "firstDayOfWeek": 6,
+    "homeCity": "Asia/Tehran|Mashhad",
+    "showGregorianHolidays": true,
+    "showJalaliCalendar": true,
+    "showJalaliHolidays": true,
+    "weatherCity": "Asia/Tehran|Mashhad"
+}

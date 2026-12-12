@@ -49,14 +49,12 @@ local colorPicker = "hyprpicker"
 --
 hl.on("hyprland.start", function()
 	hl.exec_cmd("gnome-keyring-daemon --start --components=secrets")
-	-- hl.exec_cmd("xrdb -merge ~/.Xresources")
-	hl.exec_cmd("waypaper --restore")
-	hl.exec_cmd("hypridle")
 	hl.exec_cmd("hyprpolkitagent")
-	hl.exec_cmd("waybar")
-	hl.exec_cmd("nm-applet")
+	hl.exec_cmd("hypridle")
+	hl.exec_cmd("hyprsunset")
+	hl.exec_cmd("qs -d")
+	hl.exec_cmd("waypaper --restore")
 	hl.exec_cmd("clipse -listen")
-	hl.exec_cmd("gammastep -l 36.2605:59.6168 -t 6500:4000 -b 1.0:0.9")
 	hl.exec_cmd("dex -a")
 end)
 
@@ -188,12 +186,21 @@ hl.config({
 			color = 0xee1a1a1a,
 		},
 
+		-- Must be enabled: Hyprland ignores every blur request (layer rules and
+		-- the ext-background-effect-v1 regions the lyric pill and dock send)
+		-- while this is false.
 		blur = {
-			enabled = false,
-			size = 3,
-			passes = 3,
-			vibrancy = 0.1696,
+			enabled = true,
+			size = 10,
+			passes = 4,
+			vibrancy = 0.6,
 			popups = true,
+			brightness = 1.12,
+			contrast = 1.0,
+			noise = 0.02,
+			-- The blur cache can leave a newly mapped layer (the lyric pill) unblurred
+			-- until a workspace switch; this turns that cache off.
+			new_optimizations = false,
 		},
 	},
 
@@ -449,7 +456,7 @@ hl.bind("XF86AudioNext", hl.dsp.exec_cmd("playerctl next"), { locked = true })
 hl.bind("XF86AudioPause", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
 hl.bind("XF86AudioPlay", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
 hl.bind("XF86AudioPrev", hl.dsp.exec_cmd("playerctl previous"), { locked = true })
-hl.bind("Pause", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
+hl.bind("Pause", hl.dsp.exec_cmd("qs ipc call media toggle"), { locked = true })
 
 -- Full screen screenshot
 hl.bind("Print", hl.dsp.exec_cmd("grim - | swappy -f -"))
@@ -458,6 +465,10 @@ hl.bind("Print", hl.dsp.exec_cmd("grim - | swappy -f -"))
 hl.bind(secondMod .. " + Print", hl.dsp.exec_cmd('grim -g "$(slurp)" - | swappy -f -'))
 
 hl.bind(secondMod .. " + V", hl.dsp.exec_cmd("~/.local/bin/paste-markdown"))
+
+-- Hex dictation: hold Right Alt
+hl.bind("Alt_R", hl.dsp.exec_cmd("hex dictation start"))
+hl.bind("Alt_R", hl.dsp.exec_cmd("hex dictation stop"), { release = true })
 
 -- Persistent per-workspace layout toggle (dwindle <-> scrolling)
 local stateDir = (os.getenv("XDG_STATE_HOME") or (os.getenv("HOME") .. "/.local/state")) .. "/hypr"
@@ -557,6 +568,23 @@ hl.layer_rule({
 	blur_popups = true,
 })
 
+-- Quickshell glass surfaces: pinned lyric pill and dock.
+-- ignore_alpha keeps the blur on the tinted glass only, not the transparent
+-- padding or the soft shadow around it.
+hl.layer_rule({
+	name = "blur-quickshell-lyric-pin",
+	match = { namespace = "quickshell-lyric-pin" },
+	blur = true,
+	ignore_alpha = 0.1,
+})
+
+hl.layer_rule({
+	name = "blur-quickshell-dock",
+	match = { namespace = "quickshell-dock" },
+	blur = true,
+	ignore_alpha = 0.1,
+})
+
 -- Hyprland-run windowrule
 hl.window_rule({
 	name = "move-hyprland-run",
@@ -623,3 +651,9 @@ hl.window_rule({
 		"monitor_h - 304 - 50",
 	},
 })
+
+-- Added by the Quickshell monitor widget
+hl.monitor({ output = "DP-3", mode = "3440x1440@144.00", position = "0x0", scale = 1.25 })
+
+-- Added by the Quickshell monitor widget (system text size for Qt apps)
+hl.env("QT_FONT_DPI", "96")

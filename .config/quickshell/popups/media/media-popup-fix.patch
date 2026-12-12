@@ -1,0 +1,107 @@
+--- a/MediaData.qml	2026-12-17 18:21:27.583729662 +0000
++++ b/MediaData.qml	2026-12-17 18:21:35.293679783 +0000
+@@ -79,6 +79,7 @@
+ 
+     onPlayerChanged: {
+         Qt.callLater(() => root.sticky = root.player)
++        root.externalEngaged = root.player !== null && root.player.isPlaying
+         root.externalWasPlaying = root.player !== null && root.player.isPlaying
+         root.externalNearEnd = false
+         if (root.tracking)
+@@ -509,7 +510,18 @@
+ 
+     // ---- lyrics -----------------------------------------------------------
+     property bool lyricsWanted: false
+-    readonly property bool lyricsAvailable: lyricState === "synced" || lyricState === "plain"
++
++    // Lyrics belong to media that is actually open: a saved file in the popup
++    // (playing or paused), or a browser/MPRIS track that has been played.
++    // A leftover paused player (a stale tab, or the browser track that was
++    // paused to play a saved file) must not show lyrics for a song nobody
++    // is listening to. Pressing play on it makes it eligible again, and it
++    // stays eligible while paused so pausing never makes the lyrics vanish.
++    property bool externalEngaged: false
++    readonly property bool lyricsEligible: offline
++        || (player !== null && (player.isPlaying || externalEngaged))
++    readonly property bool lyricsAvailable: lyricsEligible
++        && (lyricState === "synced" || lyricState === "plain")
+ 
+     // "idle" | "loading" | "synced" | "plain" | "instrumental" | "none"
+     property string lyricState: "idle"
+@@ -673,7 +685,7 @@
+     }
+ 
+     function loadLyrics() {
+-        if (!root.hasPlayer || root.title === "" || root.videoOn) {
++        if (!root.hasPlayer || root.title === "" || root.videoOn || !root.lyricsEligible) {
+             root.lyricState = "idle"
+             root.lyricLines = []
+             root.plainLyrics = ""
+@@ -738,6 +750,31 @@
+             lyricsDebounce.restart()
+     }
+ 
++    onLyricsEligibleChanged: {
++        if (root.lyricsEligible && root.lyricsWanted)
++            lyricsDebounce.restart()
++    }
++
++    // A browser track counts as "opened" once it has played. Starting a saved
++    // file, switching player or track all start from the player's real state.
++    onOfflineChanged: {
++        if (root.offline)
++            root.externalEngaged = false
++    }
++
++    onTrackKeyChanged: {
++        root.externalEngaged = root.player !== null && root.player.isPlaying
++    }
++
++    Connections {
++        target: root.player
++        ignoreUnknownSignals: true
++        function onIsPlayingChanged() {
++            if (root.player !== null && root.player.isPlaying)
++                root.externalEngaged = true
++        }
++    }
++
+     // Wait a moment: browsers send the title first and the length later.
+     Timer {
+         id: lyricsDebounce
+--- a/widgets/MediaCard.qml	2026-12-17 18:21:27.585496955 +0000
++++ b/widgets/MediaCard.qml	2026-12-17 18:21:40.913005679 +0000
+@@ -23,13 +23,15 @@
+         && libraryLoader.item !== null && libraryLoader.item.searching)
+         || (sheetOpen && sheetLoader.item !== null && sheetLoader.item.searching)
+ 
++    readonly property int libraryHeight: 531
++
+     // Downloads and the saved-media player share one height, so clicking a
+     // file never shrinks the popup away from under the pointer.
+     // The download sheet sizes itself from its real content. It no longer
+     // reserves hundreds of empty pixels around the state explanation.
+     implicitHeight: sheetOpen
+         ? (sheetLoader.item ? sheetLoader.item.implicitHeight + 2 : 531)
+-        : (inLibrary || inQueue || inQueueAdd) ? 531
++        : (inLibrary || inQueue || inQueueAdd || MediaData.offline) ? libraryHeight
+         : MediaData.hasPlayer ? body.implicitHeight + 36 : 170
+     radius: 18
+     color: Theme.bg
+@@ -648,8 +650,14 @@
+         Item {
+             id: stage
+             width: parent.width
+-            height: card.stagePane !== "main" ? (MediaData.embeddedVideo ? 232 : 168)
+-                : MediaData.embeddedVideo ? 232 : MediaData.lyricsAvailable ? 168 : 0
++            // While a saved file is open the card keeps the library's height,
++            // so the area under the controls takes whatever is left (lyrics,
++            // chapters and subtitles get the room) instead of leaving a gap.
++            readonly property real fillHeight: Math.max(0, card.libraryHeight - 36 - y)
++            height: MediaData.embeddedVideo ? 232
++                : MediaData.offline ? Math.max(168, fillHeight)
++                : card.stagePane !== "main" ? 168
++                : MediaData.lyricsAvailable ? 168 : 0
+             implicitHeight: height
+             visible: height > 0.5
+             clip: true

@@ -20,7 +20,7 @@
 #   1 = Hardware & Drivers
 #   2 = Hyprland / Wayland
 #   3 = Desktop Essentials
-#   4 = Waybar
+#   4 = quickshell
 #   5 = Fonts
 #   6 = Shell
 #   7 = Terminal & CLI
@@ -101,7 +101,7 @@ SECTION_NAMES=(
     "Hardware & Drivers"
     "Hyprland / Wayland"
     "Desktop Essentials"
-    "Waybar"
+    "Quickshell"
     "Fonts"
     "Shell"
     "Terminal & CLI"
@@ -138,12 +138,12 @@ PACKAGES=(
     "1|pavucontrol|pacman|GTK volume and audio device controller||"
 
     "1|networkmanager|pacman|Network connection manager||"
-    "1|network-manager-applet|pacman|NetworkManager graphical tray applet||"
+    # "1|network-manager-applet|pacman|NetworkManager graphical tray applet||"
     "1|networkmanager-openvpn|pacman|OpenVPN support for NetworkManager||"
 
     "1|bluez|pacman|Linux Bluetooth protocol stack||"
     "1|bluez-utils|pacman|Bluetooth command-line utilities||"
-    "1|blueman|pacman|GTK Bluetooth device manager||"
+    # "1|blueman|pacman|GTK Bluetooth device manager||"
 
     "1|mtpfs|pacman|FUSE filesystem for mounting MTP devices such as Android phones||"
     "1|gvfs-mtp|pacman|GVFS support for MTP devices such as Android phones||"
@@ -152,7 +152,7 @@ PACKAGES=(
     "1|ddcutil|pacman|Monitor and control monitors and displays using DDC/CI||"
 
     # ═════════════════════════════════════════════════════════════
-    # Hyprland / Wayland
+    # Hyprland 
     # Section 2
     # ═════════════════════════════════════════════════════════════
 
@@ -163,13 +163,13 @@ PACKAGES=(
     "2|xdg-desktop-portal-gtk|pacman|GTK XDG desktop portal backend||"
     "2|dex|pacman|Program to generate and execute DesktopEntry files of type Application||"
 
-
-    "2|hyprpicker|pacman|Color picker for Hyprland and Wayland||"
-    "2|hyprpaper|pacman|Fast Wayland wallpaper utility||"
-    "2|waypaper|aur|GUI wallpaper manager for Wayland and Xorg Linux systems|| "
     "2|hyprpolkitagent|pacman|Polkit authentication agent for Hyprland||"
+    "2|hyprpicker|pacman|Color picker for Hyprland and Wayland||"
+    "2|hyprsunset|An application to enable a blue-light filter on Hyprland||"
+    "2|hyprlock|hyprland’s GPU-accelerated screen locking utility||"
+    "2|hyprpaper|pacman|Fast Wayland wallpaper utility||"
     "2|hypridle|pacman|Idle management daemon for Hyprland||"
-    "2|wlogout|aur|Wayland logout and power menu||"
+    "2|waypaper|aur|GUI wallpaper manager for Wayland and Xorg Linux systems|| "
 
     "2|qt5-wayland|pacman|Wayland platform plugin for Qt5||"
     "2|qt6-wayland|pacman|Wayland platform plugin for Qt6||"
@@ -182,7 +182,8 @@ PACKAGES=(
     # ═════════════════════════════════════════════════════════════
 
     "3|rofi|pacman|Application launcher|config:.config/rofi=>~/.config/rofi|"
-    "3|hokum-bin|aur|Notifications for Wayland||command:systemctl --user enable --now hokum.service"
+
+    "3|hokum-bin|aur|Notifications for Wayland|config:.config/systemd/user/hokum.service.d=>~/.config/systemd/user/hokum.service.d|command:systemctl --user daemon-reload && systemctl --user enable --now hokum.service && systemctl --user restart hokum.service"
 
     "3|nwg-look|pacman|GTK theme configuration utility for Wayland||"
     "3|gnome-themes-extra|pacman|Additional GNOME and GTK themes||"
@@ -211,8 +212,6 @@ PACKAGES=(
     "3|zathura|pacman|Minimalist document viewer|config:.config/zathura=>~/.config/zathura|"
     "3|zathura-pdf-mupdf|pacman|PDF backend for Zathura||"
 
-    "3|gammastep|pacman|Screen color temperature and brightness adjustment||"
-
     "3|gnome-keyring|pacman|Stores passwords and encryption keys||"
     "3|seahorse|pacman|GNOME application for managing PGP keys||"
     "3|libsecret|pacman|Library for storing and retrieving passwords and other secrets||"
@@ -221,29 +220,26 @@ PACKAGES=(
 
 
     # ═════════════════════════════════════════════════════════════
-    # Waybar
+    # quickshell
     # Section 4
     # ═════════════════════════════════════════════════════════════
+    "4|quickshell|pacman|Flexible toolkit for making desktop shells with QtQuick||"
 
-    "4|waybar-git|aur|Highly customizable Wayland status bar|config:.config/waybar=>~/.config/waybar|"
-
+    "4|qt6-multimedia|pacman|Classes for audio, video, radio and camera functionality||"
     "4|inotify-tools|pacman|Filesystem event monitoring utilities||"
+    "4|python-mutagen|pacman|An audio metadata tag reader and writer (python library)||"
     "4|python-setuptools|pacman|Python package build and installation utilities||"
-    "4|zscroll|aur|Scrolling text utility for status bars||"
     "4|playerctl|pacman|Command-line MPRIS media player controller|config:.config/systemd/user/playerctl.service=>~/.config/systemd/user/playerctl.service|command:systemctl --user daemon-reload && systemctl --user enable --now playerctl.service"
     "4|brightnessctl|pacman|Backlight and brightness control utility||"
     "4|geoip|pacman|GeoIP database and lookup utilities||"
 
+    "4|atomicparsley|pacman|Command line program for reading, parsing and setting metadata in MPEG-4 files||"
+
     "4|curl|pacman|Command-line HTTP and data transfer utility||"
     "4|awk|pacman|Text processing language and utility||"
     "4|coreutils|pacman|Core GNU command-line utilities||"
-
-    "4|waybar-lyric|aur|Waybar lyrics module||"
-
     "4|jq|pacman|Command-line JSON processor||"
     "4|bc|pacman|Arbitrary precision calculator||"
-    "4|htop|pacman|Interactive process viewer||"
-
 
     # ═════════════════════════════════════════════════════════════
     # Fonts
