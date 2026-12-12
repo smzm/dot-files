@@ -155,21 +155,43 @@ swapon /dev/nvme0n1p[swap]
 We have created necessary partitions and formatted them. Now, we need to mount them in order to install Arch Linux base system.
 
 ```bash
+# ROOT
 mount /dev/nvme0n1p[root] /mnt
-# If there is seperated home partition
+
+# HOME (if exist)
 mkdir /mnt/home
 mount /dev/nvme0n1p[home] /mnt/home
+
+# BOOT
+mount --mkdir /dev/nvme0n1p[boot] /mnt/boot/efi
 ```
 
-**_In Dual windows+arch mode :_**
+**_For Dual windows+arch mode :_**
 
 ```bash
-# Mount arch boot partition
-mkdir -p /mnt/boot/efi
-mount /dev/nvme0n1p[boot] /mnt/boot/efi
-# FOR DUAL BOOT : Mount first partition(EFI~100Mb) created by windows
-mount --mkdir /dev/nvme0n1p1 /mnt/boot/efi
+mount /dev/nvme0n1p[root] /mnt
+
+mkdir -p /mnt/boot
+mount /dev/nvme0n1p[arch dedicated EFI Boot] /mnt/boot
 ```
+
+- temporarily mount Windows EFI :
+```bash
+mkdir -p /mnt/windows-efi
+mount /dev/nvme0n1p1 /mnt/windows-efi
+```
+
+- Your resulting layout: 
+```
+/mnt
+├── boot
+│   └── (Arch EFI)
+│
+└── windows-efi
+    └── (Windows EFI)
+```
+- In grub installation procedure don't forget about enabling `os-probe` and use `--efi-directory=/boot` in grub installation command.
+ 
 
 Check mounting points whether they were created successfully:
 
@@ -481,18 +503,18 @@ reboot
 ### Update your system
 
 ```bash
-pacman -Syu
+sudo pacman -Syu
 ```
 
 ### Enable NTP service to adjust time automatically
 
 ```bash
-pacman -Syu ntp
+sudo pacman -Syu ntp
 ```
 
 ```bash
-systemctl enable ntpd.service
-systemctl start ntpd.service
+sudo systemctl enable ntpd.service
+sudo systemctl start ntpd.service
 ```
 
 ```bash
@@ -580,7 +602,7 @@ The two most common uses for zram are for the storage of temporary files (/tmp) 
 To install:
 
 ```bash
-pacman -S zram-generator
+sudo pacman -S zram-generator
 ```
 
 To use zram, create `/etc/systemd/zram-generator.conf`:
@@ -648,7 +670,7 @@ Color
 It is pretty bad idea to use the root user for normal computing tasks. So, let create a normal user
 
 ```bash
-useradd -m -g users -G wheel,input -s /bin/bash [username]
+useradd -m -G wheel -s /bin/bash [username]
 passwd [username]
 ```
 
@@ -685,12 +707,12 @@ This means the new users that are belongs to Wheel group can perform administrat
 ### Install Wayland and Hyprland
 
 ```bash
-pacman -S \
+sudo pacman -S \
   hyprland \
   xorg-xwayland \
   qt5-wayland qt6-wayland \
   polkit hyprpolkitagent \
-  gnome-keyring libsecret \
+  gnome-keyring libsecret
 ```
 
 > **Note:** `xorg-xwayland` provides compatibility for X11 applications under Wayland.
@@ -698,19 +720,19 @@ pacman -S \
 Also install the XDG Desktop Portal and Qt Wayland support for proper desktop integration:
 
 ```bash
-pacman -S xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
+sudo pacman -S xdg-desktop-portal xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
 ```
 
 Wayland compositors require a seat manager to start. If you do not install, Hyprland will fail to start :
 
 ```bash
-pacman -S polkit hyprpolkitagent
+sudo pacman -S polkit hyprpolkitagent
 ```
 
 There are tools needed after reboot in hyprland :
 
 ```bash
-pacman -S hyprland kitty firefox rofi waybar wl-clipboard
+sudo pacman -S hyprland kitty firefox rofi waybar wl-clipboard
 ```
 
 Install the Hyprland ecosystem tools (optional but recommended):
@@ -885,7 +907,7 @@ sudo pacman -S --needed \
   mesa libdrm \
   vulkan-icd-loader vulkan-intel vulkan-mesa-implicit-layers \
   vulkan-tools intel-media-driver libva libva-nvidia-driver \
-  lib32-nvidia-utils lib32-mesa lib32-libdrm \
+  lib32-nvidia-utils lib32-mesa lib32-libdrm
 ```
 
 Create two small files.
@@ -1039,9 +1061,9 @@ yay -S brscan4
 For a workstation firewall:
 
 ```bash
-pacman -S ufw
-ufw default deny incoming
-ufw default allow outgoing
+sudo pacman -S ufw
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
 ```
 
 Do not run `ufw enable` from the chroot: it shares the live ISO's network namespace and could interrupt a remote installation. Activate it after a successful local boot.
@@ -1092,7 +1114,7 @@ HOOKS="base udev resume autodetect ...
 On Wayland, compositors use `libinput` directly. X11 input drivers are not needed.
 
 ```bash
-pacman -S libinput
+sudo pacman -S libinput
 ```
 
 <br>
@@ -1100,7 +1122,7 @@ pacman -S libinput
 ### Install Usefull packages
 
 ```bash
-pacman -S openssh unrar unzip tar xarchiver htop git wget
+sudo pacman -S openssh unrar unzip tar xarchiver htop git wget
 systemctl enable sshd.service
 ```
 
@@ -1128,25 +1150,24 @@ yay -S yaru-icon-theme yaru-gtk-theme
 And sets these gsettings values :
 
 ```bash
-
-// UI and monospace fonts for GTK apps.
+# UI and monospace fonts for GTK apps.
 gsettings set org.gnome.desktop.interface font-name 'Adwaita Sans 11'
 gsettings set org.gnome.desktop.interface document-font-name 'Adwaita Sans 12'
 gsettings set org.gnome.desktop.interface monospace-font-name 'Adwaita Mono 11'
 
-// Clean text without color fringes, ideal on high-DPI panels.
+# Clean text without color fringes, ideal on high-DPI panels.
 gsettings set org.gnome.desktop.interface font-antialiasing 'grayscale'
 
-// Keeps glyph shapes natural.
+# Keeps glyph shapes natural.
 gsettings set org.gnome.desktop.interface font-hinting 'slight'
 
-// Make UI text larger or smaller. This is a personal choice tuned for your monitor, so start at 1.0 and adjust.
+# Make UI text larger or smaller. This is a personal choice tuned for your monitor, so start at 1.0 and adjust.
 gsettings set org.gnome.desktop.interface text-scaling-factor 1
 
-// Dark mode for GTK 3 and GTK 4 apps.
+# Dark mode for GTK 3 and GTK 4 apps.
 gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'
 
-// Set Theme, Icon and Cursor size
+# Set Theme, Icon and Cursor size
 gsettings set org.gnome.desktop.interface gtk-theme 'Adwaita-dark'
 gsettings set org.gnome.desktop.interface icon-theme 'Yaru-purple'
 gsettings set org.gnome.desktop.interface cursor-size 24
