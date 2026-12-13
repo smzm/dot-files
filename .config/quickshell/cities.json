@@ -1,0 +1,11 @@
+{
+    "cities": [
+        "Europe/London|London",
+        "America/New_York|New York",
+        "Asia/Dubai|Dubai",
+        "Asia/Tehran|Tehran"
+    ],
+    "defaultsMigrated": true,
+    "homeCity": "Europe/Warsaw|Warsaw",
+    "weatherCity": "Europe/Warsaw|Warsaw"
+}

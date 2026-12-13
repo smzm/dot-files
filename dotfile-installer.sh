@@ -182,7 +182,8 @@ PACKAGES=(
     # ═════════════════════════════════════════════════════════════
 
     "3|rofi|pacman|Application launcher|config:.config/rofi=>~/.config/rofi|"
-    "3|hokum-bin|aur|Notifications for Wayland||command:systemctl --user enable --now hokum.service"
+
+    "3|hokum-bin|aur|Notifications for Wayland|config:.config/systemd/user/hokum.service.d=>~/.config/systemd/user/hokum.service.d|command:systemctl --user daemon-reload && systemctl --user enable --now hokum.service && systemctl --user restart hokum.service"
 
     "3|nwg-look|pacman|GTK theme configuration utility for Wayland||"
     "3|gnome-themes-extra|pacman|Additional GNOME and GTK themes||"

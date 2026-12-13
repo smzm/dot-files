@@ -1,0 +1,47 @@
+import QtQuick
+import ".."
+
+// The pill in the bar. Click to refresh.
+Rectangle {
+    id: root
+
+    readonly property alias hovered: mouse.containsMouse
+
+    implicitWidth: row.implicitWidth + 18
+    implicitHeight: 26
+    radius: height / 2
+    color: hovered ? Theme.surfaceHover : Theme.surface
+    opacity: WeatherData.error ? 0.55 : 1
+
+    Row {
+        id: row
+        anchors.centerIn: parent
+        spacing: 7
+
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: WeatherData.ready
+                ? WeatherData.glyph(WeatherData.current.code, WeatherData.current.isDay)
+                : String.fromCodePoint(0xF0590)
+            color: WeatherData.ready ? WeatherData.tint(WeatherData.current.temp) : Theme.textMuted
+            font.family: Theme.font
+            font.pixelSize: Theme.fontSize + 3
+        }
+
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: WeatherData.ready ? Math.round(WeatherData.current.temp) + "°" : "--"
+            color: Theme.text
+            font.family: Theme.font
+            font.pixelSize: Theme.fontSize
+        }
+    }
+
+    MouseArea {
+        id: mouse
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: WeatherData.refresh()
+    }
+}

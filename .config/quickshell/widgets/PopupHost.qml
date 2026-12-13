@@ -1,0 +1,174 @@
+import Quickshell
+import Quickshell.Wayland
+import QtQuick
+import ".."
+
+// The one popup window shared by the weather pill and the clock (its date
+// opens the calendar, its time the world clock).
+//
+// Weather and calendar used to be two separate windows, each with its own
+// hide timer, so moving the mouse from one trigger to the other left both
+// on screen at once. Now there is a single window that swaps its content:
+// whichever trigger is hovered sets `target`, and the cards cross-fade
+// inside the same frame. Two popups can never overlap.
+//
+// The window itself never changes size while switching (resizing a layer
+// surface is what made the switch jump). It is as tall as the taller card,
+// and only the frame inside it animates between the two heights. The
+// transparent remainder is excluded from input with `mask`, so it neither
+// counts as hover nor blocks clicks on windows underneath.
+PanelWindow {
+    id: root
+
+    // "weather", "calendar", "clock", or "" to close.
+    property string target: ""
+
+    // Last non-empty target, so the card keeps showing while fading out.
+    property string shown: "weather"
+
+    readonly property bool open: target !== ""
+    readonly property alias hovered: hover.hovered
+
+    readonly property int cardWidth: 448
+    readonly property real frameHeight: Math.ceil(
+        shown === "calendar" ? calendar.implicitHeight
+        : shown === "clock" ? worldClock.implicitHeight
+        : weather.implicitHeight)
+
+    onTargetChanged: {
+        if (target === "")
+            return
+
+        // Opening the calendar always starts on the current month, and the
+        // world clock on its list of cities.
+        if (target === "calendar")
+            calendar.resetMonth()
+        else if (target === "clock")
+            worldClock.reset()
+        else if (target === "weather")
+            weather.reset()
+
+        shown = target
+    }
+
+    // Horizontally centred just below the bar, like the weather card was.
+    anchors.top: true
+    margins.top: 6
+    exclusionMode: ExclusionMode.Normal
+
+    implicitWidth: cardWidth
+    implicitHeight: Math.ceil(Math.max(weather.implicitHeight,
+        calendar.implicitHeight, worldClock.implicitHeight))
+
+    color: "transparent"
+
+    // Only the frame takes input; the rest of the window is click-through.
+    mask: Region { item: frame }
+
+    // Stay mapped until the fade-out has finished.
+    visible: open || frame.opacity > 0.01
+
+    WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.namespace: "quickshell-popup"
+
+    // The city pickers (world clock, weather) have a search box, which needs
+    // keyboard focus. On demand means the popup only takes it when clicked,
+    // never on hover.
+    WlrLayershell.keyboardFocus: open && (worldClock.editing >= 0 || weather.choosing)
+        ? WlrKeyboardFocus.OnDemand
+        : WlrKeyboardFocus.None
+
+    SystemClock {
+        id: dayClock
+        precision: SystemClock.Minutes
+    }
+
+    // The visible popup: background, border and whichever card is showing.
+    Item {
+        id: frame
+
+        width: root.cardWidth
+        height: root.frameHeight
+        clip: true
+
+        opacity: root.open ? 1 : 0
+
+        Behavior on opacity {
+            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+        }
+
+        // Follow the active card's height smoothly, but snap while the popup
+        // is still fading in so it never grows out of a stale size.
+        Behavior on height {
+            enabled: root.open && frame.opacity > 0.99
+            NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+        }
+
+        HoverHandler { id: hover }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 18
+            color: Theme.bg
+        }
+
+        WeatherCard {
+            id: weather
+            width: parent.width
+
+            // The frame draws the background and border.
+            color: "transparent"
+            border.width: 0
+
+            active: root.open && root.shown === "weather"
+            opacity: root.shown === "weather" ? 1 : 0
+            visible: opacity > 0.01
+
+            Behavior on opacity {
+                NumberAnimation { duration: 180; easing.type: Easing.InOutQuad }
+            }
+        }
+
+        CalendarCard {
+            id: calendar
+            width: parent.width
+            today: dayClock.date
+
+            color: "transparent"
+            border.width: 0
+
+            opacity: root.shown === "calendar" ? 1 : 0
+            visible: opacity > 0.01
+
+            Behavior on opacity {
+                NumberAnimation { duration: 180; easing.type: Easing.InOutQuad }
+            }
+        }
+
+        WorldClockCard {
+            id: worldClock
+            width: parent.width
+            today: dayClock.date
+
+            color: "transparent"
+            border.width: 0
+
+            active: root.open && root.shown === "clock"
+            opacity: root.shown === "clock" ? 1 : 0
+            visible: opacity > 0.01
+
+            Behavior on opacity {
+                NumberAnimation { duration: 180; easing.type: Easing.InOutQuad }
+            }
+        }
+
+        // Border on top, so content never covers it.
+        Rectangle {
+            anchors.fill: parent
+            radius: 18
+            color: "transparent"
+            border.width: 1
+            border.color: Theme.border
+        }
+    }
+}

@@ -1,0 +1,146 @@
+pragma Singleton
+import Quickshell
+import Quickshell.Io
+import QtQuick
+import "widgets/Cities.js" as Cities
+
+// Persistent city and timezone preferences. The file lives beside the
+// Quickshell configuration and is therefore retained across shell restarts
+// and OS reboots.
+Singleton {
+    id: root
+
+    readonly property int count: 4
+    readonly property var defaults: [
+        "Europe/London|London", "America/New_York|New York",
+        "Asia/Dubai|Dubai", "Asia/Tokyo|Tokyo"
+    ]
+
+    // Filled from the operating system's configured timezone on first run.
+    // No IP-based location lookup is used.
+    property string systemZoneId: ""
+    property bool settingsReady: false
+
+    // Always exactly `count` saved cities, whatever the file holds.
+    readonly property var zones: {
+        const saved = adapter.cities
+        const out = []
+
+        for (let i = 0; i < root.count; i++) {
+            const spec = saved && i < saved.length ? ("" + saved[i]).trim() : ""
+            out.push(spec !== "" ? spec : root.defaults[i])
+        }
+
+        return out
+    }
+
+    readonly property string homeCity: adapter.homeCity !== ""
+        ? adapter.homeCity : (root.systemZoneId !== ""
+            ? Cities.specOf(Cities.find(root.systemZoneId)) : "")
+
+    readonly property string weatherCity: adapter.weatherCity !== ""
+        ? adapter.weatherCity : (root.systemZoneId !== ""
+            && Cities.find(root.systemZoneId).lat !== null
+                ? Cities.specOf(Cities.find(root.systemZoneId)) : "")
+
+    function setZone(index, spec) {
+        const next = root.zones.slice()
+        next[index] = spec
+        adapter.cities = next
+    }
+
+    function setHomeCity(spec) {
+        adapter.homeCity = spec
+    }
+
+    function setWeatherCity(spec) {
+        adapter.weatherCity = spec
+    }
+
+    // Initialize missing values from the OS timezone. The old Mashhad value
+    // was the previous hard-coded first-run default, so migrate it only once;
+    // after that, even a user deliberately choosing Mashhad remains saved.
+    function applySystemDefaults() {
+        if (!root.settingsReady || root.systemZoneId === "")
+            return
+
+        const city = Cities.find(root.systemZoneId)
+        const spec = Cities.specOf(city)
+
+        if (adapter.homeCity.trim() === "")
+            adapter.homeCity = spec
+
+        if (!adapter.defaultsMigrated) {
+            if (adapter.weatherCity.trim() === ""
+                    || adapter.weatherCity === "Asia/Tehran|Mashhad") {
+                adapter.weatherCity = city.lat !== null && city.lon !== null ? spec : ""
+            }
+            adapter.defaultsMigrated = true
+        }
+    }
+
+    function detectSystemZone() {
+        if (!systemZoneProcess.running)
+            systemZoneProcess.running = true
+    }
+
+    FileView {
+        id: file
+
+        path: Quickshell.shellPath("cities.json")
+
+        // Write the adapter back whenever a city or timezone is changed.
+        onAdapterUpdated: writeAdapter()
+
+        onLoaded: {
+            root.settingsReady = true
+            root.applySystemDefaults()
+        }
+
+        // First run: create the file with the default clock cities, then
+        // write the detected system defaults as soon as they are available.
+        onLoadFailed: error => {
+            root.settingsReady = true
+            root.applySystemDefaults()
+            if (error === FileViewError.FileNotFound)
+                writeAdapter()
+        }
+
+        JsonAdapter {
+            id: adapter
+            property list<string> cities: root.defaults
+            property string homeCity: ""
+            property string weatherCity: ""
+            property bool defaultsMigrated: false
+        }
+    }
+
+    Process {
+        id: systemZoneProcess
+
+        command: [
+            "sh", "-c",
+            "zone=$(timedatectl show -p Timezone --value 2>/dev/null); "
+                + "if [ -z \"$zone\" ]; then "
+                + "path=$(readlink -f /etc/localtime 2>/dev/null); "
+                + "case \"$path\" in */zoneinfo/*) zone=${path#*/zoneinfo/} ;; esac; "
+                + "fi; "
+                + "if [ -z \"$zone\" ]; then zone=$(cat /etc/timezone 2>/dev/null); fi; "
+                + "printf '%s\\n' \"$zone\""
+        ]
+
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const zone = text.trim()
+                if (/^[A-Za-z][A-Za-z0-9_+\-/]*$/.test(zone)) {
+                    root.systemZoneId = zone
+                    root.applySystemDefaults()
+                } else {
+                    console.warn("Could not detect the operating system timezone")
+                }
+            }
+        }
+    }
+
+    Component.onCompleted: detectSystemZone()
+}
