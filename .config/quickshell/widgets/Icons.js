@@ -1,0 +1,95 @@
+.pragma library
+
+// Icon shapes on a 24x24 grid, in the style of modern line icon sets:
+// round caps, round joins, 2px strokes. Every icon has up to two paths:
+//   stroke  drawn as an outline
+//   fill    drawn solid (with a thin rounded edge so corners look soft)
+var defs = {
+    play: {
+        fill: "M8 5.6 L18.4 12 L8 18.4 Z"
+    },
+    pause: {
+        fill: "M7.4 5.2 H10.4 V18.8 H7.4 Z M13.6 5.2 H16.6 V18.8 H13.6 Z"
+    },
+    replay: {
+        stroke: "M20 11 A8 8 0 1 1 17.6 5.4 M20 4 V11 H13"
+    },
+    pin: {
+        stroke: "M9 3.8 H15 L14 8.2 L18 12 V13.5 H13 V20.5 H11 V13.5 H6 V12 L10 8.2 Z"
+    },
+    pip: {
+        stroke: "M4.5 5.5 H19.5 V18.5 H4.5 Z M11.5 11.5 H18 V17 H11.5 Z"
+    },
+    next: {
+        fill: "M6 6.2 L15.4 12 L6 17.8 Z",
+        stroke: "M18.4 5.8 V18.2"
+    },
+    prev: {
+        fill: "M18 6.2 L8.6 12 L18 17.8 Z",
+        stroke: "M5.6 5.8 V18.2"
+    },
+    download: {
+        stroke: "M12 4.5 V14.5 M7.6 10.4 L12 14.8 L16.4 10.4 M5 19.5 H19"
+    },
+    check: {
+        stroke: "M5.2 12.6 L10 17.2 L18.8 7.2"
+    },
+    retry: {
+        stroke: "M19.5 12 A7.5 7.5 0 1 1 16.9 6.4 M19.8 4.2 V8.4 H15.6"
+    },
+    playcircle: {
+        stroke: "M20.5 12 A8.5 8.5 0 1 1 3.5 12 A8.5 8.5 0 1 1 20.5 12 Z",
+        fill: "M10.2 8.9 L15 12 L10.2 15.1 Z"
+    },
+    volume: {
+        stroke: "M11 5 L6.5 9 H3.5 V15 H6.5 L11 19 Z M15 9 A4.2 4.2 0 0 1 15 15 M18 6.5 A8 8 0 0 1 18 17.5"
+    },
+    volumelow: {
+        stroke: "M11 5 L6.5 9 H3.5 V15 H6.5 L11 19 Z M15 9 A4.2 4.2 0 0 1 15 15"
+    },
+    volumemute: {
+        stroke: "M11 5 L6.5 9 H3.5 V15 H6.5 L11 19 Z M16 9.5 L21 14.5 M21 9.5 L16 14.5"
+    },
+    close: {
+        stroke: "M6.5 6.5 L17.5 17.5 M17.5 6.5 L6.5 17.5"
+    },
+    back: {
+        stroke: "M14.5 5.5 L8 12 L14.5 18.5"
+    },
+    list: {
+        stroke: "M9 6.5 H20 M9 12 H20 M9 17.5 H20 M4.4 6.5 H4.6 M4.4 12 H4.6 M4.4 17.5 H4.6"
+    },
+    search: {
+        stroke: "M10.5 17 A6.5 6.5 0 1 1 10.5 4 A6.5 6.5 0 1 1 10.5 17 Z M15.3 15.3 L20 20"
+    },
+    video: {
+        stroke: "M4 7.5 A2 2 0 0 1 6 5.5 H14 A2 2 0 0 1 16 7.5 V16.5 A2 2 0 0 1 14 18.5 H6 A2 2 0 0 1 4 16.5 Z M16 10.5 L20.5 7.8 V16.2 L16 13.5"
+    },
+    stop: {
+        fill: "M7.5 7.5 H16.5 V16.5 H7.5 Z"
+    },
+    sortdown: {
+        stroke: "M12 5 V19 M6.5 13.5 L12 19 L17.5 13.5"
+    },
+    sortup: {
+        stroke: "M12 19 V5 M6.5 10.5 L12 5 L17.5 10.5"
+    },
+    folder: {
+        stroke: "M3.5 7.5 A2 2 0 0 1 5.5 5.5 H9.5 L11.5 8 H18.5 A2 2 0 0 1 20.5 10 V17 A2 2 0 0 1 18.5 19 H5.5 A2 2 0 0 1 3.5 17 Z"
+    },
+    lyrics: {
+        stroke: "M5 5 H19 A2 2 0 0 1 21 7 V14.5 A2 2 0 0 1 19 16.5 H10.5 L6 20 V16.5 H5 A2 2 0 0 1 3 14.5 V7 A2 2 0 0 1 5 5 Z M7.8 9.2 H16.2 M7.8 12.4 H13"
+    },
+    note: {
+        stroke: "M9 18 V5.4 L20 3.2 V15.6 M9 18 A3 3 0 1 1 3 18 A3 3 0 1 1 9 18 Z M20 15.6 A3 3 0 1 1 14 15.6 A3 3 0 1 1 20 15.6 Z"
+    },
+    trash: {
+        stroke: "M4.5 7 H19.5 M9.5 7 V4.5 H14.5 V7 M6.5 7 L7.4 19.5 H16.6 L17.5 7 M10.2 10.5 V16 M13.8 10.5 V16"
+    },
+    sliders: {
+        stroke: "M4 7 H13 M17 7 H20 M4 17 H7 M11 17 H20 M17 7 A2 2 0 1 1 13 7 A2 2 0 1 1 17 7 Z M11 17 A2 2 0 1 1 7 17 A2 2 0 1 1 11 17 Z"
+    },
+    spinner: {
+        stroke: "M12 3.5 A8.5 8.5 0 1 1 3.5 12"
+    }
+}

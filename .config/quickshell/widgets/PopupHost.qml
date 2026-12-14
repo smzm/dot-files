@@ -3,8 +3,8 @@ import Quickshell.Wayland
 import QtQuick
 import ".."
 
-// The one popup window shared by the weather pill and the clock (its date
-// opens the calendar, its time the world clock).
+// The one popup window shared by the weather pill, the clock (its date
+// opens the calendar, its time the world clock) and the media icon.
 //
 // Weather and calendar used to be two separate windows, each with its own
 // hide timer, so moving the mouse from one trigger to the other left both
@@ -20,7 +20,7 @@ import ".."
 PanelWindow {
     id: root
 
-    // "weather", "calendar", "clock", or "" to close.
+    // "weather", "calendar", "clock", "media", or "" to close.
     property string target: ""
 
     // Last non-empty target, so the card keeps showing while fading out.
@@ -28,11 +28,16 @@ PanelWindow {
 
     readonly property bool open: target !== ""
     readonly property alias hovered: hover.hovered
+    // The pinned player stays on screen after the pointer leaves. It dims
+    // rather than closing, and becomes fully visible again on hover.
+    property bool triggerHovered: false
+    readonly property bool playerHighlighted: hovered || triggerHovered
 
     readonly property int cardWidth: 448
     readonly property real frameHeight: Math.ceil(
         shown === "calendar" ? calendar.implicitHeight
         : shown === "clock" ? worldClock.implicitHeight
+        : shown === "media" ? media.implicitHeight
         : weather.implicitHeight)
 
     onTargetChanged: {
@@ -47,6 +52,8 @@ PanelWindow {
             worldClock.reset()
         else if (target === "weather")
             weather.reset()
+        else if (target === "media")
+            media.reset()
 
         shown = target
     }
@@ -58,7 +65,8 @@ PanelWindow {
 
     implicitWidth: cardWidth
     implicitHeight: Math.ceil(Math.max(weather.implicitHeight,
-        calendar.implicitHeight, worldClock.implicitHeight))
+        calendar.implicitHeight, worldClock.implicitHeight,
+        media.implicitHeight))
 
     color: "transparent"
 
@@ -74,7 +82,7 @@ PanelWindow {
     // The city pickers (world clock, weather) have a search box, which needs
     // keyboard focus. On demand means the popup only takes it when clicked,
     // never on hover.
-    WlrLayershell.keyboardFocus: open && (worldClock.editing >= 0 || weather.choosing)
+    WlrLayershell.keyboardFocus: open && (worldClock.editing >= 0 || weather.choosing || media.searching)
         ? WlrKeyboardFocus.OnDemand
         : WlrKeyboardFocus.None
 
@@ -91,10 +99,13 @@ PanelWindow {
         height: root.frameHeight
         clip: true
 
-        opacity: root.open ? 1 : 0
+        opacity: root.open
+            ? (MediaData.popupPinned && !root.playerHighlighted
+                ? MediaData.popupOpacity / 100 : 1)
+            : 0
 
         Behavior on opacity {
-            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
         }
 
         // Follow the active card's height smoothly, but snap while the popup
@@ -155,6 +166,22 @@ PanelWindow {
 
             active: root.open && root.shown === "clock"
             opacity: root.shown === "clock" ? 1 : 0
+            visible: opacity > 0.01
+
+            Behavior on opacity {
+                NumberAnimation { duration: 180; easing.type: Easing.InOutQuad }
+            }
+        }
+
+        MediaCard {
+            id: media
+            width: parent.width
+
+            color: "transparent"
+            border.width: 0
+
+            active: root.open && root.shown === "media"
+            opacity: root.shown === "media" ? 1 : 0
             visible: opacity > 0.01
 
             Behavior on opacity {

@@ -3,9 +3,9 @@
         "Europe/London|London",
         "America/New_York|New York",
         "Asia/Dubai|Dubai",
-        "Asia/Tehran|Tehran"
+        "Asia/Tokyo|Tokyo"
     ],
     "defaultsMigrated": true,
     "homeCity": "Europe/Warsaw|Warsaw",
-    "weatherCity": "Europe/Warsaw|Warsaw"
+    "weatherCity": "Asia/Tehran|Mashhad"
 }

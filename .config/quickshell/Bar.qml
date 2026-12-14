@@ -50,19 +50,33 @@ PanelWindow {
         }
     }
 
-    // One popup window for the weather, the calendar and the world clock.
+    // Media pill, right of the clock: playing or not, hover for the player
+    MediaPill {
+        id: media
+        anchors {
+            left: clock.right
+            leftMargin: 14
+            verticalCenter: parent.verticalCenter
+        }
+    }
+
+    // One popup window for the weather, the calendar, the world clock and
+    // the media player.
     PopupHost {
         id: popup
         screen: modelData
+        triggerHovered: media.hovered
     }
 
     // Which trigger the cursor is on: the time opens the world clock, the
-    // date the calendar, the weather pill the weather. If several ever
-    // report hover, the first match wins, so there is always one answer.
-    readonly property string pointerTarget:
-        clock.timeHovered ? "clock"
+    // date the calendar, the weather pill the weather, the music icon the
+    // player. If several ever report hover, the first match wins, so there
+    // is always one answer.
+    readonly property string pointerTarget: MediaData.popupPinned ? "media"
+        : clock.timeHovered ? "clock"
         : clock.dateHovered ? "calendar"
-        : weather.hovered ? "weather" : ""
+        : weather.hovered ? "weather"
+        : media.hovered ? "media" : ""
 
     readonly property bool pointerInside:
         pointerTarget !== "" || popup.hovered
@@ -73,6 +87,8 @@ PanelWindow {
         if (pointerTarget !== "") {
             hideTimer.stop()
             popup.target = pointerTarget
+            if (pointerTarget !== "media" && !MediaData.popupPinned && MediaData.browserVideoActive)
+                MediaData.stopBrowserVideo(true)
         }
     }
 
@@ -89,7 +105,18 @@ PanelWindow {
     Timer {
         id: hideTimer
         interval: 300
-        onTriggered: popup.target = ""
+        onTriggered: {
+            if (!MediaData.popupPinned) {
+                if (MediaData.browserVideoActive)
+                    MediaData.stopBrowserVideo(true)
+                popup.target = ""
+            }
+        }
+    }
+
+    Component.onCompleted: {
+        if (MediaData.popupPinned)
+            popup.target = "media"
     }
 
     // Right side
