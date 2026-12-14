@@ -148,6 +148,7 @@ PanelWindow {
             color: "transparent"
             border.width: 0
 
+            active: root.open && root.shown === "calendar"
             opacity: root.shown === "calendar" ? 1 : 0
             visible: opacity > 0.01
 

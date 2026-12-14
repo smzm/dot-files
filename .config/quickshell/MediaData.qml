@@ -83,7 +83,9 @@ Singleton {
     // While a saved file plays inside the popup, it takes over the title,
     // time and controls from the browser player.
     readonly property bool hasPlayer: offline || player !== null
-    readonly property bool playing: offline ? (engine !== null && engine.playing)
+    readonly property bool playing: offline
+        ? (engine !== null ? engine.playing
+            : (mpvProc.running && !mpvPaused && !mpvEof))
         : (player !== null && player.isPlaying)
     readonly property string source: offline ? (videoOn ? "Offline video" : "Offline audio")
         : player ? (player.identity || "") : ""
@@ -245,13 +247,13 @@ Singleton {
 
     // ---- playback --------------------------------------------------------
     readonly property bool canSeek: offline
-        ? (engine !== null && engine.seekable)
+        ? (engine !== null ? engine.seekable : mpvSeekable)
         : player !== null && player.canSeek && player.positionSupported
     readonly property real length: offline
-        ? (engine ? engine.duration : 0)
+        ? (engine ? engine.duration : mpvDuration)
         : player && player.lengthSupported ? Math.max(0, player.length) : 0
     readonly property real position: offline
-        ? (engine ? engine.position : 0)
+        ? (engine ? engine.position : mpvPosition)
         : player && player.positionSupported ? player.position : 0
 
     readonly property bool canToggle: offline || (player !== null && player.canTogglePlaying)
@@ -269,7 +271,10 @@ Singleton {
     property string externalObservedTrack: ""
 
     Timer {
-        interval: 250
+        // 2 Hz is enough for the seek bar and for lyric line changes; the
+        // slider animates between samples. Polling at 4 Hz kept a DBus round
+        // trip and a whole QML update running while the popup was open.
+        interval: 500
         repeat: true
         running: !root.offline && root.player !== null
             && ((root.repeatOne && !(root.player.loopSupported && root.player.canControl)) || root.tracking)
@@ -309,10 +314,14 @@ Singleton {
     }
 
     function toggle() {
-        if (root.offline)
-            root.engine.toggle()
-        else if (root.player && root.player.canTogglePlaying)
+        if (root.offline) {
+            if (root.engine)
+                root.engine.toggle()
+            else if (mpvSocket.connected)
+                root.sendMpv({ command: ["set_property", "pause", !root.mpvPaused] })
+        } else if (root.player && root.player.canTogglePlaying) {
             root.player.togglePlaying()
+        }
     }
 
     // Repeat-one is an end-of-track setting. Toggling it never seeks, pauses,
@@ -320,7 +329,7 @@ Singleton {
     property bool repeatOne: false
 
     readonly property bool canRepeatCurrent: root.offline
-        ? (root.engine !== null && root.engine.seekable)
+        ? (root.engine !== null ? root.engine.seekable : root.mpvSeekable)
         : (root.player !== null && (
             (root.player.loopSupported && root.player.canControl)
             || (root.player.canSeek && root.player.positionSupported
@@ -385,7 +394,7 @@ Singleton {
         if (root.offline) {
             // Like most players: restart first, go back if already near the start
             if (root.position > 3 || root.queueIndex === 0)
-                root.engine.seek(0)
+                root.seekTo(0)
             else
                 root.playAt(root.queueIndex - 1)
         } else if (root.player && root.player.canGoPrevious) {
@@ -397,7 +406,13 @@ Singleton {
         if (!root.canSeek)
             return
         if (root.offline) {
-            root.engine.seek(Math.max(0, Math.min(seconds, root.length || seconds)))
+            const to = Math.max(0, Math.min(seconds, root.length || seconds))
+            if (root.engine) {
+                root.engine.seek(to)
+            } else if (mpvSocket.connected) {
+                root.mpvPosition = to
+                root.sendMpv({ command: ["seek", to, "absolute"] })
+            }
             return
         }
         root.player.position = Math.max(0, Math.min(seconds, root.length || seconds))
@@ -437,6 +452,43 @@ Singleton {
     readonly property string lyricsKey:
         trackKey + "|" + Math.round(length)
 
+    // Local .lrc files saved by this widget carry [ti:]/[ar:] tags. If they
+    // name a different track, the file belongs to some other media (a stale
+    // or mis-associated download) and must not be shown.
+    function lyricTag(text, letter) {
+        const m = String(text || "").match(new RegExp("^\\[" + letter + ":(.*)\\]$", "m"))
+        return m ? m[1].trim() : ""
+    }
+
+    function sameLyricName(a, b) {
+        const norm = s => root.normalize(s)
+            .replace(/[^0-9a-z\u0600-\u06FF]+/g, " ").trim()
+        const x = norm(a)
+        const y = norm(b)
+        if (x === "" || y === "")
+            return true
+        if (x === y || x.indexOf(y) >= 0 || y.indexOf(x) >= 0)
+            return true
+        const words = y.split(" ").filter(w => w.length > 2)
+        if (words.length === 0)
+            return true
+        let hits = 0
+        words.forEach(w => { if (x.indexOf(w) >= 0) hits += 1 })
+        return hits >= Math.min(2, words.length)
+    }
+
+    function lyricFileMatchesTrack(text) {
+        const title = root.lyricTag(text, "ti")
+        const artist = root.lyricTag(text, "ar")
+        if (title === "" && artist === "")
+            return true
+        if (title !== "" && !root.sameLyricName(title, root.title))
+            return false
+        if (artist !== "" && !root.sameLyricName(artist, root.artist))
+            return false
+        return true
+    }
+
     function parseLrc(text) {
         const out = []
         const stamp = /\[(\d+):(\d+(?:[.:]\d+)?)\]/g
@@ -455,13 +507,31 @@ Singleton {
         return out
     }
 
-    // The search fallback returns a list; take the closest in length.
+    // A result may only be used when it names the track that is actually
+    // playing. LRCLIB's search fallback happily returns unrelated songs (a
+    // different track with a similar length, for example), which used to show
+    // one artist's lyrics for another artist's media.
+    function lyricEntryMatches(data) {
+        if (!data)
+            return false
+        if (data.trackName && !root.sameLyricName(data.trackName, root.title))
+            return false
+        if (data.artistName && !root.sameLyricName(data.artistName, root.artist))
+            return false
+        return true
+    }
+
+    // The search fallback returns a list; take the closest in length among
+    // the entries that actually match this track.
     function bestMatch(list) {
         if (!list.length)
             return null
+        const matching = list.filter(x => root.lyricEntryMatches(x))
+        if (matching.length === 0)
+            return null
         const len = root.length
-        const synced = list.filter(x => x.syncedLyrics)
-        const pool = synced.length ? synced : list
+        const synced = matching.filter(x => x.syncedLyrics)
+        const pool = synced.length ? synced : matching
         pool.sort((a, b) => Math.abs((a.duration || 0) - len) - Math.abs((b.duration || 0) - len))
         return pool[0]
     }
@@ -471,6 +541,8 @@ Singleton {
         try { data = JSON.parse(raw) } catch (e) { data = null }
         if (Array.isArray(data))
             data = root.bestMatch(data)
+        else if (data && !root.lyricEntryMatches(data))
+            data = null
 
         root.lyricsFor = forKey
         root.lyricLines = []
@@ -582,7 +654,7 @@ Singleton {
             onStreamFinished: {
                 if (lrcProc.forKey !== root.lyricsKey)
                     return
-                if (text.trim() !== "")
+                if (text.trim() !== "" && root.lyricFileMatchesTrack(text))
                     root.applyLyrics(JSON.stringify(/\[\d+:\d+/.test(text)
                         ? { syncedLyrics: text } : { plainLyrics: text }), lrcProc.forKey)
                 else if (!lyricsProc.running)
@@ -894,7 +966,7 @@ Singleton {
     function finishJob(job, file) {
         root.rememberFile(job.key, file)
         root.rememberMeta(file, root.buildMeta(job))
-        root.saveLyricsNextTo(file, job.lyrics)
+        root.saveLyricsNextTo(file, job.lyrics, job.title, job.artist)
         saved.jobs = root.jobs.filter(j => j.id !== job.id)
         root.refreshLibrary()
         root.checkLocal()
@@ -938,11 +1010,15 @@ Singleton {
         }
     }
 
-    function saveLyricsNextTo(file, text) {
+    function saveLyricsNextTo(file, text, title, artist) {
         if (!text)
             return
         const lrc = file.replace(/\.[^./]+$/, "") + ".lrc"
-        Quickshell.execDetached(["sh", "-c", "printf '%s\\n' \"$1\" > \"$2\"", "sh", text, lrc])
+        // Standard LRC tags identify the track, so a file that later ends up
+        // next to the wrong media can be recognised and ignored.
+        const head = "[ti:" + String(title || "") + "]\n[ar:" + String(artist || "") + "]\n"
+        Quickshell.execDetached(["sh", "-c", "printf '%s\\n' \"$1\" > \"$2\"",
+            "sh", head + text, lrc])
     }
 
     // Remember which file belongs to which track.
@@ -1066,6 +1142,20 @@ Singleton {
         ? queue[queueIndex] : null
     readonly property bool offline: localItem !== null
     readonly property bool videoOn: localItem !== null && localItem.kind === "video"
+    // Video drawn inside the popup by the Qt engine. Without QtMultimedia
+    // (or after a codec failure) mpv opens its own window instead.
+    readonly property bool embeddedVideo: videoOn && engine !== null
+
+    // mpv fallback state, read from its JSON IPC socket. Keeping the state
+    // here means the popup controls still work when mpv is the player.
+    readonly property string mpvSocketPath:
+        (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/quickshell-mpv.sock"
+    property bool mpvPaused: false
+    property bool mpvSeekable: false
+    property real mpvPosition: 0
+    property real mpvDuration: 0
+    property bool mpvEof: false
+    property int mpvConnectTries: 0
 
     // The surface that draws the frames: set by whichever popup is open.
     property var videoSurface: null
@@ -1111,6 +1201,8 @@ Singleton {
         }
     }
 
+    // One mpv at a time: switching tracks lets the old process exit before
+    // the next file starts, so only the current media is ever open.
     Process {
         id: mpvProc
 
@@ -1122,7 +1214,104 @@ Singleton {
                 pending = null
                 command = c
                 running = true
+                return
             }
+
+            mpvSocket.connected = false
+            const ended = root.mpvEof
+            root.mpvEof = false
+            root.mpvPaused = false
+            root.mpvSeekable = false
+            root.mpvPosition = 0
+            root.mpvDuration = 0
+
+            if (root.offline) {
+                if (ended)
+                    root.playbackEnded()
+                else
+                    root.closeLocal()
+            }
+        }
+    }
+
+    Socket {
+        id: mpvSocket
+        path: root.mpvSocketPath
+        parser: SplitParser { onRead: line => root.handleMpvLine(line) }
+
+        onConnectionStateChanged: {
+            if (connected) {
+                root.mpvConnectTries = 0
+                root.observeMpv()
+            }
+        }
+    }
+
+    // mpv creates its socket shortly after starting, so retry until it is
+    // there. This stops as soon as the connection succeeds, and also gives
+    // up after a few seconds (mpv may be missing and xdg-open used instead).
+    Timer {
+        interval: 200
+        repeat: true
+        running: mpvProc.running && !mpvSocket.connected && root.mpvConnectTries < 20
+        onTriggered: {
+            root.mpvConnectTries += 1
+            mpvSocket.connected = false
+            mpvSocket.connected = true
+        }
+    }
+
+    // Position is pulled at 2 Hz and only while the popup is open. Letting
+    // mpv push every position change would repaint the popup constantly.
+    Timer {
+        interval: 500
+        repeat: true
+        running: root.tracking && root.offline && mpvSocket.connected
+        onTriggered: root.sendMpv({ command: ["get_property", "time-pos"], request_id: 1 })
+    }
+
+    onTrackingChanged: {
+        if (root.tracking && root.offline && mpvSocket.connected)
+            root.sendMpv({ command: ["get_property", "time-pos"], request_id: 1 })
+    }
+
+    function sendMpv(message) {
+        if (!mpvSocket.connected)
+            return
+        mpvSocket.write(JSON.stringify(message) + "\n")
+        mpvSocket.flush()
+    }
+
+    function observeMpv() {
+        ["pause", "duration", "seekable", "eof-reached"].forEach((name, i) => {
+            root.sendMpv({ command: ["observe_property", i + 1, name] })
+        })
+        root.sendMpv({ command: ["get_property", "time-pos"], request_id: 1 })
+    }
+
+    function handleMpvLine(line) {
+        let msg
+        try { msg = JSON.parse(line) } catch (e) { return }
+
+        if (msg.event === "property-change") {
+            if (msg.name === "pause")
+                root.mpvPaused = msg.data === true
+            else if (msg.name === "duration")
+                root.mpvDuration = Number(msg.data) || 0
+            else if (msg.name === "seekable")
+                root.mpvSeekable = msg.data === true
+            else if (msg.name === "eof-reached" && msg.data === true) {
+                if (!root.mpvEof) {
+                    root.mpvEof = true
+                    // mpv is often configured with keep-open=yes, so it does
+                    // not exit at the end of a file. Advance the queue here
+                    // instead of waiting for the process to exit.
+                    if (root.offline)
+                        root.playbackEnded()
+                }
+            }
+        } else if (msg.request_id === 1) {
+            root.mpvPosition = Number(msg.data) || 0
         }
     }
 
@@ -1130,19 +1319,25 @@ Singleton {
         return /\.(mp4|mkv|webm|mov|avi)$/i.test(path)
     }
 
-    // Fallback player
-    function playInMpv(paths, start, video) {
-        if (!paths || paths.length === 0)
+    // Fallback player. Only the current file is handed to mpv; the rest of
+    // the queue is advanced here, so mpv never keeps old files open.
+    function playInMpv(path, video) {
+        if (!path)
             return
 
-        const cmd = ["bash", "-c",
-            "start=\"$1\"; flag=\"$2\"; shift 2; "
+        const script = "sock=\"$1\"; flag=\"$2\"; file=\"$3\"; rm -f \"$sock\"; "
             + "if command -v mpv >/dev/null 2>&1; then "
-            + "exec mpv $flag --playlist-start=\"$start\" -- \"$@\"; "
-            + "else exec xdg-open \"${@:$((start+1)):1}\"; fi",
-            "bash", String(start), video ? "" : "--no-video"].concat(paths)
+            + "exec mpv $flag --input-ipc-server=\"$sock\" --no-terminal "
+            + "--script-opts=autoload-disabled=yes "
+            + "--no-resume-playback --no-save-position-on-quit --keep-open=yes -- \"$file\"; "
+            + "else exec xdg-open \"$file\"; fi"
+        const cmd = ["bash", "-c", script, "bash", root.mpvSocketPath,
+            video ? "" : "--no-video", path]
 
+        root.mpvEof = false
+        root.mpvConnectTries = 0
         if (mpvProc.running) {
+            mpvSocket.connected = false
             mpvProc.pending = cmd
             mpvProc.running = false
         } else {
@@ -1152,8 +1347,6 @@ Singleton {
     }
 
     function stopLocal() {
-        mpvProc.pending = null
-        mpvProc.running = false
         root.closeLocal()
     }
 
@@ -1182,14 +1375,19 @@ Singleton {
         if (root.player && root.player.isPlaying)
             root.player.pause()
 
-        if (!root.ensureEngine()) {
-            root.playInMpv(items.map(i => i.path), index, items[index].kind === "video")
-            return
+        root.queue = items
+        root.queueIndex = index
+
+        // Load the Qt engine only if it exists on this system. When it does,
+        // make sure a leftover mpv from an earlier fallback is closed.
+        if (root.ensureEngine()) {
+            mpvProc.pending = null
+            if (mpvSocket.connected)
+                mpvSocket.connected = false
+            if (mpvProc.running)
+                mpvProc.running = false
         }
 
-        mpvProc.pending = null
-        mpvProc.running = false
-        root.queue = items
         root.playAt(index)
     }
 
@@ -1198,17 +1396,34 @@ Singleton {
             root.closeLocal()
             return
         }
+
+        const item = root.queue[i]
         root.queueIndex = i
-        root.engine.open(root.queue[i].path)
+        root.mpvEof = false
+        root.mpvPaused = false
+        root.mpvSeekable = false
+        root.mpvPosition = 0
+        root.mpvDuration = 0
+
+        if (root.engine) {
+            root.engine.open(item.path)
+            return
+        }
+        root.playInMpv(item.path, item.kind === "video")
     }
 
     function closeLocal() {
-        if (root.queueIndex < 0)
-            return
-        root.queueIndex = -1
-        root.queue = []
+        mpvProc.pending = null
+        if (mpvSocket.connected)
+            mpvSocket.connected = false
+        if (mpvProc.running)
+            mpvProc.running = false
         if (root.engine)
             root.engine.stop()
+        if (root.queueIndex >= 0 || root.queue.length > 0) {
+            root.queueIndex = -1
+            root.queue = []
+        }
     }
 
     // From the engine
@@ -1223,13 +1438,18 @@ Singleton {
     function playbackFailed(message) {
         if (!root.offline)
             return
-        // Codec or backend problem: hand the same queue to mpv.
-        const paths = root.queue.map(i => i.path)
+        // Codec or backend problem: keep the queue and let mpv take over.
+        const items = root.queue.slice()
         const at = root.queueIndex
-        const video = root.videoOn
         root.engineError = message
-        root.closeLocal()
-        root.playInMpv(paths, at, video)
+        root.engineMissing = true
+        const bad = root.engine
+        root.engine = null
+        if (bad)
+            bad.destroy()
+        root.queue = items
+        root.queueIndex = at
+        root.playAt(at)
     }
 
     // The copy of the track being shown

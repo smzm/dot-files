@@ -15,7 +15,8 @@ Rectangle {
     // "player" or "library" (the list of downloads)
     property string page: "player"
     readonly property bool inLibrary: page === "library"
-    readonly property bool searching: inLibrary && library.searching
+    readonly property bool searching: inLibrary
+        && libraryLoader.item !== null && libraryLoader.item.searching
 
     // Downloads and the saved-media player share one height, so clicking a
     // file never shrinks the popup away from under the pointer.
@@ -36,7 +37,7 @@ Rectangle {
 
     Connections {
         target: MediaData
-        function onVideoOnChanged() { card.claimVideo() }
+        function onEmbeddedVideoChanged() { card.claimVideo() }
         function onEngineChanged() { Qt.callLater(card.claimVideo) }
     }
 
@@ -73,17 +74,20 @@ Rectangle {
         Image {
             id: bgSource
             anchors.fill: parent
-            source: MediaData.artUrl
+            // Only fetch/decode artwork while the popup is actually open.
+            source: card.active ? MediaData.artUrl : ""
             sourceSize: Qt.size(64, 64)
             fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            cache: false
             visible: false
         }
 
         MultiEffect {
             anchors.fill: parent
             source: bgSource
-            blurEnabled: true
-            blurMax: 40
+            blurEnabled: card.active
+            blurMax: 24
             blur: 1.0
             saturation: 0.35
             brightness: -0.1
@@ -152,10 +156,11 @@ Rectangle {
                 Image {
                     id: coverImage
                     anchors.fill: parent
-                    source: MediaData.artUrl
+                    source: card.active ? MediaData.artUrl : ""
+                    sourceSize: Qt.size(192, 192)
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
-                    cache: true
+                    cache: false
                     opacity: status === Image.Ready ? 1 : 0
 
                     Behavior on opacity { NumberAnimation { duration: 220 } }
@@ -499,7 +504,7 @@ Rectangle {
         Item {
             id: stage
             width: parent.width
-            height: MediaData.videoOn ? 232 : MediaData.lyricsAvailable ? 168 : 0
+            height: MediaData.embeddedVideo ? 232 : MediaData.lyricsAvailable ? 168 : 0
             implicitHeight: height
             visible: height > 0.5
             clip: true
@@ -508,9 +513,9 @@ Rectangle {
 
             LyricsView {
                 anchors.fill: parent
-                opacity: MediaData.lyricsAvailable && !MediaData.videoOn ? 1 : 0
-                y: MediaData.lyricsAvailable && !MediaData.videoOn ? 0 : 24
-                scale: MediaData.lyricsAvailable && !MediaData.videoOn ? 1 : 0.98
+                opacity: MediaData.lyricsAvailable && !MediaData.embeddedVideo ? 1 : 0
+                y: MediaData.lyricsAvailable && !MediaData.embeddedVideo ? 0 : 24
+                scale: MediaData.lyricsAvailable && !MediaData.embeddedVideo ? 1 : 0.98
                 visible: opacity > 0.01
 
                 Behavior on opacity { NumberAnimation { duration: 260 } }
@@ -522,11 +527,11 @@ Rectangle {
             Loader {
                 id: stageLoader
                 anchors.fill: parent
-                active: MediaData.engine !== null
+                active: MediaData.embeddedVideo
                 source: "VideoStage.qml"
 
-                opacity: MediaData.videoOn ? 1 : 0
-                scale: MediaData.videoOn ? 1 : 0.94
+                opacity: MediaData.embeddedVideo ? 1 : 0
+                scale: MediaData.embeddedVideo ? 1 : 0.94
                 visible: opacity > 0.01
 
                 Behavior on opacity { NumberAnimation { duration: 280 } }
@@ -538,18 +543,27 @@ Rectangle {
     }
 
     // ---- download sheet ------------------------------------------------------
-    DownloadSheet {
+    // Created only while it is open, so its controls and bindings do not
+    // exist in the background.
+    Loader {
+        id: sheetLoader
         anchors.fill: parent
         anchors.margins: 1
-        visible: opacity > 0.01 && MediaData.hasPlayer && !MediaData.localPlaying && !card.inLibrary
+        active: card.sheetOpen
+        visible: card.sheetOpen && MediaData.hasPlayer && !MediaData.localPlaying && !card.inLibrary
         opacity: card.sheetOpen ? 1 : 0
+        source: "DownloadSheet.qml"
 
         Behavior on opacity { NumberAnimation { duration: 160 } }
 
-        onClosed: card.sheetOpen = false
-        onShowLibrary: {
-            card.sheetOpen = false
-            card.page = "library"
+        onLoaded: {
+            item.width = Qt.binding(() => sheetLoader.width)
+            item.height = Qt.binding(() => sheetLoader.height)
+            item.closed.connect(() => card.sheetOpen = false)
+            item.showLibrary.connect(() => {
+                card.sheetOpen = false
+                card.page = "library"
+            })
         }
     }
 
@@ -587,11 +601,20 @@ Rectangle {
         }
     }
 
-    LibraryView {
-        id: library
+    // The downloads page is heavy (a scan, a filtered model, list delegates).
+    // It is created when opened and released when the popup closes.
+    Loader {
+        id: libraryLoader
         anchors.fill: parent
+        active: card.inLibrary && card.active
         visible: card.inLibrary
-        onBack: card.page = "player"
-        onPlayed: card.page = "player"
+        source: "LibraryView.qml"
+
+        onLoaded: {
+            item.width = Qt.binding(() => libraryLoader.width)
+            item.height = Qt.binding(() => libraryLoader.height)
+            item.back.connect(() => card.page = "player")
+            item.played.connect(() => card.page = "player")
+        }
     }
 }

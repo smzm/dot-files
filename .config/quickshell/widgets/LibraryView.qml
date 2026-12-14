@@ -38,9 +38,9 @@ Item {
         { id: "length", label: "Length" }
     ]
 
-    // Rescan whenever the page is opened, so files added or removed outside
-    // the widget show up too.
-    onVisibleChanged: if (visible) MediaData.refreshLibrary()
+    // Rescan when the page is created/opened, so files added or removed
+    // outside the widget show up too. The page itself is now created on
+    // demand by MediaCard.
     Component.onCompleted: MediaData.refreshLibrary()
 
     readonly property real totalSize: MediaData.libItems.reduce((n, i) => n + i.size, 0)

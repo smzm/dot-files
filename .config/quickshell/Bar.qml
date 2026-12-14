@@ -53,6 +53,7 @@ PanelWindow {
     // Media pill, right of the clock: playing or not, hover for the player
     MediaPill {
         id: media
+        screenName: modelData.name
         anchors {
             left: clock.right
             leftMargin: 14

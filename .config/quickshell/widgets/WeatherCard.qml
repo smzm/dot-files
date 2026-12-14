@@ -37,11 +37,27 @@ Rectangle {
         choosing = false
     }
 
-    SkyScene {
+    // The animated shader is created only when the weather card is actually
+    // shown. Keeping a ShaderEffect alive for a closed popup wastes GPU
+    // resources and shader compilation time at startup.
+    Rectangle {
+        id: skyFallback
         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 1 }
         height: 147
-        visible: WeatherData.ready
-        active: card.active
+        visible: WeatherData.ready && !skyLoader.active
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: "#2C3448" }
+            GradientStop { position: 1.0; color: Theme.bg }
+        }
+    }
+
+    Loader {
+        id: skyLoader
+        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 1 }
+        height: 147
+        active: card.visible
+        source: "SkyScene.qml"
+        onLoaded: item.active = Qt.binding(() => card.active)
     }
 
     // Click the picture to choose another city.
@@ -330,19 +346,27 @@ Rectangle {
             acceptedButtons: Qt.AllButtons
         }
 
-        CityPicker {
+        Loader {
             anchors { fill: parent; margins: 18 }
-            visible: card.choosing
+            active: card.choosing
+            sourceComponent: cityPickerComponent
+        }
 
-            title: "Weather city"
-            subtitle: "Showing weather for " + WeatherData.cityName
-            currentSpec: CityStore.weatherCity
+        Component {
+            id: cityPickerComponent
 
-            onChosen: city => {
-                CityStore.setWeatherCity(Cities.specOf(city))
-                card.choosing = false
+            CityPicker {
+                anchors.fill: parent
+                title: "Weather city"
+                subtitle: "Showing weather for " + WeatherData.cityName
+                currentSpec: CityStore.weatherCity
+
+                onChosen: city => {
+                    CityStore.setWeatherCity(Cities.specOf(city))
+                    card.choosing = false
+                }
+                onCancelled: card.choosing = false
             }
-            onCancelled: card.choosing = false
         }
     }
 }

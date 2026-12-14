@@ -19,6 +19,14 @@ Rectangle {
     property bool volumePulse: false
     property int direction: 1
     property real wheelRemainder: 0
+    // Set by the bar so the overlay on the same screen can find this pill.
+    property string screenName: ""
+
+    // The playing animation is drawn by EqualizerOverlay in its own window.
+    // Animating inside this full-width bar window repainted the whole bar at
+    // 60 fps and cost several percent of a core.
+    Component.onCompleted: BarState.registerPill(screenName, root)
+    Component.onDestruction: BarState.unregisterPill(screenName, root)
 
     visible: !MediaData.hideWhenIdle || playing || showVolume
     // Reserve enough room for the widest readout (100%) at all times.
@@ -49,11 +57,17 @@ Rectangle {
     }
 
     // Keep the five bars visually balanced, with a cool-to-warm spectrum.
-    // Their idle height tracks volume; playback swaps in a gently moving
-    // envelope without changing the icon's overall silhouette.
-    Item {
+    // Their idle height tracks the system volume. While media plays the bars
+    // are drawn by the overlay window instead, so this one stays still.
+    EqualizerBars {
         anchors.fill: parent
-        opacity: root.showVolume ? 0 : 1
+        playing: false
+        normalizedVolume: root.normalizedVolume
+        muted: MediaData.muted
+
+        // Hidden during playback (the overlay shows the same bars) and while
+        // the numeric volume readout is visible.
+        opacity: root.playing || root.showVolume ? 0 : 1
         scale: root.showVolume ? 0.72 : 1
         y: root.showVolume ? -root.direction * root.travel : 0
 
@@ -63,67 +77,6 @@ Rectangle {
         }
         Behavior on y {
             NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
-        }
-
-        Row {
-            anchors.centerIn: parent
-            spacing: 2.4
-
-            Repeater {
-                model: [
-                    { peak: 0.56, low: 0.22, high: 0.90, up: 390, down: 450, color: "#5AC8FA" },
-                    { peak: 0.82, low: 0.34, high: 1.00, up: 320, down: 410, color: "#30D5C8" },
-                    { peak: 1.00, low: 0.26, high: 0.88, up: 430, down: 350, color: "#34C759" },
-                    { peak: 0.78, low: 0.38, high: 0.98, up: 350, down: 470, color: "#FFD60A" },
-                    { peak: 0.52, low: 0.20, high: 0.82, up: 410, down: 390, color: "#FF9F0A" }
-                ]
-
-                delegate: Item {
-                    id: slot
-                    required property var modelData
-                    property real animatedLevel: modelData.low
-                    readonly property real idleHeight: 2.2 + 12.8 * root.normalizedVolume * modelData.peak
-                    readonly property real playbackHeight: 2.2 + 12.8 * slot.animatedLevel
-
-                    width: 3.2
-                    height: 15
-
-                    SequentialAnimation on animatedLevel {
-                        running: root.playing && !root.showVolume
-                        loops: Animation.Infinite
-                        NumberAnimation {
-                            to: slot.modelData.high
-                            duration: slot.modelData.up
-                            easing.type: Easing.InOutSine
-                        }
-                        NumberAnimation {
-                            to: slot.modelData.low
-                            duration: slot.modelData.down
-                            easing.type: Easing.InOutSine
-                        }
-                    }
-
-                    Rectangle {
-                        width: parent.width
-                        height: root.playing ? slot.playbackHeight : slot.idleHeight
-                        anchors.bottom: parent.bottom
-                        radius: width / 2
-                        antialiasing: true
-                        color: MediaData.muted ? "#75818D" : slot.modelData.color
-                        opacity: root.playing ? 1
-                            : root.normalizedVolume > 0.01 ? 1 : 0.42
-
-                        Behavior on height {
-                            enabled: !root.playing
-                            NumberAnimation {
-                                duration: 180
-                                easing.type: Easing.OutCubic
-                            }
-                        }
-                        Behavior on opacity { NumberAnimation { duration: 160 } }
-                    }
-                }
-            }
         }
     }
 

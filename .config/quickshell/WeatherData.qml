@@ -145,10 +145,11 @@ Singleton {
         ready = true
     }
 
-    // Retries quickly while offline (boot, VPN still connecting).
+    // Retries quickly while offline (boot, VPN still connecting), then
+    // settles down to the normal refresh interval.
     Timer {
-        interval: root.ready && !root.error ? root.refreshMinutes * 60000 : 10000
-        running: true
+        interval: root.ready && !root.error ? root.refreshMinutes * 60000 : 30000
+        running: root.hasPlace
         repeat: true
         triggeredOnStart: true
         onTriggered: root.refresh()

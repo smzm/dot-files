@@ -67,7 +67,7 @@ Rectangle {
     // Letters abbreviation if the zone has one, otherwise "UTC+3:30".
     readonly property string localZone: card.zoneLabel(card.localAbbr, card.localOffset)
 
-    readonly property var rows: {
+    function buildRows() {
         const list = [card.describe(card.homeCity, card.localOffset, card.localZone, true)]
 
         card.zones.forEach(spec => {
@@ -80,6 +80,10 @@ Rectangle {
 
         return list
     }
+
+    // Built only while the card is on screen. A hidden world clock used to
+    // recalculate five cities and their sun times on every minute tick.
+    readonly property var rows: card.active ? card.buildRows() : []
 
     function reset() {
         card.editing = -1
@@ -143,9 +147,8 @@ Rectangle {
             refresh()
     }
 
-    onZonesChanged: refresh()
-    onHomeCitySpecChanged: refresh()
-    Component.onCompleted: refresh()
+    onZonesChanged: if (card.active) refresh()
+    onHomeCitySpecChanged: if (card.active) refresh()
 
     Process {
         id: offsetProcess
@@ -459,7 +462,9 @@ Rectangle {
 
                     Text {
                         width: parent.width
-                        text: "It's " + card.rows[0].time + " here in " + card.rows[0].name
+                        text: card.rows.length > 0
+                            ? "It's " + card.rows[0].time + " here in " + card.rows[0].name
+                            : "World clock"
                         elide: Text.ElideRight
                         color: Theme.textMuted
                         font.family: Theme.font

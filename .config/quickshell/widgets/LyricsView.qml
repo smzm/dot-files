@@ -21,7 +21,9 @@ Item {
         clip: true
         model: MediaData.lyricLines
         spacing: 2
-        cacheBuffer: 6000
+        // A small buffer keeps the next/previous lines ready without
+        // instantiating hundreds of off-screen lyric delegates.
+        cacheBuffer: 600
         boundsBehavior: Flickable.StopAtBounds
         topMargin: height / 2
         bottomMargin: height / 2

@@ -18,6 +18,9 @@ Rectangle {
 
     required property var today
 
+    // True while the popup is showing this card.
+    property bool active: false
+
     // ---- layout ----
     readonly property int padding: 18
     readonly property int sectionGap: 14
@@ -71,7 +74,10 @@ Rectangle {
         PC.MONTHS[jMonth - 1] + " " + PC.toPersianDigits(jYear)
 
     // 42 Gregorian cells (6 weeks), no cell outside the month.
-    readonly property var gregorianMonth: {
+    // This is only built while the card is on screen. A hidden calendar used
+    // to rebuild both months on every minute tick and keep 84 cell delegates
+    // alive, which was pure background work.
+    function buildGregorianMonth() {
         const first = new Date(card.gYear, card.gMonth, 1)
         const count = new Date(card.gYear, card.gMonth + 1, 0).getDate()
         const offset = first.getDay()
@@ -108,8 +114,10 @@ Rectangle {
         return cells
     }
 
+    readonly property var gregorianMonth: card.active ? card.buildGregorianMonth() : []
+
     // 42 Persian cells, weeks starting on Saturday.
-    readonly property var persianMonth: {
+    function buildPersianMonth() {
         const count = PC.monthLength(card.jYear, card.jMonth)
         const offset = PC.jalaliWeekday(card.jYear, card.jMonth, 1)
         const cells = []
@@ -145,7 +153,12 @@ Rectangle {
         return cells
     }
 
+    readonly property var persianMonth: card.active ? card.buildPersianMonth() : []
+
     readonly property var activeCell: {
+        if (!card.active)
+            return null
+
         const list = card.mode === 0 ? card.gregorianMonth : card.persianMonth
         const index = pager.hoverIndex >= 0 ? pager.hoverIndex : pager.pinnedIndex
 
@@ -159,6 +172,9 @@ Rectangle {
     // First holiday of the active calendar from today onwards, so the
     // footer is useful even when the visible month has none.
     readonly property var nextHoliday: {
+        if (!card.active)
+            return null
+
         if (card.mode === 0)
             return card.nextGregorianHoliday
 
@@ -198,6 +214,9 @@ Rectangle {
     }
 
     readonly property var nextGregorianHoliday: {
+        if (!card.active)
+            return null
+
         const start = new Date(card.today.getFullYear(), card.today.getMonth(),
             card.today.getDate())
 
