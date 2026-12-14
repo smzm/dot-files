@@ -255,6 +255,7 @@ Item {
         IconImage {
             anchors.fill: parent
             implicitSize: root.iconSize
+            mipmap: true
             source: root.dragSource
         }
     }
@@ -336,6 +337,7 @@ Item {
         IconImage {
             anchors.fill: parent
             implicitSize: root.iconSize
+            mipmap: true
             source: entry.modelData.icon
         }
 

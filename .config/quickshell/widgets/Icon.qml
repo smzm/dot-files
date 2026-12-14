@@ -1,40 +1,53 @@
 import QtQuick
-import QtQuick.Effects
+import QtQuick.Shapes
 import ".."
+import "Icons.js" as Icons
 
-// Scalable SVG icon. Qt rasterizes each vector at 4x the display dimensions,
-// then downsamples it with smooth filtering for crisp edges at small sizes.
+// Icons are drawn from SVG path data directly by Qt Quick Shapes. This keeps
+// every glyph vector-based at its final display size instead of rasterizing
+// an SVG into a small texture and tinting that texture afterward.
 Item {
     id: root
 
     property string name: "note"
     property color color: Theme.text
     property real size: 18
-    // Kept for compatibility with existing Icon call sites; SVG strokes are
-    // authored consistently at vector scale and rasterized at 4x resolution.
     property real strokeWidth: 2
+
+    readonly property var paths: Icons.defs[root.name] || ({})
 
     width: size
     height: size
 
-    Image {
-        id: sourceImage
-        anchors.fill: parent
-        source: Qt.resolvedUrl("../assets/icons/" + root.name + ".svg")
-        sourceSize: Qt.size(Math.max(1, Math.ceil(root.size * 4)),
-                            Math.max(1, Math.ceil(root.size * 4)))
-        fillMode: Image.PreserveAspectFit
-        asynchronous: true
-        cache: true
-        smooth: true
-        mipmap: true
-        visible: false
-    }
+    Shape {
+        width: 24
+        height: 24
+        anchors.centerIn: parent
+        scale: root.size / 24
+        preferredRendererType: Shape.CurveRenderer
 
-    MultiEffect {
-        anchors.fill: parent
-        source: sourceImage
-        colorization: 1.0
-        colorizationColor: root.color
+        // Outline icons: CurveRenderer provides native high-quality
+        // anti-aliasing, including at fractional display scales.
+        ShapePath {
+            strokeColor: root.color
+            strokeWidth: root.strokeWidth
+            fillColor: "transparent"
+            capStyle: ShapePath.RoundCap
+            joinStyle: ShapePath.RoundJoin
+
+            PathSvg { path: root.paths.stroke || "" }
+        }
+
+        // Solid details (play triangles, stop squares, and so on) are drawn
+        // separately so their fill remains crisp and their tint stays exact.
+        ShapePath {
+            strokeColor: root.color
+            strokeWidth: 0.8
+            fillColor: root.color
+            capStyle: ShapePath.RoundCap
+            joinStyle: ShapePath.RoundJoin
+
+            PathSvg { path: root.paths.fill || "" }
+        }
     }
 }

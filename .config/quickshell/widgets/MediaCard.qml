@@ -266,7 +266,9 @@ Rectangle {
                 id: save
                 width: 36
                 height: 36
-                visible: !MediaData.offline
+                // Hide every save/download affordance while a local file is
+                // playing, including when playback has fallen back to mpv.
+                visible: !MediaData.localPlaying
                 anchors { left: parent.left; verticalCenter: parent.verticalCenter }
 
                 readonly property var job: MediaData.trackJob
@@ -419,7 +421,7 @@ Rectangle {
             IconButton {
                 id: playLocalButton
                 anchors { left: save.right; leftMargin: 4; verticalCenter: parent.verticalCenter }
-                visible: !MediaData.offline && MediaData.localFile !== ""
+                visible: !MediaData.localPlaying && MediaData.localFile !== ""
                 icon: "playcircle"
                 size: 36
                 iconSize: 19
@@ -484,7 +486,6 @@ Rectangle {
                     : saveButton.hovered ? "Download options"
                     : playLocalButton.hovered ? "Play the offline copy"
                     : pinButton.hovered ? "Opacity " + MediaData.popupOpacity + "% · scroll to adjust; click to pin"
-                    : videoWindowButton.hovered ? (MediaData.browserVideoActive ? "Stop in-window video" : "Show video in this window")
                     : MediaData.offline ? (MediaData.queue.length > 1
                         ? (MediaData.queueIndex + 1) + " of " + MediaData.queue.length : "")
                     : save.job ? MediaData.jobStatus(save.job)
@@ -540,7 +541,7 @@ Rectangle {
     DownloadSheet {
         anchors.fill: parent
         anchors.margins: 1
-        visible: opacity > 0.01 && MediaData.hasPlayer && !MediaData.offline && !card.inLibrary
+        visible: opacity > 0.01 && MediaData.hasPlayer && !MediaData.localPlaying && !card.inLibrary
         opacity: card.sheetOpen ? 1 : 0
 
         Behavior on opacity { NumberAnimation { duration: 160 } }
@@ -552,26 +553,12 @@ Rectangle {
         }
     }
 
-    // ---- popup pin and browser video-in-window controls ---------------------
+    // ---- popup pin control -----------------------------------------------
     OpacityPinButton {
         id: pinButton
         visible: MediaData.hasPlayer && !card.inLibrary && !card.sheetOpen
         anchors { top: parent.top; right: parent.right; topMargin: 12; rightMargin: 48 }
         size: 30
-    }
-
-    IconButton {
-        id: videoWindowButton
-        visible: !card.inLibrary && !card.sheetOpen
-            && (MediaData.canPreviewBrowserVideo || MediaData.browserVideoActive)
-        anchors { top: parent.top; right: parent.right; topMargin: 12; rightMargin: 84 }
-        size: 30
-        iconSize: 16
-        tonal: true
-        icon: MediaData.browserVideoActive ? "close" : "pip"
-        iconColor: MediaData.browserVideoActive ? Theme.accent : Theme.text
-        enabled: MediaData.browserVideoActive || MediaData.canPreviewBrowserVideo
-        onClicked: MediaData.toggleBrowserVideo()
     }
 
     // ---- downloads library -----------------------------------------------------

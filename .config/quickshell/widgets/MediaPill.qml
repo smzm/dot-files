@@ -1,36 +1,37 @@
 import QtQuick
 import ".."
 
-// The media/volume pill in the bar. During playback it shows equalizer bars;
-// while paused or idle it shows the system speaker. Hovering opens the popup
-// and temporarily replaces the glyph with the system output percentage.
+// The bar pill doubles as a compact system-volume meter and media trigger.
+// Idle/paused: the colored bars grow with the output volume. Playing: those
+// same bars animate as an equalizer. Hovering opens the player and reveals
+// the exact system-volume percentage.
 Rectangle {
     id: root
 
     readonly property alias hovered: mouse.containsMouse
     readonly property bool playing: MediaData.playing
-    readonly property bool active: MediaData.playing
+    readonly property real normalizedVolume: MediaData.muted
+        ? 0 : Math.max(0, Math.min(1, MediaData.volume))
+    readonly property int volumePercent: Math.round(normalizedVolume * 100)
+    readonly property real travel: 8
+    readonly property bool showVolume: hovered || volumePulse
 
     property bool volumePulse: false
     property int direction: 1
-    readonly property bool showVolume: hovered || volumePulse
-    readonly property int volumePercent: Math.round((MediaData.muted ? 0 : MediaData.volume) * 100)
-    readonly property real travel: 8
+    property real wheelRemainder: 0
 
-    visible: !MediaData.hideWhenIdle || active || showVolume
-    implicitWidth: showVolume ? 48 : 34
+    visible: !MediaData.hideWhenIdle || playing || showVolume
+    // Reserve enough room for the widest readout (100%) at all times.
+    // Keeping both dimensions fixed prevents hover from shifting nearby bar items.
+    width: 48
+    height: 26
+    implicitWidth: 48
     implicitHeight: 26
     radius: height / 2
     color: hovered ? Theme.surfaceHover : Theme.surface
     clip: true
 
-    Behavior on implicitWidth { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
     Behavior on color { ColorAnimation { duration: 120 } }
-
-    readonly property color tint: playing ? Theme.accent
-        : active ? Theme.textMuted
-        : MediaData.muted ? Theme.textMuted
-        : MediaData.volume < 0.35 ? Theme.textMuted : Theme.text
 
     Connections {
         target: MediaData
@@ -47,71 +48,82 @@ Rectangle {
         onTriggered: root.volumePulse = false
     }
 
+    // Keep the five bars visually balanced, with a cool-to-warm spectrum.
+    // Their idle height tracks volume; playback swaps in a gently moving
+    // envelope without changing the icon's overall silhouette.
     Item {
         anchors.fill: parent
-
         opacity: root.showVolume ? 0 : 1
-        scale: root.showVolume ? 0.7 : 1
+        scale: root.showVolume ? 0.72 : 1
         y: root.showVolume ? -root.direction * root.travel : 0
 
         Behavior on opacity { NumberAnimation { duration: 170 } }
-        Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-        Behavior on y { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+        Behavior on scale {
+            NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+        }
+        Behavior on y {
+            NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+        }
 
         Row {
             anchors.centerIn: parent
-            spacing: 2.5
-            visible: root.active
+            spacing: 2.4
 
             Repeater {
                 model: [
-                    { idle: 0.30, lo: 0.25, hi: 0.95, up: 380, down: 460 },
-                    { idle: 0.55, lo: 0.35, hi: 1.00, up: 310, down: 400 },
-                    { idle: 0.40, lo: 0.20, hi: 0.80, up: 440, down: 340 },
-                    { idle: 0.22, lo: 0.30, hi: 0.90, up: 350, down: 500 }
+                    { peak: 0.56, low: 0.22, high: 0.90, up: 390, down: 450, color: "#5AC8FA" },
+                    { peak: 0.82, low: 0.34, high: 1.00, up: 320, down: 410, color: "#30D5C8" },
+                    { peak: 1.00, low: 0.26, high: 0.88, up: 430, down: 350, color: "#34C759" },
+                    { peak: 0.78, low: 0.38, high: 0.98, up: 350, down: 470, color: "#FFD60A" },
+                    { peak: 0.52, low: 0.20, high: 0.82, up: 410, down: 390, color: "#FF9F0A" }
                 ]
+
                 delegate: Item {
                     id: slot
                     required property var modelData
-                    property real level: modelData.lo
-                    width: 3
-                    height: 14
+                    property real animatedLevel: modelData.low
+                    readonly property real idleHeight: 2.2 + 12.8 * root.normalizedVolume * modelData.peak
+                    readonly property real playbackHeight: 2.2 + 12.8 * slot.animatedLevel
 
-                    SequentialAnimation on level {
+                    width: 3.2
+                    height: 15
+
+                    SequentialAnimation on animatedLevel {
                         running: root.playing && !root.showVolume
                         loops: Animation.Infinite
-                        NumberAnimation { to: slot.modelData.hi; duration: slot.modelData.up; easing.type: Easing.InOutSine }
-                        NumberAnimation { to: slot.modelData.lo; duration: slot.modelData.down; easing.type: Easing.InOutSine }
+                        NumberAnimation {
+                            to: slot.modelData.high
+                            duration: slot.modelData.up
+                            easing.type: Easing.InOutSine
+                        }
+                        NumberAnimation {
+                            to: slot.modelData.low
+                            duration: slot.modelData.down
+                            easing.type: Easing.InOutSine
+                        }
                     }
 
                     Rectangle {
                         width: parent.width
-                        height: Math.max(3, parent.height * (root.playing ? slot.level : slot.modelData.idle))
+                        height: root.playing ? slot.playbackHeight : slot.idleHeight
                         anchors.bottom: parent.bottom
                         radius: width / 2
                         antialiasing: true
-                        color: root.tint
+                        color: MediaData.muted ? "#75818D" : slot.modelData.color
+                        opacity: root.playing ? 1
+                            : root.normalizedVolume > 0.01 ? 1 : 0.42
+
                         Behavior on height {
                             enabled: !root.playing
-                            NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+                            NumberAnimation {
+                                duration: 180
+                                easing.type: Easing.OutCubic
+                            }
                         }
+                        Behavior on opacity { NumberAnimation { duration: 160 } }
                     }
                 }
             }
-        }
-
-        // Idle state is a system volume indicator, not a generic media glyph.
-        Icon {
-            anchors.centerIn: parent
-            name: MediaData.muted ? "volumemute"
-                : MediaData.volume < 0.35 ? "volumelow" : "volume"
-            size: 19
-            color: root.tint
-            visible: !root.active
-            opacity: root.showVolume ? 0 : 1
-            scale: root.showVolume ? 0.72 : 1
-            Behavior on opacity { NumberAnimation { duration: 170 } }
-            Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
         }
     }
 
@@ -125,14 +137,18 @@ Rectangle {
         font.pixelSize: 11
         font.weight: Font.DemiBold
         opacity: root.showVolume ? 1 : 0
-        scale: root.showVolume ? 1 : 0.7
+        scale: root.showVolume ? 1 : 0.72
         y: root.showVolume ? 0 : root.direction * root.travel
-        Behavior on opacity { NumberAnimation { duration: 170 } }
-        Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-        Behavior on y { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-    }
+        renderType: Text.QtRendering
 
-    property real wheelRemainder: 0
+        Behavior on opacity { NumberAnimation { duration: 170 } }
+        Behavior on scale {
+            NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+        }
+        Behavior on y {
+            NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+        }
+    }
 
     MouseArea {
         id: mouse
@@ -140,6 +156,7 @@ Rectangle {
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+
         onWheel: wheel => {
             const rawDelta = wheel.angleDelta.y !== 0
                 ? wheel.angleDelta.y : wheel.pixelDelta.y * 3
@@ -151,6 +168,7 @@ Rectangle {
             }
             wheel.accepted = true
         }
+
         onClicked: mouse => {
             if (mouse.button === Qt.MiddleButton)
                 MediaData.next()

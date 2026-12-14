@@ -91,6 +91,7 @@ Column {
                     IconImage {
                         anchors.centerIn: parent
                         implicitSize: 16
+                        mipmap: true
                         source: row.modelData.icon
                         visible: row.modelData.buttonType === QsMenuButtonType.None
                             && row.modelData.icon !== ""

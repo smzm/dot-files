@@ -87,8 +87,6 @@ PanelWindow {
         if (pointerTarget !== "") {
             hideTimer.stop()
             popup.target = pointerTarget
-            if (pointerTarget !== "media" && !MediaData.popupPinned && MediaData.browserVideoActive)
-                MediaData.stopBrowserVideo(true)
         }
     }
 
@@ -107,8 +105,6 @@ PanelWindow {
         interval: 300
         onTriggered: {
             if (!MediaData.popupPinned) {
-                if (MediaData.browserVideoActive)
-                    MediaData.stopBrowserVideo(true)
                 popup.target = ""
             }
         }

@@ -82,16 +82,13 @@ Singleton {
 
     // While a saved file plays inside the popup, it takes over the title,
     // time and controls from the browser player.
-    readonly property bool hasPlayer: offline || browserVideoActive || player !== null
-    readonly property bool playing: (offline || browserVideoActive)
-        ? (engine !== null && engine.playing)
+    readonly property bool hasPlayer: offline || player !== null
+    readonly property bool playing: offline ? (engine !== null && engine.playing)
         : (player !== null && player.isPlaying)
     readonly property string source: offline ? (videoOn ? "Offline video" : "Offline audio")
-        : browserVideoActive ? "Video in this window"
         : player ? (player.identity || "") : ""
     readonly property bool fromBrowser: player !== null && isBrowser(player)
     readonly property string artUrl: offline ? coverUrl
-        : browserVideoActive ? browserVideoArt
         : player ? (player.trackArtUrl || "") : ""
 
     // ---- track info, cleaned up -----------------------------------------
@@ -129,12 +126,10 @@ Singleton {
 
     readonly property var parsed: localItem !== null
         ? { title: localItem.title, artist: localItem.artist || "" }
-        : browserVideoActive ? { title: browserVideoTitle, artist: browserVideoArtist }
         : root.parseTrack(player ? player.trackTitle : "", player ? player.trackArtist : "")
     readonly property string title: parsed.title
     readonly property string artist: parsed.artist
     readonly property string album: localItem !== null ? (localItem.album || "")
-        : browserVideoActive ? browserVideoAlbum
         : player ? (player.trackAlbum || "") : ""
     readonly property string trackKey: (artist + "|" + title).toLowerCase()
 
@@ -249,22 +244,20 @@ Singleton {
     }
 
     // ---- playback --------------------------------------------------------
-    readonly property bool canSeek: (offline || browserVideoActive)
+    readonly property bool canSeek: offline
         ? (engine !== null && engine.seekable)
         : player !== null && player.canSeek && player.positionSupported
-    readonly property real length: (offline || browserVideoActive)
+    readonly property real length: offline
         ? (engine ? engine.duration : 0)
         : player && player.lengthSupported ? Math.max(0, player.length) : 0
-    readonly property real position: (offline || browserVideoActive)
+    readonly property real position: offline
         ? (engine ? engine.position : 0)
         : player && player.positionSupported ? player.position : 0
 
-    readonly property bool canToggle: offline || browserVideoActive
-        || (player !== null && player.canTogglePlaying)
-    readonly property bool canNext: browserVideoActive ? false : offline ? queueIndex < queue.length - 1
+    readonly property bool canToggle: offline || (player !== null && player.canTogglePlaying)
+    readonly property bool canNext: offline ? queueIndex < queue.length - 1
         : player !== null && player.canGoNext
-    readonly property bool canPrevious: browserVideoActive ? false
-        : offline || (player !== null && player.canGoPrevious)
+    readonly property bool canPrevious: offline || (player !== null && player.canGoPrevious)
 
     // True while the popup is open: only then is the position polled.
     property bool tracking: false
@@ -278,7 +271,7 @@ Singleton {
     Timer {
         interval: 250
         repeat: true
-        running: !root.offline && !root.browserVideoActive && root.player !== null
+        running: !root.offline && root.player !== null
             && ((root.repeatOne && !(root.player.loopSupported && root.player.canControl)) || root.tracking)
         onTriggered: {
             const p = root.player
@@ -316,7 +309,7 @@ Singleton {
     }
 
     function toggle() {
-        if (root.offline || root.browserVideoActive)
+        if (root.offline)
             root.engine.toggle()
         else if (root.player && root.player.canTogglePlaying)
             root.player.togglePlaying()
@@ -326,7 +319,7 @@ Singleton {
     // or starts the current media; replay happens only after natural completion.
     property bool repeatOne: false
 
-    readonly property bool canRepeatCurrent: (root.offline || root.browserVideoActive)
+    readonly property bool canRepeatCurrent: root.offline
         ? (root.engine !== null && root.engine.seekable)
         : (root.player !== null && (
             (root.player.loopSupported && root.player.canControl)
@@ -353,7 +346,7 @@ Singleton {
         // Ask the media player to repeat the current item natively when it
         // supports it. This avoids seeking, restarting, or racing an auto-next
         // transition at the end of a track.
-        if (!root.offline && !root.browserVideoActive && root.player) {
+        if (!root.offline && root.player) {
             root.repeatTargetPlayer = root.player
             if (root.player.loopSupported && root.player.canControl) {
                 root.repeatLoopPlayer = root.player
@@ -1059,165 +1052,6 @@ Singleton {
         }
     }
 
-    // ---- browser video inside the popup ------------------------------------
-    // Probe a browser page before exposing the preview control. The resolver
-    // selects a progressive format containing BOTH video and audio, so
-    // audio-only MPRIS pages never show a video-preview action.
-    property bool browserVideoProbeBusy: false
-    property bool browserVideoActive: false
-    property string browserVideoUrl: ""
-    property string browserVideoTitle: ""
-    property string browserVideoArtist: ""
-    property string browserVideoAlbum: ""
-    property string browserVideoArt: ""
-    property var browserVideoPlayer: null
-    property var browserVideoRequestPlayer: null
-    property bool browserVideoWasPlaying: false
-    property real browserVideoStartPosition: 0
-    property string browserVideoResolvedPage: ""
-    property string browserVideoResolvedUrl: ""
-    property int browserVideoProbeGeneration: 0
-    readonly property string currentPageUrl: root.pageUrl()
-    readonly property bool canPreviewBrowserVideo: !offline && fromBrowser
-        && currentPageUrl !== "" && browserVideoResolvedPage === currentPageUrl
-        && browserVideoResolvedUrl !== ""
-
-    function requestBrowserVideoProbe(forceRetry) {
-        const page = root.currentPageUrl
-        if (!root.tracking || !root.fromBrowser || page === "")
-            return
-        if (root.browserVideoActive || root.browserVideoProbeBusy)
-            return
-        if (root.browserVideoResolvedPage === page && !forceRetry)
-            return
-
-        root.browserVideoProbeGeneration += 1
-        if (browserVideoProbe.running)
-            browserVideoProbe.running = false
-
-        root.browserVideoResolvedPage = ""
-        root.browserVideoResolvedUrl = ""
-        root.browserVideoProbeBusy = true
-        browserVideoProbe.requestedPage = page
-        browserVideoProbe.generation = root.browserVideoProbeGeneration
-        browserVideoProbe.command = [
-            "bash", Quickshell.shellPath("scripts/video-stream.sh"),
-            page, root.useCookies ? root.cookieBrowser() : ""
-        ]
-        browserVideoProbe.running = true
-    }
-
-    onTrackingChanged: {
-        if (root.tracking)
-            Qt.callLater(() => root.requestBrowserVideoProbe(true))
-    }
-
-    onCurrentPageUrlChanged: {
-        if (root.browserVideoActive || root.browserVideoProbeBusy)
-            root.stopBrowserVideo(true)
-        root.browserVideoResolvedPage = ""
-        root.browserVideoResolvedUrl = ""
-        if (root.tracking)
-            Qt.callLater(root.requestBrowserVideoProbe)
-    }
-
-    onUseCookiesChanged: {
-        if (root.tracking && root.fromBrowser) {
-            root.browserVideoProbeGeneration += 1
-            if (browserVideoProbe.running)
-                browserVideoProbe.running = false
-            root.browserVideoProbeBusy = false
-            root.browserVideoResolvedPage = ""
-            root.browserVideoResolvedUrl = ""
-            Qt.callLater(() => root.requestBrowserVideoProbe(true))
-        }
-    }
-
-    function toggleBrowserVideo() {
-        if (root.browserVideoActive) {
-            root.stopBrowserVideo(true)
-            return
-        }
-        if (!root.canPreviewBrowserVideo || !root.ensureEngine())
-            return
-
-        const stream = root.browserVideoResolvedUrl
-        if (stream === "")
-            return
-
-        root.browserVideoTitle = root.title
-        root.browserVideoArtist = root.artist
-        root.browserVideoAlbum = root.album
-        root.browserVideoArt = root.player ? (root.player.trackArtUrl || "") : ""
-        root.browserVideoStartPosition = root.position
-        root.browserVideoRequestPlayer = root.player
-        root.browserVideoPlayer = root.player
-        root.browserVideoWasPlaying = root.player !== null && root.player.isPlaying
-
-        if (root.browserVideoWasPlaying && root.player.canTogglePlaying)
-            root.player.togglePlaying()
-
-        root.browserVideoUrl = stream
-        root.browserVideoActive = true
-        saved.popupPinned = true
-        const startAt = root.browserVideoStartPosition
-        Qt.callLater(() => {
-            if (root.browserVideoActive && root.engine)
-                root.engine.openUrl(stream, startAt)
-        })
-    }
-
-    function stopBrowserVideo(resumeBrowser) {
-        const wasActive = root.browserVideoActive
-        root.browserVideoActive = false
-        root.browserVideoProbeGeneration += 1
-        if (browserVideoProbe.running)
-            browserVideoProbe.running = false
-        root.browserVideoProbeBusy = false
-        if (wasActive && root.engine)
-            root.engine.stop()
-
-        const previousPlayer = root.browserVideoPlayer || root.browserVideoRequestPlayer
-        if (resumeBrowser && root.browserVideoWasPlaying && previousPlayer
-                && previousPlayer === root.player && !previousPlayer.isPlaying
-                && previousPlayer.canTogglePlaying)
-            previousPlayer.togglePlaying()
-
-        root.browserVideoUrl = ""
-        root.browserVideoPlayer = null
-        root.browserVideoRequestPlayer = null
-        root.browserVideoWasPlaying = false
-        root.browserVideoStartPosition = 0
-    }
-
-    Process {
-        id: browserVideoProbe
-        property string requestedPage: ""
-        property int generation: 0
-        stderr: StdioCollector {}
-        stdout: StdioCollector {
-            onStreamFinished: {
-                if (browserVideoProbe.generation !== root.browserVideoProbeGeneration
-                        || browserVideoProbe.requestedPage !== root.currentPageUrl)
-                    return
-                const stream = text.trim().split(/\r?\n/)
-                    .find(line => /^https?:\/\//.test(line)) || ""
-                root.browserVideoResolvedPage = browserVideoProbe.requestedPage
-                root.browserVideoResolvedUrl = stream
-            }
-        }
-        onExited: code => {
-            if (browserVideoProbe.generation !== root.browserVideoProbeGeneration)
-                return
-            if (browserVideoProbe.requestedPage === root.currentPageUrl
-                    && root.browserVideoResolvedPage !== browserVideoProbe.requestedPage) {
-                root.browserVideoResolvedPage = browserVideoProbe.requestedPage
-                root.browserVideoResolvedUrl = ""
-            }
-            root.browserVideoProbeBusy = false
-        }
-    }
-
     // ---- playing saved files inside the popup -------------------------------
     // Audio and video both play in the popup's player, using Qt's own media
     // player (QtMultimedia, loaded only when first needed). If it is not
@@ -1231,8 +1065,7 @@ Singleton {
     readonly property var localItem: queueIndex >= 0 && queueIndex < queue.length
         ? queue[queueIndex] : null
     readonly property bool offline: localItem !== null
-    readonly property bool videoOn: browserVideoActive
-        || (localItem !== null && localItem.kind === "video")
+    readonly property bool videoOn: localItem !== null && localItem.kind === "video"
 
     // The surface that draws the frames: set by whichever popup is open.
     property var videoSurface: null
@@ -1321,8 +1154,6 @@ Singleton {
     function stopLocal() {
         mpvProc.pending = null
         mpvProc.running = false
-        if (root.browserVideoActive)
-            root.stopBrowserVideo(true)
         root.closeLocal()
     }
 
@@ -1382,14 +1213,6 @@ Singleton {
 
     // From the engine
     function playbackEnded() {
-        if (root.browserVideoActive) {
-            if (root.repeatOne && root.engine && root.browserVideoUrl !== "") {
-                root.engine.openUrl(root.browserVideoUrl, 0)
-                return
-            }
-            root.stopBrowserVideo(true)
-            return
-        }
         if (root.repeatOne && root.offline) {
             root.playAt(root.queueIndex)
             return
@@ -1398,14 +1221,6 @@ Singleton {
     }
 
     function playbackFailed(message) {
-        if (root.browserVideoActive) {
-            // Failed streams are stopped silently; unsupported pages never
-            // expose the video action because the probe requires A/V media.
-            root.stopBrowserVideo(true)
-            root.browserVideoResolvedPage = ""
-            root.browserVideoResolvedUrl = ""
-            return
-        }
         if (!root.offline)
             return
         // Codec or backend problem: hand the same queue to mpv.

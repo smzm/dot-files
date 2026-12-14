@@ -11,6 +11,7 @@ Item {
     property bool primary: false
     // A soft filled circle, for actions that should read as buttons
     property bool tonal: false
+    property bool spinning: false
     property color iconColor: Theme.text
 
     readonly property alias hovered: mouse.containsMouse
@@ -35,10 +36,19 @@ Item {
     }
 
     Icon {
+        id: glyph
         anchors.centerIn: parent
         name: root.icon
         size: root.iconSize
         color: root.primary ? "#1C1C1E" : root.iconColor
+
+        RotationAnimation on rotation {
+            from: 0
+            to: 360
+            duration: 900
+            loops: Animation.Infinite
+            running: root.spinning
+        }
     }
 
     MouseArea {
