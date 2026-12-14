@@ -20,7 +20,7 @@
 #   1 = Hardware & Drivers
 #   2 = Hyprland / Wayland
 #   3 = Desktop Essentials
-#   4 = Waybar
+#   4 = quickshell
 #   5 = Fonts
 #   6 = Shell
 #   7 = Terminal & CLI
@@ -101,7 +101,7 @@ SECTION_NAMES=(
     "Hardware & Drivers"
     "Hyprland / Wayland"
     "Desktop Essentials"
-    "Waybar"
+    "Quickshell"
     "Fonts"
     "Shell"
     "Terminal & CLI"
