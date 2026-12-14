@@ -222,12 +222,15 @@ PACKAGES=(
 
 
     # ═════════════════════════════════════════════════════════════
-    # Waybar
+    # quickshell
     # Section 4
     # ═════════════════════════════════════════════════════════════
 
-    "4|waybar-git|aur|Highly customizable Wayland status bar|config:.config/waybar=>~/.config/waybar|"
-
+    # "4|waybar-git|aur|Highly customizable Wayland status bar|config:.config/waybar=>~/.config/waybar|"
+    # "4|waybar-lyric|aur|Waybar lyrics module||"
+    "4|quickshell|pacman|Flexible toolkit for making desktop shells with QtQuick||"
+    
+    "4|qt6-multimedia|pacman|Classes for audio, video, radio and camera functionality||"
     "4|inotify-tools|pacman|Filesystem event monitoring utilities||"
     "4|python-setuptools|pacman|Python package build and installation utilities||"
     "4|zscroll|aur|Scrolling text utility for status bars||"
@@ -235,11 +238,11 @@ PACKAGES=(
     "4|brightnessctl|pacman|Backlight and brightness control utility||"
     "4|geoip|pacman|GeoIP database and lookup utilities||"
 
+    "4|atomicparsley|pacman|Command line program for reading, parsing and setting metadata in MPEG-4 files||"
+
     "4|curl|pacman|Command-line HTTP and data transfer utility||"
     "4|awk|pacman|Text processing language and utility||"
     "4|coreutils|pacman|Core GNU command-line utilities||"
-
-    "4|waybar-lyric|aur|Waybar lyrics module||"
 
     "4|jq|pacman|Command-line JSON processor||"
     "4|bc|pacman|Arbitrary precision calculator||"
