@@ -170,6 +170,7 @@ PACKAGES=(
     "2|hyprpolkitagent|pacman|Polkit authentication agent for Hyprland||"
     "2|hypridle|pacman|Idle management daemon for Hyprland||"
     "2|wlogout|aur|Wayland logout and power menu||"
+    "2|hyprsunset|An application to enable a blue-light filter on Hyprland||"
 
     "2|qt5-wayland|pacman|Wayland platform plugin for Qt5||"
     "2|qt6-wayland|pacman|Wayland platform plugin for Qt6||"
@@ -211,8 +212,6 @@ PACKAGES=(
     "3|evince|pacman|Document viewer (PDF, PostScript, XPS, djvu, dvi, tiff, cbr, cbz, cb7, cbt)||"
     "3|zathura|pacman|Minimalist document viewer|config:.config/zathura=>~/.config/zathura|"
     "3|zathura-pdf-mupdf|pacman|PDF backend for Zathura||"
-
-    "3|gammastep|pacman|Screen color temperature and brightness adjustment||"
 
     "3|gnome-keyring|pacman|Stores passwords and encryption keys||"
     "3|seahorse|pacman|GNOME application for managing PGP keys||"
