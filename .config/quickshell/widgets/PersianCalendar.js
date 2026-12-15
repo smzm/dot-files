@@ -14,6 +14,9 @@ var MONTHS = [
 // Jalaali week starts on Saturday.
 var WEEKDAYS_SHORT = ["ش", "ی", "د", "س", "چ", "پ", "ج"]
 
+// Sunday-first names, indexed by JavaScript Date.getDay().
+var WEEKDAYS_LONG = ["یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه"]
+
 var PERSIAN_DIGITS = ["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"]
 
 var BREAKS = [

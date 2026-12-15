@@ -58,8 +58,9 @@ PanelWindow {
         // world clock on its list of cities.
         if (target === "calendar")
             calendar.resetMonth()
-        else if (target === "clock")
-            worldClock.reset()
+        // The world clock resets through activeChanged. Its active state is
+        // held through the popup fade-out, so a quick re-entry during that
+        // fade keeps the preview until the popup has fully closed.
         else if (target === "weather")
             weather.reset()
         else if (target === "media")
@@ -177,11 +178,13 @@ PanelWindow {
             id: worldClock
             width: parent.width
             today: dayClock.date
-
             color: "transparent"
             border.width: 0
 
-            active: root.open && root.shown === "clock"
+            // Keep the clock active until the shared popup has finished
+            // fading out. This defers preview reset until it is no longer
+            // visible, and preserves it if the pointer re-enters mid-fade.
+            active: root.shown === "clock" && (root.open || frame.opacity > 0.01)
             opacity: root.shown === "clock" ? 1 : 0
             visible: opacity > 0.01
 

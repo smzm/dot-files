@@ -38,6 +38,11 @@ Singleton {
         ? adapter.homeCity : (root.systemZoneId !== ""
             ? Cities.specOf(Cities.find(root.systemZoneId)) : "")
 
+    // Calendar display preference, persisted in the same lightweight JSON file.
+    readonly property bool showJalaliCalendar: adapter.showJalaliCalendar
+    readonly property bool showGregorianHolidays: adapter.showGregorianHolidays
+    readonly property bool showJalaliHolidays: adapter.showJalaliHolidays
+
     readonly property string weatherCity: adapter.weatherCity !== ""
         ? adapter.weatherCity : (root.systemZoneId !== ""
             && Cities.find(root.systemZoneId).lat !== null
@@ -55,6 +60,18 @@ Singleton {
 
     function setWeatherCity(spec) {
         adapter.weatherCity = spec
+    }
+
+    function setShowJalaliCalendar(enabled) {
+        adapter.showJalaliCalendar = !!enabled
+    }
+
+    function setShowGregorianHolidays(enabled) {
+        adapter.showGregorianHolidays = !!enabled
+    }
+
+    function setShowJalaliHolidays(enabled) {
+        adapter.showJalaliHolidays = !!enabled
     }
 
     // Initialize missing values from the OS timezone. The old Mashhad value
@@ -111,6 +128,9 @@ Singleton {
             property list<string> cities: root.defaults
             property string homeCity: ""
             property string weatherCity: ""
+            property bool showJalaliCalendar: false
+            property bool showGregorianHolidays: true
+            property bool showJalaliHolidays: true
             property bool defaultsMigrated: false
         }
     }

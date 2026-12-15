@@ -47,7 +47,16 @@ job="${8:-default}"
 subs="${9:-auto}"; langs="${10:-en.*}"
 art_source="${11:-}"
 allow_similar="${12:-no}"; site="${13:-}"
+spotify_source="${14:-no}"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+is_spotify_address() {
+    case "${1,,}" in
+        spotify:*|http://spotify.com/*|https://spotify.com/*|http://www.spotify.com/*|https://www.spotify.com/*|http://open.spotify.com/*|https://open.spotify.com/*)
+            return 0 ;;
+    esac
+    return 1
+}
 
 if ! command -v yt-dlp >/dev/null 2>&1; then
     echo "ERROR: yt-dlp is not installed" >&2
@@ -290,7 +299,11 @@ resolve_direct() {
 }
 
 ok=1
-if resolve_direct; then
+if [ "$spotify_source" = yes ] || is_spotify_address "$url" || is_spotify_address "$site"; then
+    # Spotify's official platform provides metadata/playback integrations, not
+    # downloadable audio files. Do not send Spotify URLs to a generic extractor.
+    resolve_error="Spotify does not provide a third-party audio-file download endpoint; offline listening is handled inside the official Spotify app."
+elif resolve_direct; then
     ok=0
 elif ! started; then
     # 2. yt-dlp's extractor for the page itself

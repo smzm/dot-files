@@ -11,6 +11,8 @@ Rectangle {
 
     readonly property bool video: MediaData.dlKind === "video"
     readonly property var job: MediaData.optionsJob || MediaData.trackJob
+    // Request on-demand keyboard focus only while the playlist-tag field is active.
+    readonly property bool searching: tagNameInput.activeFocus
 
     color: Theme.bg
     radius: 17
@@ -28,6 +30,23 @@ Rectangle {
 
     function options(list, name) {
         return list.map(v => ({ id: v, label: name(v) }))
+    }
+
+    function createAndAssignTag() {
+        const name = String(tagNameInput.text || "").replace(/\s+/g, " ").trim().slice(0, 32)
+        if (name === "")
+            return
+        const existing = MediaData.customTags.find(tag =>
+            String(tag).toLowerCase() === name.toLowerCase())
+        if (existing) {
+            if (MediaData.downloadTagSelection.indexOf(existing) < 0)
+                MediaData.toggleDownloadTag(existing)
+            tagNameInput.text = ""
+            return
+        }
+        if (MediaData.createLibraryTag(name))
+            MediaData.toggleDownloadTag(name)
+        tagNameInput.text = ""
     }
 
     // ---- header ----
@@ -210,6 +229,86 @@ Rectangle {
                 }
             }
         }
+
+        // A download can be assigned to any number of user-created playlists.
+        Column {
+            width: parent.width
+            spacing: 6
+
+            Label { text: "Add to playlists" }
+
+            Flow {
+                width: parent.width
+                spacing: 5
+
+                Repeater {
+                    model: MediaData.customTags
+                    delegate: Chip {
+                        required property var modelData
+                        label: modelData
+                        icon: "tag"
+                        selected: MediaData.downloadTagSelection.indexOf(modelData) >= 0
+                        onClicked: MediaData.toggleDownloadTag(modelData)
+                    }
+                }
+
+                Text {
+                    visible: MediaData.customTags.length === 0
+                    text: "Create a playlist here or in Downloads."
+                    color: Theme.textMuted
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                }
+            }
+
+            Row {
+                width: parent.width
+                spacing: 8
+
+                Rectangle {
+                    width: parent.width - addTagButton.width - 8
+                    height: 32
+                    radius: 9
+                    color: Theme.surface
+                    border.width: 1
+                    border.color: tagNameInput.activeFocus ? Theme.accent : Theme.border
+
+                    TextInput {
+                        id: tagNameInput
+                        anchors { fill: parent; leftMargin: 10; rightMargin: 8 }
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Theme.text
+                        selectionColor: Theme.accent
+                        selectedTextColor: "#FFFFFF"
+                        font.family: Theme.font
+                        font.pixelSize: 11
+                        maximumLength: 32
+                        clip: true
+                        Keys.onReturnPressed: root.createAndAssignTag()
+                        Keys.onEnterPressed: root.createAndAssignTag()
+
+                        Text {
+                            anchors.fill: parent
+                            verticalAlignment: Text.AlignVCenter
+                            text: "Create playlist tag"
+                            color: Theme.textMuted
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            visible: tagNameInput.text === "" && !tagNameInput.activeFocus
+                        }
+                    }
+                }
+
+                Button {
+                    id: addTagButton
+                    kind: "tonal"
+                    icon: "plus"
+                    label: "Add"
+                    enabled: tagNameInput.text.trim() !== ""
+                    onClicked: root.createAndAssignTag()
+                }
+            }
+        }
     }
 
     // ---- live state and actions ---------------------------------------------
@@ -252,13 +351,26 @@ Rectangle {
                 wrapMode: Text.Wrap
             }
 
-            Text {
+            // Read-only text remains selectable; use Ctrl+C or the context menu to copy.
+            TextEdit {
+                id: statusDescription
                 width: parent.width
+                height: Math.max(14, contentHeight)
                 text: MediaData.downloadStatusText(root.job)
                 color: Theme.textMuted
                 font.family: Theme.font
                 font.pixelSize: 11
-                wrapMode: Text.Wrap
+                wrapMode: TextEdit.Wrap
+                textFormat: TextEdit.PlainText
+                readOnly: true
+                selectByMouse: true
+                selectByKeyboard: true
+                persistentSelection: true
+                cursorVisible: false
+                leftPadding: 0
+                rightPadding: 0
+                topPadding: 0
+                bottomPadding: 0
             }
         }
     }

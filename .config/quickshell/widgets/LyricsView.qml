@@ -67,6 +67,15 @@ Item {
 
         Connections {
             target: MediaData
+            function onLyricsKeyChanged() {
+                hold.stop()
+                scroll.stop()
+                Qt.callLater(() => {
+                    view.positionViewAtBeginning()
+                    view.contentY = -view.topMargin
+                    plainView.contentY = 0
+                })
+            }
             function onLyricIndexChanged() { view.follow(true) }
             function onLyricLinesChanged() { Qt.callLater(() => view.follow(false)) }
         }
@@ -144,6 +153,7 @@ Item {
 
     // ---- plain -------------------------------------------------------
     Flickable {
+        id: plainView
         anchors.fill: parent
         visible: root.mode === "plain"
         clip: true
@@ -164,6 +174,11 @@ Item {
             opacity: 0.85
             font.family: MediaData.fontFor(MediaData.plainLyrics)
             font.pixelSize: 14
+        }
+
+        Connections {
+            target: MediaData
+            function onPlainLyricsChanged() { plainView.contentY = 0 }
         }
     }
 

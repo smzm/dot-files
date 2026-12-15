@@ -29,7 +29,9 @@ Rectangle {
     readonly property int headerHeight: 60
     readonly property int rowHeight: 80
     readonly property int rowGap: 8
-    readonly property int rowCount: 5          // home timezone + four cities
+    // The clock always displays the home timezone plus four saved cities.
+    // Keep this fixed instead of routing the five rows through a Repeater.
+    readonly property int rowCount: 5
     readonly property int rowsHeight: rowCount * rowHeight + (rowCount - 1) * rowGap
     // List and picker fill the same space, so the popup keeps one height
     // while switching between them.
@@ -45,6 +47,13 @@ Rectangle {
     // ---- state ----
     // Slot being replaced (0-3), or -1 while showing the list.
     property int editing: -1
+
+    // A temporary time preview driven by the home-row day-line handle. This
+    // is never persisted and is cleared whenever the popup closes/reopens.
+    property double previewTimestamp: 0
+    readonly property bool previewActive: card.previewTimestamp > 0
+    readonly property var displayDate: new Date(
+        card.previewActive ? card.previewTimestamp : card.today.getTime())
 
     // Zone id -> { offset: minutes from UTC, abbr: "CET" }. The first
     // entry is the editable home timezone; the rest are the four world cities.
@@ -85,8 +94,47 @@ Rectangle {
     // recalculate five cities and their sun times on every minute tick.
     readonly property var rows: card.active ? card.buildRows() : []
 
+    // CityRow and DayLine require a complete info object. The list is normally
+    // populated before the popup is shown, but keep a harmless fallback for
+    // the inactive/initialization transition so their bindings are never
+    // evaluated with undefined data.
+    readonly property var emptyRowInfo: ({
+        name: "",
+        sub: "",
+        zoneText: "",
+        time: "--:--",
+        frac: 0,
+        rise: 0,
+        set: 0,
+        hasSun: false,
+        isDay: true,
+        isLocal: false
+    })
+
+    function rowInfo(index) {
+        const currentRows = card.rows
+        return currentRows && index >= 0 && index < currentRows.length
+            && currentRows[index] ? currentRows[index] : card.emptyRowInfo
+    }
+
     function reset() {
         card.editing = -1
+        card.previewTimestamp = 0
+    }
+
+    // Move the home-time marker to a requested point in the current local day.
+    // Store an absolute preview instant so it does not drift as the live clock
+    // ticks, and use that same instant for every timezone row.
+    function setHomeTimeFraction(fraction) {
+        if (!Number.isFinite(fraction))
+            return
+        const local = new Date(card.today.getTime() + card.localOffset * 60000)
+        const targetMinute = Math.max(0, Math.min(1439,
+            Math.round(Math.max(0, Math.min(1, fraction)) * 1439)))
+        const localDayStart = Date.UTC(
+            local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate())
+            - card.localOffset * 60000
+        card.previewTimestamp = localDayStart + targetMinute * 60000
     }
 
     function choose(city) {
@@ -142,7 +190,15 @@ Rectangle {
         card.offsets = next
     }
 
+    function resetPreview() {
+        card.previewTimestamp = 0
+    }
+
     onActiveChanged: {
+        // `active` remains true throughout the popup's fade-out. Reset only
+        // when the clock card has actually left the popup, not as soon as the
+        // pointer leaves the card or the hide timer starts.
+        card.reset()
         if (active)
             refresh()
     }
@@ -199,7 +255,7 @@ Rectangle {
     }
 
     function describe(city, offset, zoneName, isLocal) {
-        const nowMs = card.today.getTime()
+        const nowMs = card.displayDate.getTime()
         const cityMs = nowMs + offset * 60000
         const localMs = nowMs + card.localOffset * 60000
         const dayShift = Math.floor(cityMs / 86400000) - Math.floor(localMs / 86400000)
@@ -248,6 +304,7 @@ Rectangle {
         readonly property real handleSize: 14
         readonly property color trackColor: "#343B43"
         readonly property color daylightColor: "#75C4CC"
+        signal timeRequested(real fraction)
 
         height: handleSize
 
@@ -309,10 +366,35 @@ Rectangle {
             height: line.handleSize
             radius: width / 2
             color: line.info.isDay ? "#F2D12E" : "#AEB5CC"
+            border.width: line.info.isLocal ? 2 : 0
+            border.color: line.info.isLocal ? Qt.alpha(Theme.bg, 0.9) : "transparent"
 
-            Behavior on x {
-                NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+            // Follow pointer input directly. Animating this coordinate made
+            // the indicator trail behind the pointer during a drag.
+        }
+
+        // Only the home row is draggable. Dragging its circle changes the
+        // reference instant; all other city markers and clocks follow it.
+        MouseArea {
+            anchors.fill: parent
+            enabled: line.info.isLocal
+            hoverEnabled: true
+            cursorShape: enabled ? Qt.SizeHorCursor : Qt.ArrowCursor
+            preventStealing: true
+
+            function seek(mouseX) {
+                if (line.width <= 0)
+                    return
+                line.timeRequested(Math.max(0, Math.min(1, mouseX / line.width)))
             }
+
+            acceptedButtons: Qt.LeftButton
+            onPressed: mouse => seek(mouse.x)
+            onPositionChanged: mouse => {
+                if (pressed)
+                    seek(mouse.x)
+            }
+            onReleased: mouse => seek(mouse.x)
         }
     }
 
@@ -320,7 +402,9 @@ Rectangle {
     component CityRow: Rectangle {
         id: row
 
-        required property int index
+        // Explicitly supplied by the Repeater. A required `index` property
+        // on this custom component is not injected reliably by Qt 6.12.
+        property int rowIndex: 0
         required property var info
 
         width: parent.width
@@ -411,7 +495,9 @@ Rectangle {
             x: 16
             y: 58
             width: parent.width - 32
+            z: 2
             info: row.info
+            onTimeRequested: fraction => card.setHomeTimeFraction(fraction)
         }
 
         // Every row is clickable: the first edits the home timezone.
@@ -421,7 +507,7 @@ Rectangle {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: card.editing = row.info.isLocal ? 4 : row.index - 1
+            onClicked: card.editing = row.info.isLocal ? 4 : row.rowIndex - 1
         }
     }
 
@@ -463,7 +549,7 @@ Rectangle {
                     Text {
                         width: parent.width
                         text: card.rows.length > 0
-                            ? "It's " + card.rows[0].time + " here in " + card.rows[0].name
+                            ? "It's " + card.rowInfo(0).time + " here in " + card.rowInfo(0).name
                             : "World clock"
                         elide: Text.ElideRight
                         color: Theme.textMuted
@@ -473,7 +559,9 @@ Rectangle {
 
                     Text {
                         width: parent.width
-                        text: "Bright = daylight · Dim = night · First row is editable"
+                        text: !card.previewActive
+                            ? "Bright = daylight · Drag the home-time marker to preview"
+                            : "Preview time · Drag the home-time marker · Leave popup to reset"
                         elide: Text.ElideRight
                         color: Theme.textMuted
                         font.family: Theme.font
@@ -486,13 +574,28 @@ Rectangle {
                 width: parent.width
                 spacing: card.rowGap
 
-                Repeater {
-                    model: card.rows
-
-                    delegate: CityRow {
-                        required property var modelData
-                        info: modelData
-                    }
+                // These five rows are fixed. Instantiate them directly so
+                // there is no Repeater model-role/context-property handoff
+                // between the clock data and the inline CityRow component.
+                CityRow {
+                    rowIndex: 0
+                    info: card.rowInfo(0)
+                }
+                CityRow {
+                    rowIndex: 1
+                    info: card.rowInfo(1)
+                }
+                CityRow {
+                    rowIndex: 2
+                    info: card.rowInfo(2)
+                }
+                CityRow {
+                    rowIndex: 3
+                    info: card.rowInfo(3)
+                }
+                CityRow {
+                    rowIndex: 4
+                    info: card.rowInfo(4)
                 }
             }
         }
@@ -505,8 +608,8 @@ Rectangle {
 
             title: card.editing === 4 ? "Home time zone" : "Choose a city"
             subtitle: card.editing === 4
-                ? "Currently " + card.rows[0].name
-                : card.editing >= 0 ? "Replacing " + card.rows[card.editing + 1].name : ""
+                ? "Currently " + card.rowInfo(0).name
+                : card.editing >= 0 ? "Replacing " + card.rowInfo(card.editing + 1).name : ""
             currentSpec: card.editing === 4 ? card.homeCitySpec
                 : card.editing >= 0 ? card.zones[card.editing] : ""
             takenSpecs: card.zones.map(z => Cities.specOf(Cities.find(z)))

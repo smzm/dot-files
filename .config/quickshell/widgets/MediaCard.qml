@@ -16,8 +16,12 @@ Rectangle {
     // "player" or "library" (the list of downloads)
     property string page: "player"
     readonly property bool inLibrary: page === "library"
-    readonly property bool searching: inLibrary
-        && libraryLoader.item !== null && libraryLoader.item.searching
+    readonly property bool inQueue: page === "queue"
+    readonly property bool inQueueAdd: page === "queueAdd"
+    readonly property bool inLibraryPage: inLibrary || inQueueAdd
+    readonly property bool searching: (inLibraryPage
+        && libraryLoader.item !== null && libraryLoader.item.searching)
+        || (sheetOpen && sheetLoader.item !== null && sheetLoader.item.searching)
 
     // Downloads and the saved-media player share one height, so clicking a
     // file never shrinks the popup away from under the pointer.
@@ -25,7 +29,7 @@ Rectangle {
     // reserves hundreds of empty pixels around the state explanation.
     implicitHeight: sheetOpen
         ? (sheetLoader.item ? sheetLoader.item.implicitHeight + 2 : 531)
-        : inLibrary ? 531
+        : (inLibrary || inQueue || inQueueAdd) ? 531
         : MediaData.hasPlayer ? body.implicitHeight + 36 : 170
     radius: 18
     color: Theme.bg
@@ -49,6 +53,10 @@ Rectangle {
                 Qt.callLater(card.claimVideo)
         }
         function onLocalItemChanged() { card.pane = "main" }
+        function onOfflineChanged() {
+            if (!MediaData.offline && (card.inQueue || card.inQueueAdd))
+                card.page = "player"
+        }
     }
 
     onActiveChanged: {
@@ -91,7 +99,7 @@ Rectangle {
     // ---- blurred cover as a soft backdrop for the top half --------------
     ClippingRectangle {
         id: backdrop
-        visible: MediaData.hasPlayer && !card.inLibrary
+        visible: MediaData.hasPlayer && !card.inLibrary && !card.inQueue && !card.inQueueAdd
         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 1 }
         height: body.y + controls.y + controls.height + 24
         radius: card.radius - 1
@@ -139,7 +147,7 @@ Rectangle {
     Column {
         anchors.centerIn: parent
         spacing: 12
-        visible: !MediaData.hasPlayer && !card.inLibrary
+        visible: !MediaData.hasPlayer && !card.inLibrary && !card.inQueue && !card.inQueueAdd
 
         Icon {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -165,7 +173,7 @@ Rectangle {
     // ---- player ------------------------------------------------------------
     Column {
         id: body
-        visible: MediaData.hasPlayer && !card.inLibrary
+        visible: MediaData.hasPlayer && !card.inLibrary && !card.inQueue && !card.inQueueAdd
         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
         spacing: 14
 
@@ -680,7 +688,8 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 1
         active: card.sheetOpen
-        visible: card.sheetOpen && MediaData.hasPlayer && !MediaData.localPlaying && !card.inLibrary
+        visible: card.sheetOpen && MediaData.hasPlayer && !MediaData.localPlaying
+            && !card.inLibrary && !card.inQueue && !card.inQueueAdd
         opacity: card.sheetOpen ? 1 : 0
         source: "DownloadSheet.qml"
 
@@ -700,19 +709,53 @@ Rectangle {
     // ---- popup pin control -----------------------------------------------
     OpacityPinButton {
         id: pinButton
-        visible: MediaData.hasPlayer && !card.inLibrary && !card.sheetOpen
+        visible: MediaData.hasPlayer && !card.inLibrary && !card.inQueue && !card.inQueueAdd && !card.sheetOpen
         anchors { top: parent.top; right: parent.right; topMargin: 12; rightMargin: 48 }
         size: 30
     }
 
+    // ---- current local playback queue ---------------------------------------
+    IconButton {
+        id: queueButton
+        visible: MediaData.offline && MediaData.queue.length > 0
+            && !card.inLibrary && !card.inQueue && !card.inQueueAdd && !card.sheetOpen
+        anchors { top: parent.top; right: parent.right; topMargin: 12; rightMargin: 84 }
+        size: 30
+        iconSize: 16
+        tonal: true
+        icon: "playlist"
+        iconColor: Theme.text
+
+        Rectangle {
+            visible: MediaData.upcomingQueue.length > 0
+            anchors { right: parent.right; top: parent.top; margins: -1 }
+            width: 15
+            height: 15
+            radius: 8
+            color: "#FFFFFF"
+            border.width: 1
+            border.color: "#B8BEC6"
+            Text {
+                anchors.centerIn: parent
+                text: String(MediaData.upcomingQueue.length)
+                color: "#1C1C1E"
+                font.family: Theme.font
+                font.pixelSize: 8
+                font.weight: Font.Bold
+            }
+        }
+
+        onClicked: card.page = "queue"
+    }
+
     // ---- downloads library -----------------------------------------------------
     IconButton {
-        visible: MediaData.hasPlayer && !card.inLibrary && !card.sheetOpen
+        visible: MediaData.hasPlayer && !card.inLibrary && !card.inQueue && !card.inQueueAdd && !card.sheetOpen
         anchors { top: parent.top; right: parent.right; topMargin: 12; rightMargin: 12 }
         size: 30
         iconSize: 16
         tonal: true
-        icon: "list"
+        icon: "folder"
         iconColor: Theme.text
 
         // A dot while something is downloading
@@ -736,15 +779,37 @@ Rectangle {
     Loader {
         id: libraryLoader
         anchors.fill: parent
-        active: card.inLibrary && card.active
-        visible: card.inLibrary
+        active: card.inLibraryPage && card.active
+        visible: card.inLibraryPage
         source: "LibraryView.qml"
 
         onLoaded: {
             item.width = Qt.binding(() => libraryLoader.width)
             item.height = Qt.binding(() => libraryLoader.height)
-            item.back.connect(() => card.page = "player")
+            item.queueSelectMode = Qt.binding(() => card.inQueueAdd)
+            item.back.connect(() => card.page = card.inQueueAdd ? "queue" : "player")
             item.played.connect(() => card.page = "player")
+            item.addToQueue.connect(items => {
+                MediaData.appendQueueItems(items)
+                card.page = "queue"
+            })
+        }
+    }
+
+    // The local queue is a separate page so the player remains compact.
+    Loader {
+        id: queueLoader
+        anchors.fill: parent
+        active: card.inQueue && card.active
+        visible: card.inQueue
+        source: "QueueView.qml"
+
+        onLoaded: {
+            item.width = Qt.binding(() => queueLoader.width)
+            item.height = Qt.binding(() => queueLoader.height)
+            item.back.connect(() => card.page = "player")
+            item.playRequested.connect(() => card.page = "player")
+            item.addRequested.connect(() => card.page = "queueAdd")
         }
     }
 }

@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
 import Quickshell.Services.SystemTray
@@ -14,7 +15,16 @@ Item {
     implicitWidth: row.implicitWidth
     implicitHeight: row.implicitHeight
 
-    readonly property int iconSize: Theme.fontSize + 5
+    // Tray icons are rasterized at the display's physical pixel density.
+    // IconImage's default sourceSize is logical pixels, which can be too small
+    // on fractional/high-DPI outputs and then gets enlarged by the compositor.
+    readonly property real devicePixelRatio: Math.max(1, Screen.devicePixelRatio || 1)
+    readonly property real iconSize: Math.round(20 * devicePixelRatio) / devicePixelRatio
+    readonly property int iconSourceSize: Math.round(iconSize * devicePixelRatio)
+    readonly property real pixelAlignedCenterOffset: {
+        const top = (Theme.barHeight - iconSize) / 2
+        return Math.round(top * devicePixelRatio) / devicePixelRatio - top
+    }
     readonly property int spacing: 8
 
     // Applications moved into the drawer, remembered across restarts.
@@ -32,8 +42,23 @@ Item {
         }
     }
 
-    // Drawer state.
+    // Drawer state. "progress" is the single value that drives the whole
+    // animation (drawer width, icon fade, chevron rotation), so every part
+    // moves in perfect sync instead of each one running its own timer.
     property bool expanded: false
+    property real progress: expanded ? 1 : 0
+
+    Behavior on progress {
+        NumberAnimation {
+            duration: 260
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    onExpandedChanged: hoveredItem = null
+
+    // Gap that is only needed when something sits to the left of it.
+    readonly property int lead: visibleItems.length > 0 ? spacing : 0
 
     // Drag state.
     property bool dragPending: false
@@ -150,39 +175,51 @@ Item {
     Row {
         id: row
 
-        spacing: root.spacing
+        // All gaps live inside the pieces below, so nothing jumps when the
+        // drawer appears or disappears.
+        spacing: 0
 
         // Icons shown on the bar.
-        Repeater {
-            model: root.visibleItems
-            delegate: TrayIcon {}
+        Row {
+            id: barRow
+
+            spacing: root.spacing
+
+            add: iconAdd
+            move: iconMove
+
+            Repeater {
+                model: root.visibleItems
+                delegate: TrayIcon {}
+            }
         }
 
-        // Drawer holding the hidden icons.
+        // Drawer holding the hidden icons. It opens from the "<" side.
         Item {
             id: drawer
 
-            implicitWidth: root.expanded ? drawerRow.implicitWidth : 0
-            implicitHeight: root.iconSize
+            readonly property real contentWidth: root.hiddenItems.length > 0
+                ? root.lead + hiddenRow.implicitWidth
+                : 0
 
-            width: implicitWidth
-            height: implicitHeight
+            width: Math.round(contentWidth * root.progress)
+            height: root.iconSize
             visible: width > 0
             clip: true
 
-            Behavior on implicitWidth {
-                NumberAnimation {
-                    duration: 200
-                    easing.type: Easing.OutCubic
-                }
-            }
-
             Row {
-                id: drawerRow
+                id: hiddenRow
 
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: root.spacing
+
+                // Icons fade in a little after the drawer starts opening,
+                // and fade out first when it closes.
+                opacity: Math.max(0, (root.progress - 0.15) / 0.85)
+
+                add: iconAdd
+                move: iconMove
 
                 Repeater {
                     model: root.hiddenItems
@@ -193,49 +230,105 @@ Item {
 
         // Expander button.
         Item {
-            id: chevron
+            id: chevronHolder
 
-            implicitWidth: root.iconSize
-            implicitHeight: root.iconSize
+            width: root.lead + root.iconSize
+            height: root.iconSize
 
-            readonly property bool hovered: chevronMouse.containsMouse
+            Item {
+                id: chevron
 
-            Rectangle {
-                anchors.fill: parent
-                radius: 5
+                anchors.right: parent.right
+                width: root.iconSize
+                height: root.iconSize
 
-                color: root.draggingOverChevron
-                    ? Theme.surfaceHover
-                    : (chevron.hovered ? Theme.surface : "transparent")
+                readonly property bool hovered: chevronMouse.containsMouse
 
-                Behavior on color {
-                    ColorAnimation { duration: 120 }
-                }
-            }
-
-            Text {
-                anchors.centerIn: parent
-                text: root.expanded ? ">" : "<"
-
-                color: root.draggingOverChevron
+                property color tint: root.draggingOverChevron
                     ? Theme.accent
-                    : (chevron.hovered || root.expanded
+                    : (hovered || root.expanded
                         ? Theme.text
                         : Theme.textMuted)
 
-                font.family: Theme.font
-                font.pixelSize: Theme.fontSize + 1
+                Behavior on tint {
+                    ColorAnimation { duration: 140 }
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 5
+
+                    color: root.draggingOverChevron
+                        ? Theme.surfaceHover
+                        : (chevron.hovered ? Theme.surface : "transparent")
+
+                    Behavior on color {
+                        ColorAnimation { duration: 140 }
+                    }
+                }
+
+                // The arrow is a vector shape, not a text glyph. It turns
+                // from "<" into ">" by rotating, so it never swaps or pops,
+                // and the edges stay sharp at any display scale.
+                Shape {
+                    id: arrow
+
+                    width: 10
+                    height: 14
+                    anchors.centerIn: parent
+
+                    rotation: 180 * root.progress
+                    preferredRendererType: Shape.CurveRenderer
+
+                    ShapePath {
+                        strokeColor: chevron.tint
+                        strokeWidth: 1.7
+                        fillColor: "transparent"
+                        capStyle: ShapePath.RoundCap
+                        joinStyle: ShapePath.RoundJoin
+
+                        PathSvg { path: "M 6.5 2.5 L 3 7 L 6.5 11.5" }
+                    }
+                }
+
+                MouseArea {
+                    id: chevronMouse
+
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+
+                    onClicked: root.expanded = !root.expanded
+                }
             }
+        }
+    }
 
-            MouseArea {
-                id: chevronMouse
-
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-
-                onClicked: root.expanded = !root.expanded
+    // Shared transitions: a new icon fades and grows in, and its neighbours
+    // glide to their new place instead of jumping.
+    property Transition iconAdd: Transition {
+        ParallelAnimation {
+            NumberAnimation {
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: 180
             }
+            NumberAnimation {
+                property: "scale"
+                from: 0.6
+                to: 1
+                duration: 220
+                easing.type: Easing.OutCubic
+            }
+        }
+    }
+
+    property Transition iconMove: Transition {
+        NumberAnimation {
+            properties: "x,y"
+            duration: 200
+            easing.type: Easing.OutCubic
         }
     }
 
@@ -255,7 +348,9 @@ Item {
         IconImage {
             anchors.fill: parent
             implicitSize: root.iconSize
-            mipmap: true
+            mipmap: false
+            backer.sourceSize: Qt.size(root.iconSourceSize, root.iconSourceSize)
+            backer.smooth: true
             source: root.dragSource
         }
     }
@@ -332,13 +427,21 @@ Item {
         implicitWidth: root.iconSize
         implicitHeight: root.iconSize
 
-        opacity: root.dragActive && root.dragEntry === entry ? 0.35 : 1
-
         IconImage {
             anchors.fill: parent
             implicitSize: root.iconSize
-            mipmap: true
+            mipmap: false
+            // Ask the icon provider for enough pixels for this output's DPR.
+            // IconImage otherwise requests only its logical display size.
+            backer.sourceSize: Qt.size(root.iconSourceSize, root.iconSourceSize)
+            backer.smooth: true
             source: entry.modelData.icon
+
+            opacity: root.dragActive && root.dragEntry === entry ? 0.35 : 1
+
+            Behavior on opacity {
+                NumberAnimation { duration: 120 }
+            }
         }
 
         MouseArea {

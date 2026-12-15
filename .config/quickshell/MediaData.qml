@@ -24,6 +24,9 @@ Singleton {
     // Changed with the gear button in the download sheet.
     readonly property string defaultDownloadDir: Quickshell.env("HOME") + "/Music/Quickshell"
     readonly property string downloadDir: saved.downloadDir || defaultDownloadDir
+    // One-shot request consumed by Bar.qml when the pointer leaves immediately
+    // after approving a similar-upload search. It does not change normal hides.
+    property bool similarSearchPopupHoldPending: false
     // Shared by the popup and fullscreen player: false shows total duration,
     // true shows the remaining time as a negative value.
     property bool showRemainingTime: false
@@ -365,10 +368,16 @@ Singleton {
 
     function toggle() {
         if (root.offline) {
-            if (root.engine)
+            // The final track may have ended while its playlist remains open.
+            // Pressing Play on that finished item should replay it, not leave
+            // the queue marked as finished with an inactive backend.
+            if (root.queueFinished && root.queueIndex >= 0) {
+                root.playAt(root.queueIndex, 0)
+            } else if (root.engine) {
                 root.engine.toggle()
-            else if (mpvSocket.connected)
+            } else if (mpvSocket.connected) {
                 root.sendMpv({ command: ["set_property", "pause", !root.mpvPaused] })
+            }
         } else if (root.player && root.player.canTogglePlaying) {
             root.player.togglePlaying()
         }
@@ -434,10 +443,13 @@ Singleton {
     }
 
     function next() {
-        if (root.offline)
-            root.playAt(root.queueIndex + 1)
-        else if (root.player && root.player.canGoNext)
+        if (root.offline) {
+            const nextIndex = root.queueIndex + 1
+            if (nextIndex >= 0 && nextIndex < root.queue.length)
+                root.playAt(nextIndex)
+        } else if (root.player && root.player.canGoNext) {
             root.player.next()
+        }
     }
 
     function previous() {
@@ -499,8 +511,18 @@ Singleton {
     property string syncedText: ""
     property string lyricsFor: ""
 
+    // Lyrics belong to a playback source as well as a track title. A browser
+    // track and its downloaded copy can have identical metadata and duration;
+    // without the source identity below, switching between them reuses the
+    // previous result and never reads the offline file's embedded lyrics.
+    readonly property string lyricSourceIdentity: offline
+        ? "offline:" + (localItem ? localItem.path : "")
+        : player ? "player:" + [player.dbusName || "", player.uniqueId || "",
+            player.identity || "", root.pageUrl()].join("|") : "none"
+
     readonly property string lyricsKey:
-        trackKey + "|" + Math.round(length)
+        trackKey + "|" + Math.round(length) + "|"
+        + Qt.md5(root.lyricSourceIdentity + "|" + root.album)
 
     // Lyrics saved by this widget carry [ti:]/[ar:] tags. If they
     // name a different track, the file belongs to some other media (a stale
@@ -587,6 +609,11 @@ Singleton {
     }
 
     function applyLyrics(raw, forKey) {
+        // A Process can finish after the user has already changed tracks.
+        // Never allow an older response to replace the current song's lyrics.
+        if (forKey !== root.lyricsKey)
+            return
+
         let data = null
         try { data = JSON.parse(raw) } catch (e) { data = null }
         if (Array.isArray(data))
@@ -641,6 +668,10 @@ Singleton {
     function loadLyrics() {
         if (!root.hasPlayer || root.title === "" || root.videoOn) {
             root.lyricState = "idle"
+            root.lyricLines = []
+            root.plainLyrics = ""
+            root.syncedText = ""
+            root.lyricsFor = ""
             return
         }
         if (root.lyricsFor === root.lyricsKey && root.lyricState !== "idle"
@@ -649,24 +680,35 @@ Singleton {
 
         if (lyricsProc.running && lyricsProc.forKey === root.lyricsKey)
             return
+        if (lrcProc.running && lrcProc.forKey === root.lyricsKey)
+            return
 
         root.lyricState = "loading"
         root.lyricLines = []
         root.plainLyrics = ""
+        root.syncedText = ""
         root.lyricsFor = ""
 
         if (root.offline) {
-            // Offline lyrics must come from the file's own embedded metadata.
-            if (lrcProc.running)
+            // Prefer lyrics embedded in the downloaded file. If it has none,
+            // use the same LRCLIB lookup/cache as browser playback so offline
+            // copies do not leave the previous browser track's lyrics visible.
+            if (lrcProc.running) {
+                lrcProc.restartWanted = true
+                lrcProc.running = false
                 return
-            lrcProc.forKey = root.lyricsKey
-            lrcProc.command = ["python3", "-I", "-c", root.lyricsReadScript,
-                               root.localItem.path]
-            lrcProc.running = true
+            }
+            lrcProc.launch()
             return
         }
 
+        root.startLyricsLookup()
+    }
+
+    function startLyricsLookup() {
         if (lyricsProc.running) {
+            if (lyricsProc.forKey === root.lyricsKey)
+                return
             lyricsProc.restartWanted = true
             lyricsProc.running = false
             return
@@ -678,6 +720,7 @@ Singleton {
         root.lyricState = "idle"
         root.lyricLines = []
         root.plainLyrics = ""
+        root.syncedText = ""
         root.lyricsFor = ""
         if (root.lyricsWanted)
             lyricsDebounce.restart()
@@ -699,6 +742,14 @@ Singleton {
         id: lrcProc
 
         property string forKey: ""
+        property bool restartWanted: false
+
+        function launch() {
+            forKey = root.lyricsKey
+            command = ["python3", "-I", "-c", root.lyricsReadScript,
+                       root.localItem.path]
+            running = true
+        }
 
         stderr: StdioCollector {}
         stdout: StdioCollector {
@@ -708,16 +759,18 @@ Singleton {
                 if (text.trim() !== "" && root.lyricFileMatchesTrack(text))
                     root.applyLyrics(JSON.stringify(/\[\d+:\d+/.test(text)
                         ? { syncedLyrics: text } : { plainLyrics: text }), lrcProc.forKey)
-                else {
-                    root.lyricsFor = root.lyricsKey
-                    root.lyricState = "none"
-                }
+                else
+                    root.startLyricsLookup()
             }
         }
 
         onExited: {
-            if (forKey !== root.lyricsKey)
+            if (restartWanted) {
+                restartWanted = false
+                launch()
+            } else if (forKey !== root.lyricsKey && root.lyricsWanted) {
                 lyricsDebounce.restart()
+            }
         }
     }
 
@@ -970,6 +1023,25 @@ Singleton {
         return /^https?:\/\//.test(u) && root.trackUrl(u) === "" ? u : ""
     }
 
+    // Spotify exposes track metadata and playback controls, not a public
+    // endpoint for saving its audio as an ordinary file. Detect it from both
+    // the MPRIS identity and its URL, since players do not always publish both.
+    function isSpotifyUrl(value) {
+        const u = String(value || "").trim()
+        return /^spotify:/i.test(u)
+            || /^https?:\/\/(?:open\.)?spotify\.com(?:[/:?#]|$)/i.test(u)
+    }
+
+    function isSpotifySource() {
+        const p = root.player
+        if (!p)
+            return false
+        const identity = [p.identity || "", p.dbusName || "", p.desktopEntry || ""].join(" ")
+        const md = p.metadata || ({})
+        const url = String(md["xesam:url"] || "")
+        return /spotify/i.test(identity) || root.isSpotifyUrl(url)
+    }
+
     function requestBrowserArtwork(force) {
         if (!root.tracking || !root.player || root.offline)
             return
@@ -1133,7 +1205,8 @@ Singleton {
         if (job.state === "error")
             return "Download needs attention"
         if (job.state === "ask")
-            return "Could not download this directly"
+            return job.spotify ? "Spotify does not provide direct audio-file downloads"
+                : "Could not download this directly"
         return root.dlPhase !== "" ? root.dlPhase : "Preparing the download"
     }
 
@@ -1159,8 +1232,13 @@ Singleton {
                 : "The media, tags and chapters are saved together. The source thumbnail is embedded when the selected video container supports it."
         }
 
-        if (job.state === "queued")
-            return "This job has not started yet. Quickshell runs one download at a time; it will start automatically when the active job finishes."
+        if (job.state === "queued") {
+            const active = root.findJob(root.activeId)
+            if (active && active.id !== job.id)
+                return "Waiting for “" + (active.title || "the current download")
+                    + "” to finish. Quickshell runs one download at a time; this job starts automatically afterwards."
+            return "The job is queued and waiting for the download worker to start. It should begin automatically as soon as the queue is free."
+        }
         if (job.state === "paused")
             return "The downloader has stopped. Its incomplete files remain in the job's temporary folder, so Resume continues from the saved parts instead of starting over."
         if (job.state === "cancelled")
@@ -1168,10 +1246,14 @@ Singleton {
         if (job.state === "error")
             return (job.error || "The downloader reported an error.")
                 + " Reusable partial data is kept when possible. Fix the issue and choose Resume to retry."
-        if (job.state === "ask")
-            return (job.error || "No direct download link is available for this track.")
-                + " I can search YouTube, then SoundCloud, for an upload with the same artist and title instead."
-                + " That may be a different version (a live cut, a remix or a re-upload), so nothing is searched unless you allow it."
+        if (job.state === "ask") {
+            const directReason = job.spotify
+                ? "Spotify does not provide third-party apps with a way to save its music as a normal MP3 or FLAC file. Spotify's offline downloads are managed inside the official Spotify app."
+                : (job.error || "No direct download link is available for this track.")
+            return directReason
+                + " With your approval, Quickshell can search YouTube and then SoundCloud for a separately published upload matching the artist and title."
+                + " It may be a different version, remix or re-upload; only save it if you have permission."
+        }
 
         const phase = root.dlPhase
         const artworkNote = root.dlArtworkFallback
@@ -1226,13 +1308,15 @@ Singleton {
         const fresh = {
             url: root.pageUrl(), query: (root.artist + " " + root.title).trim(),
             site: root.siteUrl(),
+            spotify: root.isSpotifySource(),
             // A new download never searches other sites unless asked again.
             allowSimilar: false,
             browser: root.cookieBrowser(),
             // Capture the displayed artwork now, not when a queued job starts.
             artwork: root.artUrl,
             subs: root.dlKind === "video" ? root.subsMode : "off",
-            subLangs: root.subLangsValue
+            subLangs: root.subLangsValue,
+            customTags: root.downloadTagSelection.slice()
         }
 
         // Make sure the lyrics are loaded so they can be saved next to it.
@@ -1251,7 +1335,7 @@ Singleton {
             quality: root.dlQuality, state: "queued", percent: 0, error: "",
             lyrics: lyricsReady ? (root.syncedText || root.plainLyrics) : ""
         })])
-        root.startNext()
+        Qt.callLater(root.startNext)
     }
 
     // Lyrics often arrive after the download has started. Keep them on active
@@ -1262,7 +1346,9 @@ Singleton {
             return
         root.jobs.filter(j => forKey.indexOf(j.key + "|") === 0 && !j.lyrics)
             .forEach(j => root.updateJob(j.id, { lyrics: text }))
-        const key = forKey.slice(0, forKey.lastIndexOf("|"))
+        // lyricsKey now includes source identity after the track key. The
+        // library's saved-file index is intentionally keyed by trackKey only.
+        const key = root.trackKey
         const file = (saved.files || {})[key] || ""
         if (file !== "")
             root.saveLyricsNextTo(file, text)
@@ -1273,17 +1359,23 @@ Singleton {
         if (!job || job.state === "running" || job.state === "queued")
             return
         root.updateJob(id, { state: "queued", error: "" })
-        root.startNext()
+        // Let the JsonAdapter-backed jobs binding publish the new state before
+        // the queue scans it. This avoids leaving a resumed job queued if the
+        // scan happens against the previous snapshot.
+        Qt.callLater(root.startNext)
     }
 
-    // The person said yes to searching YouTube and SoundCloud for a similar
-    // upload. Only this job is allowed; the next download asks again.
+    // Approving the fallback is one atomic transition: record permission and
+    // queue the job together, then kick the worker after the model updates.
     function approveSimilar(id) {
         const job = root.findJob(id)
         if (!job || job.state !== "ask")
             return
-        root.updateJob(id, { allowSimilar: true })
-        root.resumeJob(id)
+        // The confirmation controls disappear and the sheet becomes shorter.
+        // Give the pointer one five-second chance to return to the popup.
+        root.similarSearchPopupHoldPending = true
+        root.updateJob(id, { allowSimilar: true, state: "queued", error: "" })
+        Qt.callLater(root.startNext)
     }
 
     // The person said no: nothing was downloaded, so the job just goes away.
@@ -1351,7 +1443,9 @@ Singleton {
             job.quality, job.browser, job.id,
             job.subs || (job.kind === "video" ? root.subsMode : "off"),
             job.subLangs || root.subLangsValue, job.artwork || "",
-            job.allowSimilar ? "yes" : "no", job.site || ""
+            job.allowSimilar ? "yes" : "no", job.site || "",
+            (job.spotify || root.isSpotifySource()
+                || root.isSpotifyUrl(job.url) || root.isSpotifyUrl(job.site)) ? "yes" : "no"
         ]
         dlProc.running = true
     }
@@ -1469,6 +1563,10 @@ Singleton {
         root.rememberMeta(file, root.buildMeta(job))
         root.rememberChapters(file, Chapters.fromInfo((root.dlInfo || {}).chapters))
         root.saveLyricsNextTo(file, job.lyrics, job.title, job.artist)
+        // Preserve the selected playlists inside the completed media file.
+        // Metadata tasks share one queue so lyrics and custom tags cannot race.
+        if (Array.isArray(job.customTags))
+            root.setFileTags(file, job.customTags)
         saved.jobs = root.jobs.filter(j => j.id !== job.id)
         root.refreshLibrary()
         root.checkLocal()
@@ -1573,8 +1671,7 @@ Singleton {
     function saveLyricsNextTo(file, text, title, artist) {
         if (!text || !file)
             return
-        Quickshell.execDetached(["python3", Quickshell.shellPath("scripts/audio-metadata.py"),
-                                 "--lyrics", file, text])
+        root.enqueueMetadataTask(file, ["--lyrics", file, text], "lyrics", false)
     }
 
     // Remember which file belongs to which track.
@@ -1612,6 +1709,12 @@ Singleton {
             property string libGroup: "date"
             property string libSort: "time"
             property bool libDesc: true
+            // The tag-name catalogue and selected playlist are preferences.
+            // fileTags is retained only for one-time migration from older builds;
+            // new per-file assignments are embedded in each media container.
+            property var customTags: []
+            property var fileTags: ({})
+            property var libTagFilters: []
             property bool popupPinned: false
             property int popupOpacity: 100
         }
@@ -1713,8 +1816,24 @@ Singleton {
 
     property var queue: []
     property int queueIndex: -1
+    // True when the final track has ended. Keep the queue and current index so
+    // the complete playlist remains visible after playback reaches its end.
+    property bool queueFinished: false
+    // Incremented only when a new queue replaces the current one. It lets a
+    // deferred tag scan safely finish building a playlist without modifying a
+    // different queue the user started in the meantime.
+    property int queueGeneration: 0
+    property var pendingTaggedQueue: null
     readonly property var localItem: queueIndex >= 0 && queueIndex < queue.length
         ? queue[queueIndex] : null
+    // Keep the immediately previous item visible as context while retaining
+    // the complete playback history and all upcoming tracks in queue[].
+    readonly property var previousQueueItem: queueIndex > 0 && queueIndex <= queue.length - 1
+        ? queue[queueIndex - 1] : null
+    // Upcoming is derived from the same queue, so selecting a previous or next
+    // card never discards the tracks on either side of the current item.
+    readonly property var upcomingQueue: queueIndex >= 0 && queueIndex < queue.length
+        ? queue.slice(queueIndex + 1) : []
     readonly property bool offline: localItem !== null
     readonly property bool videoOn: localItem !== null && localItem.kind === "video"
     // Video drawn inside the popup by the Qt engine. Without QtMultimedia
@@ -1753,6 +1872,23 @@ Singleton {
 
     function fileUrl(path) {
         return "file://" + path.split("/").map(encodeURIComponent).join("/")
+    }
+
+    // Playlist rows use the sidecar thumbnail first, then the extracted
+    // embedded cover cache. The library lookup also covers queue entries
+    // created before their item object carried the latest thumbnail field.
+    function coverSourceForItem(item) {
+        if (!item || !item.path)
+            return ""
+        const cached = root.embeddedCoverPaths[item.path] || ""
+        const libraryItem = root.libItems.find(entry => entry.path === item.path)
+        const thumb = item.thumb || (libraryItem ? libraryItem.thumb : "") || cached
+        return thumb ? root.fileUrl(thumb) : ""
+    }
+
+    function requestCoverForItem(item) {
+        if (item && item.path && root.coverSourceForItem(item) === "")
+            root.requestCover(item.path)
     }
 
     function requestCover(path) {
@@ -2252,6 +2388,12 @@ Singleton {
         if (!items || items.length === 0)
             return
 
+        // A direct play creates a new queue. Invalidate any tag grouping that
+        // may still be waiting for the library's embedded-tag scan.
+        root.queueGeneration += 1
+        root.pendingTaggedQueue = null
+        root.queueFinished = false
+
         if (root.player && root.player.isPlaying)
             root.player.pause()
 
@@ -2278,6 +2420,7 @@ Singleton {
         }
 
         const item = root.queue[i]
+        root.queueFinished = false
         root.exitVideoFullscreen()
         root.queueIndex = i
         root.pendingSeek = start > 0 ? start : 0
@@ -2296,6 +2439,92 @@ Singleton {
         root.playInMpv(item.path, item.kind === "video", at)
     }
 
+    // Start any item in the queue without discarding the rest. Selecting a
+    // previous item moves the current item back into Up Next; selecting an
+    // upcoming item leaves playback history in place.
+    function playQueuedPath(path) {
+        const index = root.queue.findIndex(item => item.path === path)
+        // Selecting the finished current row is an explicit replay request.
+        if (index >= 0 && (index !== root.queueIndex || root.queueFinished))
+            root.playAt(index, 0)
+    }
+
+    // Append only new library files without interrupting the current item.
+    // Paths already present anywhere in the queue (playing, history or
+    // upcoming) are ignored so a track can never be selected twice.
+    function appendQueueItems(items) {
+        if (!Array.isArray(items) || items.length === 0
+                || root.queueIndex < 0 || root.queueIndex >= root.queue.length)
+            return 0
+
+        const currentIndex = root.queueIndex
+        const queuedPaths = new Set()
+        root.queue.forEach(entry => {
+            if (entry && typeof entry.path === "string")
+                queuedPaths.add(entry.path)
+        })
+
+        const selectedPaths = new Set()
+        const additions = []
+        items.forEach(item => {
+            if (!item || typeof item.path !== "string" || item.path === ""
+                    || queuedPaths.has(item.path) || selectedPaths.has(item.path))
+                return
+
+            selectedPaths.add(item.path)
+            additions.push(Object.assign({}, item))
+        })
+
+        if (additions.length === 0)
+            return 0
+
+        root.queue = root.queue.concat(additions)
+        root.queueIndex = currentIndex
+        return additions.length
+    }
+
+    // Only upcoming items can be removed. Removing the active item would
+    // invalidate the media engine's current source and playback position.
+    function removeQueueItemByPath(path) {
+        if (!path || root.queueIndex < 0)
+            return false
+        const index = root.queue.findIndex((item, i) => i > root.queueIndex && item.path === path)
+        if (index < 0)
+            return false
+
+        const next = root.queue.slice()
+        next.splice(index, 1)
+        root.queue = next
+        return true
+    }
+
+    // Reorder only upcoming tracks. The current item is deliberately fixed,
+    // so dragging the queue can never interrupt or restart the playing file.
+    // Paths are used instead of delegate indexes because ListView indexes
+    // change as soon as the array is replaced.
+    function moveQueueItemByPath(sourcePath, targetPath, afterTarget) {
+        if (!sourcePath || !targetPath || sourcePath === targetPath)
+            return false
+
+        const currentPath = root.localItem ? root.localItem.path : ""
+        const next = root.queue.slice()
+        const from = next.findIndex(item => item.path === sourcePath)
+        const target = next.findIndex(item => item.path === targetPath)
+        if (from <= root.queueIndex || target <= root.queueIndex || from < 0 || target < 0)
+            return false
+
+        const moving = next.splice(from, 1)[0]
+        const targetAfterRemoval = next.findIndex(item => item.path === targetPath)
+        if (targetAfterRemoval < 0)
+            return false
+        next.splice(targetAfterRemoval + (afterTarget ? 1 : 0), 0, moving)
+
+        root.queue = next
+        if (currentPath !== "")
+            root.queueIndex = next.findIndex(item => item.path === currentPath)
+        return true
+    }
+
     function closeLocal() {
         root.exitVideoFullscreen()
         mpvProc.pending = null
@@ -2306,6 +2535,7 @@ Singleton {
         if (root.engine)
             root.engine.stop()
         if (root.queueIndex >= 0 || root.queue.length > 0) {
+            root.queueFinished = false
             root.queueIndex = -1
             root.queue = []
         }
@@ -2317,7 +2547,19 @@ Singleton {
             root.playAt(root.queueIndex)
             return
         }
-        root.playAt(root.queueIndex + 1)
+
+        if (root.queueIndex < 0 || root.queueIndex >= root.queue.length)
+            return
+
+        const nextIndex = root.queueIndex + 1
+        if (nextIndex < root.queue.length) {
+            root.playAt(nextIndex)
+        } else {
+            // Natural completion of the final item must not call closeLocal():
+            // that would erase the playlist. Leave the final item selected so
+            // the user can review or replay the complete queue.
+            root.queueFinished = true
+        }
     }
 
     function playbackFailed(message) {
@@ -2350,6 +2592,11 @@ Singleton {
     function playLocal() {
         if (root.localFile === "")
             return
+        const libraryItem = root.libItems.find(item => item.path === root.localFile)
+        if (libraryItem) {
+            root.playLibraryItem(libraryItem)
+            return
+        }
         root.playItems([{
             path: root.localFile, title: root.title, artist: root.artist,
             album: root.album, kind: root.isVideoFile(root.localFile) ? "video" : "audio"
@@ -2363,14 +2610,42 @@ Singleton {
     property var libItems: []
     property string libQuery: ""
 
+    // Playlist assignments are cached in memory only. Their source of truth
+    // is the custom metadata field embedded in each media container.
+    property var embeddedTagCache: ({})
+    property var metadataQueue: []
+    property var pendingTagScanPaths: []
+    property var legacyTagMigrationQueued: ({})
+
     readonly property var audioExts: ["mp3", "m4a", "opus", "flac", "wav", "ogg", "aac"]
     readonly property var videoExts: ["mp4", "mkv", "webm", "mov", "avi"]
     // Saved next to a file: its thumbnail (best format first) and subtitles
     readonly property var imageExts: ["jpg", "jpeg", "png", "webp"]
     readonly property var subExts: ["srt", "vtt"]
 
+    readonly property var customTags: Array.isArray(saved.customTags) ? saved.customTags : []
+    readonly property var libTagFilters: {
+        const filters = Array.isArray(saved.libTagFilters) ? saved.libTagFilters : []
+        // Earlier versions allowed multiple active filters. A playlist is one tag,
+        // so retain the first legacy selection and make the UI single-select.
+        return filters.length > 1 ? [filters[0]] : filters
+    }
+    property var pendingDownloadTags: []
+    property string pendingDownloadTagsKey: ""
+    readonly property var downloadTagSelection: {
+        const job = root.optionsJob || root.trackJob
+        if (job && Array.isArray(job.customTags))
+            return job.customTags
+        if (root.localFile !== "")
+            return root.fileTagsFor(root.localFile)
+        if (root.pendingDownloadTagsKey === root.trackKey
+                && Array.isArray(root.pendingDownloadTags))
+            return root.pendingDownloadTags
+        return []
+    }
     readonly property var library: root.buildLibrary(root.libItems, saved.libKind,
-        root.libQuery, saved.libSort, saved.libDesc, saved.libGroup)
+        root.libQuery, saved.libSort, saved.libDesc, saved.libGroup,
+        root.embeddedTagCache, root.libTagFilters)
     readonly property var libraryRows: library.rows
     readonly property int libraryCount: library.count
     readonly property int libraryTotal: libItems.length
@@ -2384,6 +2659,273 @@ Singleton {
     function setLibGroup(v) { saved.libGroup = v }
     function setLibSort(v) { saved.libSort = v }
     function toggleLibDesc() { saved.libDesc = !saved.libDesc }
+
+    function createLibraryTag(rawName) {
+        const name = String(rawName || "").replace(/\s+/g, " ").trim().slice(0, 32)
+        if (name === "")
+            return false
+        const existing = root.customTags
+        if (existing.some(tag => String(tag).toLowerCase() === name.toLowerCase()))
+            return false
+        saved.customTags = existing.concat([name])
+        return true
+    }
+
+    function fileTagsFor(path) {
+        if (!path)
+            return []
+        const values = root.embeddedTagCache[path]
+        if (Array.isArray(values))
+            return values
+        const item = root.libItems.find(it => it.path === path)
+        return item && Array.isArray(item.customTags) ? item.customTags : []
+    }
+
+    // Used by LibraryView's tag chips. Keep this as a dedicated model API
+    // rather than duplicating tag-cache lookup logic in the delegate.
+    function fileHasTag(path, tag) {
+        if (!path || !tag)
+            return false
+        return root.fileTagsFor(path).indexOf(tag) >= 0
+    }
+
+    function updateEmbeddedTagCache(path, tags) {
+        if (!path)
+            return
+        const valid = Array.isArray(tags)
+            ? Array.from(new Set(tags.filter(tag => root.customTags.indexOf(tag) >= 0)))
+            : []
+        const nextCache = Object.assign({}, root.embeddedTagCache)
+        if (valid.length > 0)
+            nextCache[path] = valid
+        else
+            delete nextCache[path]
+        root.embeddedTagCache = nextCache
+        root.libItems = root.libItems.map(it => it.path === path
+            ? Object.assign({}, it, { customTags: valid.slice() }) : it)
+    }
+
+    function enqueueMetadataTask(path, args, kind, legacyMigration) {
+        if (!path || !Array.isArray(args))
+            return
+        const next = root.metadataQueue.slice()
+        const task = {
+            path: path,
+            args: args.slice(),
+            kind: kind || "other",
+            legacyMigration: !!legacyMigration
+        }
+        // Coalesce rapid tag toggles for a file that has not started writing.
+        const start = metadataWriter.running ? 1 : 0
+        let replaced = false
+        for (let i = start; i < next.length; i++) {
+            if (next[i].path === path && next[i].kind === task.kind) {
+                next[i] = task
+                replaced = true
+                break
+            }
+        }
+        if (!replaced)
+            next.push(task)
+        root.metadataQueue = next
+        root.pumpMetadataQueue()
+    }
+
+    function pumpMetadataQueue() {
+        if (metadataWriter.running || embeddedTagScan.running || root.metadataQueue.length === 0)
+            return
+        const task = root.metadataQueue[0]
+        metadataWriter.currentTask = task
+        metadataWriter.command = ["python3", Quickshell.shellPath("scripts/audio-metadata.py")]
+            .concat(task.args)
+        metadataWriter.running = true
+    }
+
+    function metadataTaskFinished(exitCode) {
+        const task = metadataWriter.currentTask || root.metadataQueue[0]
+        root.metadataQueue = root.metadataQueue.slice(1)
+        metadataWriter.currentTask = null
+
+        if (task && task.legacyMigration) {
+            if (exitCode === 0) {
+                const legacy = Object.assign({}, saved.fileTags || {})
+                delete legacy[task.path]
+                saved.fileTags = legacy
+            }
+            // Release the in-flight marker on both success and failure. A
+            // failed migration keeps the legacy value for display and can be
+            // retried on the next library scan.
+            const queued = Object.assign({}, root.legacyTagMigrationQueued)
+            delete queued[task.path]
+            root.legacyTagMigrationQueued = queued
+        }
+
+        if (task && exitCode !== 0) {
+            const details = metadataWriterStderr.text.trim()
+            console.warn("Could not embed media metadata for " + task.path + ": " + details)
+            if (task.kind === "tags") {
+                Quickshell.execDetached(["notify-send", "-a", "Media",
+                    "Could not save playlist tags inside the media file",
+                    task.path.split("/").pop()])
+            }
+        }
+
+        if (root.metadataQueue.length > 0) {
+            Qt.callLater(() => root.pumpMetadataQueue())
+            return
+        }
+
+        // Library scans wait until metadata writes finish, preventing a scan
+        // from reading an older tag value while the file is being updated.
+        if (root.pendingTagScanPaths.length > 0)
+            Qt.callLater(() => root.pumpEmbeddedTagScan())
+        else
+            Qt.callLater(() => root.finishPendingTaggedQueue())
+    }
+
+    function setFileTags(path, tags, legacyMigration) {
+        if (!path)
+            return
+        const valid = Array.isArray(tags)
+            ? Array.from(new Set(tags.filter(tag => root.customTags.indexOf(tag) >= 0)))
+            : []
+        root.updateEmbeddedTagCache(path, valid)
+        root.enqueueMetadataTask(path,
+            ["--tags", path, JSON.stringify(valid)], "tags", !!legacyMigration)
+    }
+
+    function toggleFileTag(path, tag) {
+        if (!path || root.customTags.indexOf(tag) < 0)
+            return
+        const next = root.fileTagsFor(path).slice()
+        const at = next.indexOf(tag)
+        if (at >= 0)
+            next.splice(at, 1)
+        else
+            next.push(tag)
+        root.setFileTags(path, next)
+    }
+
+    // Tags chosen in the download sheet stay with the queued job only until
+    // its media file exists. finishJob then embeds them in that file's tags.
+    function toggleDownloadTag(tag) {
+        if (root.customTags.indexOf(tag) < 0)
+            return
+        const job = root.optionsJob || root.trackJob
+        const next = root.downloadTagSelection.slice()
+        const at = next.indexOf(tag)
+        if (at >= 0)
+            next.splice(at, 1)
+        else
+            next.push(tag)
+
+        if (job) {
+            root.updateJob(job.id, { customTags: next })
+        } else if (root.localFile !== "") {
+            root.setFileTags(root.localFile, next)
+        } else {
+            root.pendingDownloadTagsKey = root.trackKey
+            root.pendingDownloadTags = next
+        }
+    }
+
+    function queueEmbeddedTagScan(items) {
+        const paths = items.map(it => it.path)
+        root.pendingTagScanPaths = paths
+
+        // Migrate assignments written by older versions to the actual media
+        // containers, then clear the legacy JSON map only after a successful
+        // embedded write. No new per-file mapping is persisted by this version.
+        const legacy = saved.fileTags || {}
+        const queued = Object.assign({}, root.legacyTagMigrationQueued)
+        let hasMigration = false
+        paths.forEach(path => {
+            const tags = legacy[path]
+            if (!Array.isArray(tags) || queued[path])
+                return
+            queued[path] = true
+            hasMigration = true
+            const names = root.customTags.slice()
+            tags.forEach(tag => { if (names.indexOf(tag) < 0) names.push(tag) })
+            if (names.length !== root.customTags.length)
+                saved.customTags = names
+            root.updateEmbeddedTagCache(path, tags)
+            root.enqueueMetadataTask(path,
+                ["--tags", path, JSON.stringify(tags)], "tags", true)
+        })
+        root.legacyTagMigrationQueued = queued
+
+        if (!hasMigration && !metadataWriter.running && root.metadataQueue.length === 0)
+            root.pumpEmbeddedTagScan()
+    }
+
+    function pumpEmbeddedTagScan() {
+        if (metadataWriter.running || root.metadataQueue.length > 0 || embeddedTagScan.running)
+            return
+        if (root.pendingTagScanPaths.length === 0)
+            return
+        const batch = root.pendingTagScanPaths.slice(0, 80)
+        root.pendingTagScanPaths = root.pendingTagScanPaths.slice(batch.length)
+        embeddedTagScan.pathsInFlight = batch
+        embeddedTagScan.command = ["python3", Quickshell.shellPath("scripts/audio-metadata.py"),
+            "--scan-tags", JSON.stringify(batch)]
+        embeddedTagScan.running = true
+    }
+
+    function applyEmbeddedTagScan(raw, paths) {
+        let found = {}
+        try {
+            const parsed = JSON.parse(raw || "{}")
+            if (parsed && typeof parsed === "object")
+                found = parsed
+        } catch (error) {
+            console.warn("Could not read embedded playlist tags: " + error)
+            return
+        }
+
+        const nextCache = Object.assign({}, root.embeddedTagCache)
+        paths.forEach(path => { delete nextCache[path] })
+        for (const path in found) {
+            if (Array.isArray(found[path]) && found[path].length > 0)
+                nextCache[path] = found[path]
+        }
+        // Keep legacy values visible if a migration failed; the notification
+        // explains that the file could not be updated, and the next scan can retry.
+        const legacy = saved.fileTags || {}
+        paths.forEach(path => {
+            if (!nextCache[path] && Array.isArray(legacy[path]) && legacy[path].length > 0)
+                nextCache[path] = legacy[path]
+        })
+        root.embeddedTagCache = nextCache
+        root.libItems = root.libItems.map(it => Object.assign({}, it, {
+            customTags: Array.isArray(nextCache[it.path]) ? nextCache[it.path].slice() : []
+        }))
+
+        const names = root.customTags.slice()
+        for (const path in found) {
+            const tags = found[path]
+            if (!Array.isArray(tags))
+                continue
+            tags.forEach(tag => {
+                if (names.indexOf(tag) < 0)
+                    names.push(tag)
+            })
+        }
+        if (names.length !== root.customTags.length)
+            saved.customTags = names
+    }
+
+    function selectLibraryPlaylist(tag) {
+        if (!tag || root.customTags.indexOf(tag) < 0) {
+            saved.libTagFilters = []
+            return
+        }
+        const selected = root.libTagFilters.length === 1 && root.libTagFilters[0] === tag
+        saved.libTagFilters = selected ? [] : [tag]
+    }
+
+    function toggleLibTagFilter(tag) { root.selectLibraryPlaylist(tag) }
+    function clearLibTagFilters() { saved.libTagFilters = [] }
 
     function sourceName(extractor, url) {
         const e = (extractor || "").toLowerCase()
@@ -2570,6 +3112,7 @@ Singleton {
         out.forEach(it => { it.subs = Subs.sortTracks(Subs.unique(it.subs), prefs) })
 
         root.libItems = out
+        root.queueEmbeddedTagScan(out)
     }
 
     // Lower case, no accents or Arabic diacritics, Arabic letters mapped to
@@ -2585,15 +3128,27 @@ Singleton {
             .replace(/\u200C/g, " ")
     }
 
-    function buildLibrary(items, kind, query, sort, desc, group) {
-        // Every word must match somewhere in the file's metadata. A cover
-        // extracted on demand is attached here without rescanning the folder.
-        const prepared = items.map(it => it.thumb || !root.embeddedCoverPaths[it.path]
-            ? it : Object.assign({}, it, { thumb: root.embeddedCoverPaths[it.path] }))
+    function buildLibrary(items, kind, query, sort, desc, group, fileTags, selectedTags) {
+        // Per-file playlists are read from metadata embedded in each media
+        // container. fileTags is only the in-memory cache of those values.
+        const tagsByPath = fileTags || {}
+        const prepared = items.map(it => {
+            const cached = tagsByPath[it.path]
+            const assigned = Array.isArray(cached) ? cached.slice()
+                : Array.isArray(it.customTags) ? it.customTags.slice() : []
+            const thumb = it.thumb || root.embeddedCoverPaths[it.path] || ""
+            return Object.assign({}, it, {
+                thumb: thumb,
+                customTags: assigned,
+                search: root.normalize((it.search || "") + " " + assigned.join(" "))
+            })
+        })
         const words = root.normalize(query).split(/\s+/).filter(w => w !== "")
+        const tagFilters = Array.isArray(selectedTags) ? selectedTags : []
         const list = prepared.filter(it =>
             (kind === "all" || it.kind === kind)
-            && words.every(w => it.search.indexOf(w) >= 0))
+            && words.every(w => it.search.indexOf(w) >= 0)
+            && tagFilters.every(tag => it.customTags.indexOf(tag) >= 0))
 
         const dir = desc ? -1 : 1
         const key = it => sort === "name" ? it.title.toLowerCase()
@@ -2644,14 +3199,112 @@ Singleton {
         return { rows: rows, count: list.length }
     }
 
-    // Play one file, queueing the other files of the same kind that are
-    // currently shown, in the order shown.
+    // A tagged file defines its playlist: include every other library file
+    // of the same media kind that shares at least one of its custom tags.
+    // An untagged file plays on its own; unrelated media is never auto-queued.
+    function libraryItemsWithSharedTag(item) {
+        if (!item || !item.path)
+            return []
+        const assignedTags = root.fileTagsFor(item.path)
+        if (assignedTags.length === 0)
+            return [item]
+        // If the user opened a specific tag playlist, follow that playlist
+        // only. Otherwise include media sharing any tag assigned to the song.
+        const activeTag = root.libTagFilters.length === 1
+            && assignedTags.indexOf(root.libTagFilters[0]) >= 0
+            ? root.libTagFilters[0] : ""
+        const tags = activeTag !== "" ? [activeTag] : assignedTags
+        const wanted = new Set(tags)
+        const matching = root.libItems.filter(candidate => candidate
+            && candidate.kind === item.kind
+            && root.fileTagsFor(candidate.path).some(tag => wanted.has(tag)))
+        if (!matching.some(candidate => candidate.path === item.path))
+            matching.push(item)
+
+        // Keep the same sort the user chose in the library, but do not inherit
+        // search/group filters: a playlist tag always includes all its files.
+        const key = candidate => root.libSort === "name" ? String(candidate.title || "").toLowerCase()
+            : root.libSort === "size" ? Number(candidate.size || 0)
+            : root.libSort === "length" ? Number(candidate.duration || 0)
+            : Number(candidate.time || 0)
+        const direction = root.libDesc ? -1 : 1
+        matching.sort((a, b) => {
+            const x = key(a), y = key(b)
+            return (x < y ? -1 : x > y ? 1 : 0) * direction
+        })
+        // The clicked song is always first/current; all other matching-tag
+        // songs follow it in the chosen library sort order.
+        const selected = matching.find(candidate => candidate.path === item.path) || item
+        return [selected].concat(matching.filter(candidate => candidate.path !== item.path))
+    }
+
+    function libraryTagsReady() {
+        return root.pendingTagScanPaths.length === 0
+            && !embeddedTagScan.running
+            && !metadataWriter.running
+            && root.metadataQueue.length === 0
+    }
+
+    // The selected song can start immediately while embedded tags are still
+    // being scanned. Once the scan is complete, append only its matching-tag
+    // siblings, provided the user has not replaced the queue in the meantime.
+    function finishPendingTaggedQueue() {
+        const pending = root.pendingTaggedQueue
+        if (!pending || !root.libraryTagsReady())
+            return
+        root.pendingTaggedQueue = null
+        if (pending.generation !== root.queueGeneration)
+            return
+        const seed = root.libItems.find(candidate => candidate.path === pending.path)
+        if (!seed || root.queueIndex < 0)
+            return
+        const group = root.libraryItemsWithSharedTag(seed)
+        root.appendQueueItems(group.filter(candidate => candidate.path !== seed.path))
+    }
+
     // `start` (seconds) is where in the file to begin, for a chapter.
     function playLibraryItem(it, start) {
-        const items = root.libraryRows
-            .filter(r => !r.header && r.item.kind === it.kind)
-            .map(r => r.item)
-        root.playItems(items, Math.max(0, items.findIndex(i => i.path === it.path)), start)
+        if (!it || !it.path)
+            return
+        if (!root.libraryTagsReady()) {
+            root.playItems([it], 0, start)
+            root.pendingTaggedQueue = {
+                path: it.path,
+                generation: root.queueGeneration
+            }
+            return
+        }
+        const items = root.libraryItemsWithSharedTag(it)
+        root.playItems(items, 0, start)
+    }
+
+    Process {
+        id: metadataWriter
+
+        property var currentTask: null
+
+        stdout: StdioCollector { }
+        stderr: StdioCollector { id: metadataWriterStderr }
+
+        onExited: (code, status) => root.metadataTaskFinished(code)
+    }
+
+    Process {
+        id: embeddedTagScan
+
+        property var pathsInFlight: []
+
+        stdout: StdioCollector {
+            onStreamFinished: root.applyEmbeddedTagScan(text, embeddedTagScan.pathsInFlight)
+        }
+
+        onExited: {
+            if (root.metadataQueue.length > 0)
+                Qt.callLater(() => root.pumpMetadataQueue())
+            else if (root.pendingTagScanPaths.length > 0)
+                Qt.callLater(() => root.pumpEmbeddedTagScan())
+            Qt.callLater(() => root.finishPendingTaggedQueue())
+        }
     }
 
     Process {
@@ -2733,6 +3386,13 @@ Singleton {
         root.rememberChapters(path, [])
 
         root.libItems = root.libItems.filter(i => i.path !== path)
+
+        const legacyTagMap = Object.assign({}, saved.fileTags || {})
+        delete legacyTagMap[path]
+        saved.fileTags = legacyTagMap
+        const embeddedTags = Object.assign({}, root.embeddedTagCache)
+        delete embeddedTags[path]
+        root.embeddedTagCache = embeddedTags
         root.checkLocal()
     }
 

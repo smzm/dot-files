@@ -102,19 +102,25 @@ PanelWindow {
     // cursor can cross the gap between a trigger and the popup, or from
     // one trigger to the other.
     onPointerInsideChanged: {
-        if (pointerInside)
+        if (pointerInside) {
             hideTimer.stop()
-        else
+        } else {
+            // Only approval of "Search for a similar upload" may extend
+            // this one hide cycle. All ordinary popup exits remain 300 ms.
+            const holdForSimilarSearch = MediaData.similarSearchPopupHoldPending
+            MediaData.similarSearchPopupHoldPending = false
+            hideTimer.interval = holdForSimilarSearch ? 5000 : 300
             hideTimer.restart()
+        }
     }
 
     Timer {
         id: hideTimer
         interval: 300
         onTriggered: {
-            if (!MediaData.popupPinned) {
+            if (!MediaData.popupPinned)
                 popup.target = ""
-            }
+            interval = 300
         }
     }
 
@@ -140,6 +146,7 @@ PanelWindow {
             right: parent.right
             rightMargin: 12
             verticalCenter: parent.verticalCenter
+            verticalCenterOffset: tray.pixelAlignedCenterOffset
         }
     }
 }
