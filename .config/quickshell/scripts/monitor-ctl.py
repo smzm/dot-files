@@ -6,16 +6,18 @@
   monitor-ctl.py scale <name> <scale>      change scale now, then save it
   monitor-ctl.py brightness <name> <0-100> change brightness now (DDC/CI), then remember it
   monitor-ctl.py nightlight <0|1> <kelvin> night light on/off at a colour temperature
+  monitor-ctl.py nightlight-schedule <0|1> <HH:MM> <HH:MM>  save the daily night light hours
   monitor-ctl.py textscale <1.0-2.0> [--live]  system text size (GTK, XWayland, Qt)
-  monitor-ctl.py restore                   re-apply remembered brightness and night light (run at login)
+  monitor-ctl.py restore                   re-apply remembered brightness, Night Light and text scaling (run at login)
 
 Mode and scale are applied with `hyprctl eval hl.monitor(...)`, then written
 into the existing hl.monitor rule for that output in ~/.config/hypr/*.lua, so
 other fields of the rule (bitdepth, vrr, position ...) are left untouched.
 If no rule exists for the output, one is appended to hyprland.lua.
 
-Night light works with hyprsunset, wl-gammarelay-rs, gammastep or wlsunset,
-whichever is running or installed (override: QS_NIGHTLIGHT=<name>).
+Night light supports Hyprland IPC (hyprsunset), D-Bus gamma relays (wl-gammarelay,
+wl-gammarelay-rs, hypr-dim), process-managed schedulers (gammastep, wlsunset),
+and GNOME Night Light. Each provider has its own state and control adapter.
 
 Brightness is sent over DDC/CI with ddcutil and stored in
 $XDG_STATE_HOME/quickshell-monitor/state.json, keyed by make/model/serial so it
@@ -25,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -378,26 +381,94 @@ def cmd_brightness(name, pct):
     return {"ok": True}
 
 
-def restore_nightlight():
-    saved = load_state().get("nightlight")
-    if saved and saved.get("enabled") and nl_backend():
-        try:
-            nl_apply(nl_backend(), True, saved.get("temp", NL_DEFAULT))
-        except RuntimeError:
-            pass
+def restore_nightlight(state):
+    """Restore the last widget-selected Night Light state when it is safe.
+
+    GNOME stores its setting in dconf itself. For the other providers, only
+    touch the exact backend last selected by this widget; never take over a
+    different active provider or a system-owned gammastep/wlsunset service.
+    """
+    saved = state.get("nightlight", {})
+    backend = saved.get("backend")
+    if backend not in NL_BACKENDS or "enabled" not in saved:
+        return {"restored": False, "reason": "no saved Night Light state"}
+
+    # GNOME Night Light is already persisted in dconf by gsettings. Replaying
+    # it here would unnecessarily override GNOME's own schedule and policy.
+    if backend == "gnome-night-light":
+        if backend_installed(backend):
+            return {"restored": True, "backend": backend, "method": "system settings"}
+        return {"restored": False, "backend": backend,
+                "reason": "GNOME Night Light is not available in this session"}
+
+    selected = nl_backend(state)
+    if selected.startswith("multiple:"):
+        return {"restored": False, "backend": backend,
+                "reason": "multiple Night Light providers are active"}
+    if selected != backend:
+        return {"restored": False, "backend": backend,
+                "reason": "a different Night Light provider is active"}
+    if not backend_installed(backend):
+        return {"restored": False, "backend": backend,
+                "reason": "saved Night Light provider is unavailable"}
+
+    enabled = bool(saved.get("enabled", False))
+    temp = max(NL_MIN, min(NL_MAX, int(saved.get("temp", NL_DEFAULT))))
+
+    if backend in ("gammastep", "wlsunset"):
+        pids = process_pids(backend)
+        if pids:
+            if len(pids) > 1:
+                return {"restored": False, "backend": backend,
+                        "reason": "multiple provider processes are active"}
+            unit = systemd_unit_for_pid(pids[0], backend)
+            if unit and unit.startswith("system:"):
+                return {"restored": False, "backend": backend,
+                        "reason": "provider is managed by a system service"}
+        set_process_backend(state, backend, enabled, temp)
+    else:
+        # An Off setting does not need to launch a daemon after reboot. If the
+        # daemon was auto-started by the session, however, put it back to Off.
+        if not enabled:
+            if backend == "hyprsunset" and not proc_running(backend):
+                return {"restored": True, "backend": backend, "enabled": False,
+                        "temp": temp, "method": "already off"}
+            if backend in DBUS_GAMMA and gamma_temperature(backend) is None:
+                return {"restored": True, "backend": backend, "enabled": False,
+                        "temp": temp, "method": "already off"}
+        nl_apply(state, backend, enabled, temp)
+        state["nightlight"] = {"backend": backend, "enabled": enabled, "temp": temp}
+        save_state(state)
+
+    return {"restored": True, "backend": backend, "enabled": enabled, "temp": temp}
 
 
 def cmd_restore():
-    restore_nightlight()
+    # Quickshell runs this once when the session starts. Restore saved settings
+    # before the first info refresh so the controls show the applied values.
     restore_textscale()
-    if not ddc_available():
-        return {"ok": False, "error": "ddcutil is not installed"}
     state = load_state()
+    warnings = []
+    try:
+        nightlight_result = restore_nightlight(state)
+    except (RuntimeError, ValueError, OSError) as exc:
+        # A provider may not be ready yet. Do not let that prevent the
+        # independent monitor-brightness restore from running.
+        nightlight_result = {"restored": False, "error": str(exc)}
+        warnings.append("Night Light could not be restored: " + str(exc))
+
+    if not ddc_available():
+        warnings.append("ddcutil is not installed; saved monitor brightness cannot be reapplied")
+        return {"ok": True, "nightlight": nightlight_result,
+                "brightnessRestored": False, "warning": "; ".join(warnings)}
+
     ensure_displays(state, force=True)
+    brightness_failures = []
     for m in hypr_monitors():
         key = monitor_key(m)
         saved = state.get("brightness", {}).get(key)
-        for attempt in range(4):  # the monitor may still be waking up at login
+        restored = False
+        for attempt in range(6):  # allow slow monitors time to wake after login
             try:
                 if saved is not None:
                     set_brightness(m, saved, state, retries=0)
@@ -408,40 +479,426 @@ def cmd_restore():
                         state.setdefault("max", {})[key] = top
                         state.setdefault("brightness", {})[key] = round(cur * 100 / top)
                         save_state(state)
+                restored = True
                 break
-            except RuntimeError:
-                time.sleep(2)
-                ensure_displays(state, force=True)
-    return {"ok": True}
+            except RuntimeError as exc:
+                if attempt == 5:
+                    brightness_failures.append(f"{m.get('name', 'monitor')}: {exc}")
+                else:
+                    time.sleep(2)
+                    ensure_displays(state, force=True)
+        if not restored and saved is None:
+            # No saved value and no readable DDC bus is not a failed replay;
+            # it simply means this monitor does not expose DDC/CI brightness.
+            continue
+
+    if brightness_failures:
+        warnings.append("some monitor brightness values could not be restored: "
+                        + "; ".join(brightness_failures))
+    return {"ok": True, "nightlight": nightlight_result,
+            "brightnessRestored": not brightness_failures,
+            "warning": "; ".join(warnings)}
 
 
 # ------------------------------------------------------------- night light
-# Backends, in order of preference. The one already running wins; otherwise
-# the first one installed. Override with QS_NIGHTLIGHT=<name>.
-NL_BACKENDS = ["hyprsunset", "wl-gammarelay-rs", "gammastep", "wlsunset"]
-NL_COMM = {"wl-gammarelay-rs": "wl-gammarelay-r"}  # process names are cut at 15 characters
-NL_MIN, NL_MAX, NL_DEFAULT = 2000, 6500, 4500
+# Each provider has its own control/readback adapter. Wayland has no standard
+# API for reading an arbitrary gamma ramp: D-Bus/Hyprland providers expose live
+# state, while Gammastep/Wlsunset are controlled through their service or
+# process lifecycle and report scheduler state rather than the instantaneous
+# warm/cool phase.
+NL_BACKENDS = [
+    "hyprsunset",
+    "wl-gammarelay-rs",
+    "wl-gammarelay",
+    "hypr-dim",
+    "gammastep",
+    "wlsunset",
+    "gnome-night-light",
+]
+NL_PROCESS = {
+    # Linux TASK_COMM is limited to 15 bytes; this binary is truncated by one.
+    "wl-gammarelay-rs": "wl-gammarelay-r",
+    "wl-gammarelay": "wl-gammarelay",
+}
+NL_MIN, NL_MAX, NL_DEFAULT, NL_NEUTRAL = 2000, 6500, 4500, 6500
+# These providers publish the actual applied colour temperature over D-Bus.
+# wl-gammarelay and its Rust rewrite share the same service/interface.
+DBUS_GAMMA = {
+    "wl-gammarelay-rs": ("rs.wl-gammarelay", "/", "rs.wl.gammarelay"),
+    "wl-gammarelay": ("rs.wl-gammarelay", "/", "rs.wl.gammarelay"),
+    "hypr-dim": ("dev.hyprdim", "/", "dev.hyprdim"),
+}
+GNOME_SCHEMA = "org.gnome.settings-daemon.plugins.color"
+
+
+def process_pids(name):
+    comm = NL_PROCESS.get(name, name)
+    code, output = run(["pgrep", "-x", comm], timeout=3)
+    if code != 0:
+        return []
+    return [
+        int(line) for line in output.splitlines()
+        if line.strip().isdigit() and pid_matches_backend(int(line), name)
+    ]
 
 
 def proc_running(name):
-    return run(["pgrep", "-x", NL_COMM.get(name, name)])[0] == 0
+    if name in DBUS_GAMMA:
+        return gamma_temperature(name) is not None
+    if name == "gnome-night-light":
+        return bool(process_pids("gsd-color")) and gnome_nightlight_info() is not None
+    return bool(process_pids(name))
+
+
+def pid_matches_backend(pid, backend):
+    try:
+        proc_dir = Path(f"/proc/{int(pid)}")
+        comm = (proc_dir / "comm").read_text().strip()
+        stat = (proc_dir / "stat").read_text()
+        # A terminated child may remain briefly as a zombie; it is not a
+        # running daemon and must not be signalled or reported as active.
+        state = stat[stat.rfind(")") + 2:].split()[0]
+    except (OSError, ValueError, IndexError):
+        return False
+    return comm == NL_PROCESS.get(backend, backend) and state != "Z"
+
+
+def managed_nightlight(state, backend):
+    saved = state.get("nightlight", {})
+    pid = saved.get("managedPid")
+    if saved.get("backend") == backend and pid and pid_matches_backend(pid, backend):
+        return saved
+    return None
 
 
 def spawn(cmd):
-    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True)
+    proc = subprocess.Popen(
+        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+    return proc.pid
 
 
-def nl_backend():
-    forced = os.environ.get("QS_NIGHTLIGHT", "")
-    if forced in NL_BACKENDS and shutil.which(forced):
-        return forced
-    for b in NL_BACKENDS:
-        if shutil.which(b) and proc_running(b):
-            return b
-    for b in NL_BACKENDS:
-        if shutil.which(b):
-            return b
+def process_commandline(pid):
+    try:
+        raw = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
+    except (OSError, ValueError):
+        return []
+    return [os.fsdecode(part) for part in raw.split(b"\0") if part]
+
+
+def systemd_user_unit_exists(unit):
+    if not shutil.which("systemctl") or not unit or "/" in unit:
+        return False
+    code, output = run(
+        ["systemctl", "--user", "show", unit, "--property=LoadState", "--value"],
+        timeout=3,
+    )
+    return code == 0 and output.strip() not in ("", "not-found", "error")
+
+
+def systemd_user_unit_active(unit):
+    if not unit:
+        return False
+    return run(["systemctl", "--user", "is-active", "--quiet", unit], timeout=3)[0] == 0
+
+
+def systemd_unit_for_pid(pid, backend):
+    # Prefer the exact service that owns the process. This makes stopping the
+    # service intentional and prevents Restart= policies from respawning it.
+    try:
+        cgroups = Path(f"/proc/{int(pid)}/cgroup").read_text().splitlines()
+    except (OSError, ValueError):
+        cgroups = []
+    for line in cgroups:
+        path = line.rsplit(":", 1)[-1]
+        units = re.findall(r"(?:^|/)([^/]+\.service)(?:/|$)", path)
+        if units:
+            unit = units[-1]
+            # User services live below user@UID.service; system services live
+            # below system.slice and cannot be safely stopped by this user UI.
+            if "/system.slice/" in path:
+                return "system:" + unit
+            return unit
+
+    standard = f"{backend}.service"
+    if systemd_user_unit_exists(standard) and systemd_user_unit_active(standard):
+        return standard
+    return None
+
+
+def saved_service_unit(state, backend):
+    saved = state.get("nightlight", {})
+    unit = saved.get("serviceUnit") if saved.get("backend") == backend else None
+    if unit and not unit.startswith("system:") and systemd_user_unit_exists(unit):
+        return unit
+    standard = f"{backend}.service"
+    return standard if systemd_user_unit_exists(standard) else None
+
+
+def command_temperature(backend, command, state):
+    saved = state.get("nightlight", {})
+    if saved.get("backend") == backend and saved.get("temp") is not None:
+        fallback = int(saved["temp"])
+    else:
+        fallback = NL_DEFAULT
+
+    if backend == "wlsunset":
+        for i, arg in enumerate(command[:-1]):
+            if arg in ("-t", "--temperature"):
+                match = re.search(r"\d+", command[i + 1])
+                if match:
+                    return max(NL_MIN, min(NL_MAX, int(match.group(0))))
+        return fallback
+
+    if backend == "gammastep":
+        for i, arg in enumerate(command[:-1]):
+            if arg in ("-t", "--temp", "--temperature"):
+                parts = command[i + 1].split(":")
+                if len(parts) == 2 and parts[1].isdigit():
+                    return max(NL_MIN, min(NL_MAX, int(parts[1])))
+        for arg in command:
+            if arg.startswith("--temperature="):
+                parts = arg.split("=", 1)[1].split(":")
+                if len(parts) == 2 and parts[1].isdigit():
+                    return max(NL_MIN, min(NL_MAX, int(parts[1])))
+    return fallback
+
+
+def command_with_temperature(backend, command, temp):
+    """Preserve a daemon's arguments/config and change only its night temp."""
+    command = list(command)
+    if not command:
+        command = [backend]
+
+    if backend == "wlsunset":
+        for i, arg in enumerate(command[:-1]):
+            if arg in ("-t", "--temperature"):
+                command[i + 1] = str(int(temp))
+                return command
+        command.extend(["-t", str(int(temp))])
+        return command
+
+    if backend == "gammastep":
+        for i, arg in enumerate(command[:-1]):
+            if arg in ("-t", "--temp", "--temperature"):
+                parts = command[i + 1].split(":")
+                day = parts[0] if len(parts) == 2 and parts[0].isdigit() else str(NL_NEUTRAL)
+                command[i + 1] = f"{day}:{int(temp)}"
+                return command
+        for i, arg in enumerate(command):
+            if arg.startswith("--temperature="):
+                parts = arg.split("=", 1)[1].split(":")
+                day = parts[0] if len(parts) == 2 and parts[0].isdigit() else str(NL_NEUTRAL)
+                command[i] = f"--temperature={day}:{int(temp)}"
+                return command
+        command.extend(["-t", f"{NL_NEUTRAL}:{int(temp)}"])
+    return command
+
+
+def default_backend_command(backend, temp):
+    if backend == "gammastep":
+        # The user's location provider and adjustment method remain in their
+        # normal config; only the day/night temperatures are supplied here.
+        return ["gammastep", "-t", f"{NL_NEUTRAL}:{int(temp)}"]
+    if backend == "wlsunset":
+        return [
+            "wlsunset", "-t", str(int(temp)), "-T", str(NL_NEUTRAL),
+            "-S", "06:00", "-s", "18:00",
+        ]
+    raise RuntimeError(f"no default launch command for {backend}")
+
+
+def stop_backend_process(pid, backend, unit=None):
+    if unit and unit.startswith("system:"):
+        raise RuntimeError(
+            f"{backend} is managed by the system service {unit.partition(':')[2]}; "
+            "this user-level widget will not try to stop a system service"
+        )
+    if unit:
+        code, output = run(["systemctl", "--user", "stop", unit], timeout=15)
+        if code != 0:
+            raise RuntimeError(f"could not stop {unit}: {output.strip()}")
+    else:
+        if not pid_matches_backend(pid, backend):
+            raise RuntimeError(f"refusing to stop an unmanaged {backend} process")
+        try:
+            os.kill(int(pid), signal.SIGTERM)
+        except OSError as exc:
+            raise RuntimeError(f"could not stop {backend}: {exc}") from exc
+
+    if not wait_for(lambda: not proc_running(backend), seconds=5):
+        raise RuntimeError(f"{backend} did not stop")
+
+
+def set_process_backend(state, backend, enabled, temp):
+    pids = process_pids(backend)
+    if len(pids) > 1:
+        raise RuntimeError(
+            f"multiple {backend} processes are running; stop the duplicate instances first"
+        )
+
+    saved = state.get("nightlight", {})
+    if pids:
+        pid = pids[0]
+        command = process_commandline(pid)
+        unit = systemd_unit_for_pid(pid, backend)
+        owned = saved.get("backend") == backend and saved.get("managedPid") == pid
+        if not enabled:
+            # Keep either the owning systemd unit or the exact argv so On can
+            # restore the same service/configuration instead of inventing one.
+            stop_backend_process(pid, backend, unit)
+            state["nightlight"] = {
+                "backend": backend, "enabled": False, "temp": temp,
+                "resumeCmd": command,
+                **({"serviceUnit": unit} if unit else {}),
+            }
+            save_state(state)
+            return
+
+        if temp != command_temperature(backend, command, state) and not unit:
+            # Restart only this single process, preserving its original args.
+            stop_backend_process(pid, backend)
+            command = command_with_temperature(backend, command, temp)
+            new_pid = spawn(command)
+            if not wait_for(lambda: pid_matches_backend(new_pid, backend)):
+                raise RuntimeError(f"{backend} did not restart with the requested temperature")
+            pid = new_pid
+            command = process_commandline(pid) or command
+            owned = True
+
+        state["nightlight"] = {
+            "backend": backend, "enabled": True, "temp": temp,
+            "resumeCmd": command,
+            "managedPid": pid if owned else None,
+            **({"serviceUnit": unit} if unit else {}),
+        }
+        save_state(state)
+        return
+
+    if not enabled:
+        state["nightlight"] = {
+            "backend": backend, "enabled": False, "temp": temp,
+            **({"serviceUnit": saved_service_unit(state, backend)} if saved_service_unit(state, backend) else {}),
+            **({"resumeCmd": saved.get("resumeCmd")} if saved.get("backend") == backend and saved.get("resumeCmd") else {}),
+        }
+        save_state(state)
+        return
+
+    unit = saved_service_unit(state, backend)
+    if unit:
+        code, output = run(["systemctl", "--user", "start", unit], timeout=15)
+        if code != 0:
+            raise RuntimeError(f"could not start {unit}: {output.strip()}")
+    else:
+        command = saved.get("resumeCmd") if saved.get("backend") == backend else None
+        command = command_with_temperature(backend, command or default_backend_command(backend, temp), temp)
+        launch_pid = spawn(command)
+        if not wait_for(lambda: pid_matches_backend(launch_pid, backend)):
+            raise RuntimeError(f"{backend} did not start; check its Wayland/configuration settings")
+        pid = launch_pid
+        command = process_commandline(pid) or command
+        state["nightlight"] = {
+            "backend": backend, "enabled": True, "temp": temp,
+            "resumeCmd": command, "managedPid": pid,
+        }
+        save_state(state)
+        return
+
+    if not wait_for(lambda: bool(process_pids(backend)), seconds=5):
+        raise RuntimeError(f"{unit} started but {backend} did not appear")
+    pids = process_pids(backend)
+    if len(pids) != 1:
+        raise RuntimeError(f"{unit} did not start exactly one {backend} process")
+    pid = pids[0]
+    command = process_commandline(pid)
+    state["nightlight"] = {
+        "backend": backend, "enabled": True, "temp": temp,
+        "resumeCmd": command, "serviceUnit": unit,
+    }
+    save_state(state)
+
+
+def gamma_temperature(backend):
+    """Read a D-Bus gamma provider's currently applied temperature."""
+    endpoint = DBUS_GAMMA.get(backend)
+    if not endpoint or not shutil.which("busctl"):
+        return None
+    code, output = run(
+        ["busctl", "--user", "get-property", *endpoint, "Temperature"],
+        timeout=3,
+    )
+    match = re.search(r"\bq\s+(\d+)\b", output)
+    return int(match.group(1)) if code == 0 and match else None
+
+
+def relay_temperature():
+    # Kept as a small compatibility wrapper for existing callers/tests.
+    return gamma_temperature("wl-gammarelay-rs")
+
+
+def gnome_nightlight_info():
+    if not shutil.which("gsettings"):
+        return None
+    code, enabled_out = run(["gsettings", "get", GNOME_SCHEMA, "night-light-enabled"], timeout=3)
+    temp_code, temp_out = run(["gsettings", "get", GNOME_SCHEMA, "night-light-temperature"], timeout=3)
+    if code != 0 or temp_code != 0:
+        return None
+    enabled_match = re.search(r"\b(true|false)\b", enabled_out, re.IGNORECASE)
+    temp_match = re.search(r"\b(\d{4,5})\b", temp_out)
+    if not enabled_match or not temp_match:
+        return None
+    temp = max(NL_MIN, min(NL_MAX, int(temp_match.group(1))))
+    return {"enabled": enabled_match.group(1).lower() == "true", "temp": temp}
+
+
+def backend_installed(backend):
+    if backend == "gnome-night-light":
+        return bool(process_pids("gsd-color")) and gnome_nightlight_info() is not None
+    if backend in DBUS_GAMMA:
+        return shutil.which("busctl") is not None and (
+            gamma_temperature(backend) is not None or shutil.which(backend) is not None
+        )
+    return shutil.which(backend) is not None
+
+
+def nl_backend(state=None):
+    forced = os.environ.get("QS_NIGHTLIGHT", "").strip()
+    if forced:
+        # An explicit choice must never silently fall through to a different
+        # installed provider. A typo or missing package should fail closed.
+        return forced if forced in NL_BACKENDS and backend_installed(forced) else ""
+
+    # Never choose arbitrarily when two colour-temperature daemons are active:
+    # they can overwrite each other's gamma state. Let the user select one with
+    # QS_NIGHTLIGHT rather than disabling or modifying an unrelated service.
+    active = []
+    seen_endpoints = set()
+    for backend in NL_BACKENDS:
+        if not (backend_installed(backend) and proc_running(backend)):
+            continue
+        # wl-gammarelay and wl-gammarelay-rs intentionally share one D-Bus
+        # service. Count that service once even when both executables exist.
+        identity = DBUS_GAMMA.get(backend, backend)
+        if identity in seen_endpoints:
+            continue
+        seen_endpoints.add(identity)
+        active.append(backend)
+    if len(active) == 1:
+        return active[0]
+    if len(active) > 1:
+        return "multiple:" + ",".join(active)
+
+    # After the popup stops a daemon, prefer the provider it just controlled
+    # instead of silently switching to another merely-installed package. A
+    # different provider that is actually running still wins above.
+    saved_backend = (state or {}).get("nightlight", {}).get("backend")
+    if saved_backend in NL_BACKENDS and backend_installed(saved_backend):
+        return saved_backend
+
+    for backend in NL_BACKENDS:
+        if backend_installed(backend):
+            return backend
     return ""
 
 
@@ -454,57 +911,267 @@ def wait_for(check, seconds=3.0):
     return check()
 
 
-def nl_apply(backend, enabled, temp):
+def hyprsunset_identity_get_supported():
+    """The read-only `identity get` IPC is available in hyprsunset 0.4.0+."""
+    code, output = run(["hyprsunset", "--version"], timeout=3)
+    if code != 0:
+        return False
+    match = re.search(r"v?(\d+)\.(\d+)\.(\d+)", output)
+    return bool(match and tuple(map(int, match.groups())) >= (0, 4, 0))
+
+
+def hyprsunset_live_state():
+    # No-argument temperature is a read-only query.
+    temp_code, temp_output = run([HYPRCTL, "hyprsunset", "temperature"], timeout=3)
+    temp_match = re.search(r"\b(\d{4,5})\b", temp_output)
+    if temp_code != 0 or not temp_match or not hyprsunset_identity_get_supported():
+        return None
+    identity_code, identity_output = run(
+        [HYPRCTL, "hyprsunset", "identity", "get"], timeout=3
+    )
+    identity = identity_output.strip().lower()
+    if identity_code != 0 or identity not in ("true", "false"):
+        return None
+    temp = max(NL_MIN, min(NL_MAX, int(temp_match.group(1))))
+    return {"enabled": identity == "false", "temp": temp}
+
+
+def nl_live_state(backend, state):
+    if backend == "hyprsunset":
+        live = hyprsunset_live_state()
+        if live is not None and not live["enabled"]:
+            saved = state.get("nightlight", {})
+            if saved.get("backend") == backend:
+                live["temp"] = int(saved.get("temp", NL_DEFAULT))
+        return live
+
+    if backend in DBUS_GAMMA:
+        temp = gamma_temperature(backend)
+        if temp is None:
+            return None
+        enabled = temp < NL_NEUTRAL
+        if not enabled:
+            saved = state.get("nightlight", {})
+            saved_backend = saved.get("backend")
+            if saved_backend in DBUS_GAMMA and DBUS_GAMMA[saved_backend] == DBUS_GAMMA[backend]:
+                temp = int(saved.get("temp", NL_DEFAULT))
+            else:
+                temp = NL_DEFAULT
+        temp = max(NL_MIN, min(NL_MAX, temp))
+        return {"enabled": enabled, "temp": temp}
+
+    if backend == "gnome-night-light":
+        return gnome_nightlight_info()
+
+    # Gammastep and wlsunset do not expose a portable state-query API. For
+    # these daemon-style providers, the authoritative observable state is
+    # whether the service/process is running. The widget can stop/start it,
+    # preserving its systemd unit or original command line.
+    pids = process_pids(backend)
+    if len(pids) > 1:
+        return {"known": False}
+    if pids:
+        pid = pids[0]
+        command = process_commandline(pid)
+        temp = command_temperature(backend, command, state)
+        return {
+            "enabled": True,
+            "temp": temp,
+            "pid": pid,
+            "serviceUnit": systemd_unit_for_pid(pid, backend),
+        }
+    return {"enabled": False, "temp": int(state.get("nightlight", {}).get("temp", NL_DEFAULT))}
+
+
+def nl_apply(state, backend, enabled, temp):
     temp = max(NL_MIN, min(NL_MAX, int(temp)))
+
     if backend == "hyprsunset":
         if not proc_running("hyprsunset"):
             spawn(["hyprsunset"])
         args = ["temperature", str(temp)] if enabled else ["identity"]
         if not wait_for(lambda: run([HYPRCTL, "hyprsunset"] + args)[0] == 0):
-            raise RuntimeError("hyprsunset did not answer")
-    elif backend == "wl-gammarelay-rs":
-        if not proc_running(backend):
-            spawn(["wl-gammarelay-rs"])
-        value = temp if enabled else 6500
-        cmd = ["busctl", "--user", "set-property", "rs.wl-gammarelay", "/",
-               "rs.wl.gammarelay", "Temperature", "q", str(value)]
+            raise RuntimeError("hyprsunset did not answer over Hyprland IPC")
+        return
+
+    if backend in DBUS_GAMMA:
+        endpoint = DBUS_GAMMA[backend]
+        if gamma_temperature(backend) is None:
+            if not shutil.which(backend):
+                raise RuntimeError(f"{backend} is not running and its executable is not installed")
+            spawn([backend])
+        value = temp if enabled else NL_NEUTRAL
+        cmd = ["busctl", "--user", "set-property", *endpoint, "Temperature", "q", str(value)]
         if not wait_for(lambda: run(cmd)[0] == 0):
-            raise RuntimeError("wl-gammarelay-rs did not answer")
-    elif backend == "gammastep":
-        run(["pkill", "-x", "gammastep"])
+            raise RuntimeError(f"{backend} did not answer on the user D-Bus")
+        return
+
+    if backend == "gnome-night-light":
         if enabled:
-            spawn(["gammastep", "-P", "-O", str(temp)])
-    elif backend == "wlsunset":
-        # wlsunset has no fixed mode: give it two temperatures 1 K apart.
-        run(["pkill", "-x", "wlsunset"])
-        if enabled:
-            spawn(["wlsunset", "-t", str(temp), "-T", str(temp + 1), "-S", "06:00", "-s", "18:00"])
-    else:
-        raise RuntimeError("no night light tool found (hyprsunset, wl-gammarelay-rs, gammastep or wlsunset)")
+            code, output = run(["gsettings", "set", GNOME_SCHEMA, "night-light-temperature", str(temp)])
+            if code != 0:
+                raise RuntimeError("could not set GNOME Night Light temperature: " + output.strip())
+        code, output = run([
+            "gsettings", "set", GNOME_SCHEMA, "night-light-enabled", "true" if enabled else "false"
+        ])
+        if code != 0:
+            raise RuntimeError("could not change GNOME Night Light state: " + output.strip())
+        return
+
+    if backend in ("gammastep", "wlsunset"):
+        set_process_backend(state, backend, enabled, temp)
+        return
+
+    raise RuntimeError("no supported Night Light backend found")
 
 
 def cmd_nightlight(enabled, temp):
     state = load_state()
-    backend = nl_backend()
-    enabled = str(enabled) in ("1", "true", "on")
+    backend = nl_backend(state)
+    if backend.startswith("multiple:"):
+        names = backend.partition(":")[2]
+        raise RuntimeError(
+            "multiple Night Light providers are active (" + names + "); "
+            "select the one to control with QS_NIGHTLIGHT"
+        )
+    if not backend:
+        raise RuntimeError(
+            "no supported Night Light backend found (hyprsunset, wl-gammarelay, "
+            "wl-gammarelay-rs, hypr-dim, gammastep, wlsunset or GNOME Night Light)"
+        )
+    enabled = str(enabled).lower() in ("1", "true", "on")
     temp = max(NL_MIN, min(NL_MAX, int(float(temp))))
-    nl_apply(backend, enabled, temp)
-    state["nightlight"] = {"enabled": enabled, "temp": temp}
-    save_state(state)
+    nl_apply(state, backend, enabled, temp)
+
+    if backend not in ("gammastep", "wlsunset"):
+        state["nightlight"] = {"backend": backend, "enabled": enabled, "temp": temp}
+        save_state(state)
     return {"ok": True}
 
 
 def nl_info(state):
     saved = state.get("nightlight", {})
-    backend = nl_backend()
+    backend = nl_backend(state)
+    conflict = backend.startswith("multiple:")
+    available = bool(backend)
+    running = bool(backend) and not conflict and proc_running(backend)
+    temp = int(saved.get("temp", NL_DEFAULT))
+
+    if conflict:
+        providers = backend.partition(":")[2]
+        return {
+            "available": True, "backend": providers, "enabled": False,
+            "stateKnown": False, "canToggle": False, "canSetTemp": False,
+            "temp": temp, "min": NL_MIN, "max": NL_MAX,
+            "running": True, "scheduled": False, "conflict": True,
+            "statusText": "Conflict",
+        }
+
+    if not available:
+        return {
+            "available": False, "backend": "", "enabled": False,
+            "stateKnown": False, "canToggle": False, "canSetTemp": False,
+            "temp": temp, "min": NL_MIN, "max": NL_MAX,
+        }
+
+    # An installed-but-stopped provider is a known Off state and can be
+    # started by the widget. GNOME is different: its setting remains queryable
+    # even when the Night Light filter is currently disabled.
+    if backend != "gnome-night-light" and not running:
+        live = {"enabled": False, "temp": temp}
+    else:
+        live = nl_live_state(backend, state)
+
+    state_known = live is not None and live.get("known", True)
+    if state_known:
+        enabled = bool(live.get("enabled", False))
+        temp = max(NL_MIN, min(NL_MAX, int(live.get("temp", temp))))
+    else:
+        # Do not present an arbitrary persisted default as a real Off state.
+        enabled = False
+
+    if backend in ("gammastep", "wlsunset"):
+        live_unit = live.get("serviceUnit") if live else None
+        saved_unit = saved_service_unit(state, backend)
+        system_service = bool(live_unit and live_unit.startswith("system:"))
+        can_toggle = state_known and not system_service
+        # Temperature changes require a process we can safely restart. A
+        # systemd-owned service keeps its own ExecStart/configuration intact.
+        can_set_temp = state_known and not (live_unit or saved_unit)
+    else:
+        can_toggle = state_known
+        can_set_temp = state_known
+
+    scheduled_backend = backend in ("gammastep", "wlsunset")
+    if not state_known:
+        status_text = "Unknown"
+    elif scheduled_backend and enabled:
+        status_text = f"Auto · {temp} K"
+    else:
+        status_text = f"{temp} K" if enabled else "Off"
+
     return {
-        "available": bool(backend),
+        "available": True,
         "backend": backend,
-        "enabled": bool(saved.get("enabled", False)) and bool(backend),
-        "temp": int(saved.get("temp", NL_DEFAULT)),
+        "enabled": enabled,
+        "stateKnown": state_known,
+        "canToggle": can_toggle,
+        "canSetTemp": can_set_temp,
+        "temp": temp,
         "min": NL_MIN,
         "max": NL_MAX,
+        "running": running,
+        "scheduled": scheduled_backend,
+        "conflict": False,
+        "statusText": status_text,
     }
+
+
+NL_SCHEDULE_DEFAULT = {"enabled": False, "start": "20:00", "end": "06:00"}
+
+
+def parse_hhmm(text):
+    m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(text).strip())
+    if not m:
+        raise ValueError(f"invalid time {text!r}, expected HH:MM")
+    return f"{int(m.group(1)):02d}:{m.group(2)}"
+
+
+def nl_schedule(state):
+    """The saved daily night light hours. The widget applies them; this only stores them."""
+    saved = state.get("nightlightSchedule", {})
+    out = dict(NL_SCHEDULE_DEFAULT)
+    try:
+        out["start"] = parse_hhmm(saved.get("start", out["start"]))
+        out["end"] = parse_hhmm(saved.get("end", out["end"]))
+    except ValueError:
+        pass
+    out["enabled"] = bool(saved.get("enabled", False))
+    return out
+
+
+def cmd_nightlight_schedule(enabled, start, end):
+    start, end = parse_hhmm(start), parse_hhmm(end)
+    if start == end:
+        raise ValueError("start and end time must differ")
+    state = load_state()
+    state["nightlightSchedule"] = {
+        "enabled": str(enabled).lower() in ("1", "true", "on"),
+        "start": start,
+        "end": end,
+    }
+    save_state(state)
+    return {"ok": True}
+
+
+def nl_info_with_schedule(state):
+    info = nl_info(state)
+    info["schedule"] = nl_schedule(state)
+    return info
+
+
+def cmd_nightlight_info():
+    return {"nightlight": nl_info_with_schedule(load_state())}
 
 
 # ----------------------------------------------------------------- text size
@@ -634,7 +1301,7 @@ def cmd_info():
             "brightnessSupported": bool(supported),
             "ddcInstalled": have_ddc,
         })
-    return {"monitors": out, "nightlight": nl_info(state), "textScale": text_scale_read(state)}
+    return {"monitors": out, "nightlight": nl_info_with_schedule(state), "textScale": text_scale_read(state)}
 
 
 def main(argv):
@@ -645,6 +1312,8 @@ def main(argv):
     try:
         if cmd == "info":
             res = cmd_info()
+        elif cmd == "nightlight-info":
+            res = cmd_nightlight_info()
         elif cmd == "mode" and len(args) == 2:
             res = change(args[0], args[1], None)
         elif cmd == "scale" and len(args) == 2:
@@ -653,6 +1322,8 @@ def main(argv):
             res = cmd_brightness(args[0], args[1])
         elif cmd == "nightlight" and len(args) == 2:
             res = cmd_nightlight(args[0], args[1])
+        elif cmd == "nightlight-schedule" and len(args) == 3:
+            res = cmd_nightlight_schedule(args[0], args[1], args[2])
         elif cmd == "textscale" and len(args) in (1, 2):
             res = cmd_textscale(args[0], live="--live" in args[1:])
         elif cmd == "restore":

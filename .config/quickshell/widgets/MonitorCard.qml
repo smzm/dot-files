@@ -1,7 +1,8 @@
 import QtQuick
 import ".."
 
-// Settings for the monitor this bar is on: brightness, refresh rate, scale.
+// Settings for the monitor this bar is on: brightness, night light and its
+// schedule, refresh rate, scale, text size.
 // Every control applies as soon as it is changed and is saved by the script.
 Rectangle {
     id: card
@@ -13,6 +14,13 @@ Rectangle {
 
     implicitWidth: 340
     implicitHeight: body.implicitHeight + 36
+
+    // True while the schedule panel expands or folds. The popup frame then
+    // follows implicitHeight directly instead of adding its own animation.
+    readonly property bool animating: schedule.animating
+    // Height the popup window should keep: the card with the schedule
+    // pickers open, so the window is not resized while they animate.
+    readonly property real windowHeight: implicitHeight + schedule.reserve
     radius: 18
     color: Theme.bg
     border.width: 1
@@ -22,8 +30,19 @@ Rectangle {
 
     // Read the monitors fresh every time the card opens.
     onActiveChanged: {
-        if (active)
+        if (active) {
             MonitorData.refresh()
+            MonitorData.refreshNightlight()
+        }
+    }
+
+    // hyprsunset profiles can switch while this popup stays open. Poll only
+    // the small Night Light status command, not the full monitor/DDC scan.
+    Timer {
+        interval: 5000
+        repeat: true
+        running: card.active
+        onTriggered: MonitorData.refreshNightlight()
     }
 
     readonly property var nl: MonitorData.nightlight
@@ -72,40 +91,6 @@ Rectangle {
             color: Theme.text
             font.family: Theme.font
             font.pixelSize: 12
-        }
-    }
-
-    // An on/off switch.
-    component Toggle: Rectangle {
-        id: toggle
-
-        property bool on: false
-        signal toggled(bool value)
-
-        width: 38
-        height: 22
-        radius: 11
-        color: on ? Theme.accent : "#33FFFFFF"
-        antialiasing: true
-
-        Behavior on color { ColorAnimation { duration: 140 } }
-
-        Rectangle {
-            y: 2
-            x: toggle.on ? parent.width - width - 2 : 2
-            width: 18
-            height: 18
-            radius: 9
-            antialiasing: true
-            color: "#FFFFFF"
-
-            Behavior on x { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-        }
-
-        MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: toggle.toggled(!toggle.on)
         }
     }
 
@@ -230,7 +215,8 @@ Rectangle {
                 Text {
                     anchors { right: nlToggle.left; rightMargin: 10; verticalCenter: parent.verticalCenter }
                     visible: card.nl.available
-                    text: card.nl.enabled ? card.nl.temp + " K" : "Off"
+                    text: card.nl.statusText || (!card.nl.stateKnown ? "Unknown"
+                        : card.nl.enabled ? card.nl.temp + " K" : "Off")
                     color: Theme.text
                     font.family: Theme.font
                     font.pixelSize: 12
@@ -240,18 +226,19 @@ Rectangle {
                     id: nlToggle
                     anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                     visible: card.nl.available
-                    on: card.nl.enabled
+                    on: card.nl.stateKnown && card.nl.enabled
+                    enabled: card.nl.canToggle
                     onToggled: value => MonitorData.setNightlight(value, card.nl.temp)
                 }
             }
 
             // Warm on the left, cool on the right.
             SeekBar {
-                visible: card.nl.available
+                visible: card.nl.available && card.nl.canSetTemp
                 width: parent.width
                 maximum: card.nl.max - card.nl.min
                 value: card.nl.temp - card.nl.min
-                seekable: card.nl.enabled
+                seekable: card.nl.enabled && card.nl.canSetTemp
                 opacity: seekable ? 1 : 0.4
                 onMoved: to => MonitorData.setNightlight(true, card.nl.min + to)
                 onSeeked: to => MonitorData.setNightlight(true, card.nl.min + to)
@@ -259,14 +246,27 @@ Rectangle {
 
             Text {
                 width: parent.width
-                text: card.nl.available
-                    ? "Using " + card.nl.backend
-                    : "Install hyprsunset, wl-gammarelay-rs, gammastep or wlsunset."
+                text: !card.nl.available
+                    ? "Install hyprsunset, wl-gammarelay, wl-gammarelay-rs, hypr-dim, gammastep or wlsunset. GNOME Night Light is also supported."
+                    : card.nl.conflict
+                        ? "Multiple Night Light providers are active (" + card.nl.backend + "). Stop all but one; QS_NIGHTLIGHT selects the widget backend but does not stop other services."
+                        : !card.nl.stateKnown
+                            ? "Using " + card.nl.backend + " · live state could not be read. Update the provider or select one backend with QS_NIGHTLIGHT."
+                            : card.nl.scheduled
+                                ? "Using " + card.nl.backend + " · the switch starts/stops the scheduler; its own schedule decides when the display is warm."
+                                : "Using " + card.nl.backend + " · synchronized with its live state."
                 color: Theme.textMuted
                 font.family: Theme.font
                 font.pixelSize: 11
                 wrapMode: Text.WordWrap
             }
+        }
+
+        // Night light schedule (own panel, separate from the live controls)
+        NightLightSchedule {
+            id: schedule
+            width: parent.width
+            active: card.active
         }
 
         // Refresh rate

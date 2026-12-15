@@ -5,6 +5,30 @@
 //   stroke  drawn as an outline
 //   fill    drawn solid (with a thin rounded edge so corners look soft)
 var defs = {
+    bluetooth: {
+        stroke: "M6.5 7.5 L17 16.5 L12 21 V3 L17 7.5 L6.5 16.5"
+    },
+    headphones: {
+        stroke: "M4 14 V12 A8 8 0 0 1 20 12 V14 M4 14 H7 V19 H5.5 A1.5 1.5 0 0 1 4 17.5 Z M20 14 H17 V19 H18.5 A1.5 1.5 0 0 0 20 17.5 Z"
+    },
+    mouse: {
+        stroke: "M6.5 9 A5.5 5.5 0 0 1 17.5 9 V15 A5.5 5.5 0 0 1 6.5 15 Z M12 3.5 V9"
+    },
+    keyboard: {
+        stroke: "M4 6.5 H20 A1.5 1.5 0 0 1 21.5 8 V16 A1.5 1.5 0 0 1 20 17.5 H4 A1.5 1.5 0 0 1 2.5 16 V8 A1.5 1.5 0 0 1 4 6.5 Z M6.5 10 H6.6 M10 10 H10.1 M13.5 10 H13.6 M17 10 H17.1 M7.5 14 H16.5"
+    },
+    phone: {
+        stroke: "M8 3.5 H16 A1.5 1.5 0 0 1 17.5 5 V19 A1.5 1.5 0 0 1 16 20.5 H8 A1.5 1.5 0 0 1 6.5 19 V5 A1.5 1.5 0 0 1 8 3.5 Z M11 17.5 H13"
+    },
+    gamepad: {
+        stroke: "M7.5 7.5 H16.5 A4.5 4.5 0 0 1 21 12 V15 A2 2 0 0 1 17.2 15.9 L16 14 H8 L6.8 15.9 A2 2 0 0 1 3 15 V12 A4.5 4.5 0 0 1 7.5 7.5 Z M8 10.5 V13.5 M6.5 12 H9.5 M16 11 H16.1 M18 12.8 H18.1"
+    },
+    laptop: {
+        stroke: "M6.5 5.5 H17.5 A1 1 0 0 1 18.5 6.5 V15.5 H5.5 V6.5 A1 1 0 0 1 6.5 5.5 Z M3 19 H21"
+    },
+    speaker: {
+        stroke: "M7.5 3.5 H16.5 A1.5 1.5 0 0 1 18 5 V19 A1.5 1.5 0 0 1 16.5 20.5 H7.5 A1.5 1.5 0 0 1 6 19 V5 A1.5 1.5 0 0 1 7.5 3.5 Z M15 15.5 A3 3 0 1 1 9 15.5 A3 3 0 1 1 15 15.5 Z M12 7.5 H12.01"
+    },
     play: {
         fill: "M8 5.6 L18.4 12 L8 18.4 Z"
     },
@@ -128,6 +152,9 @@ var defs = {
     },
     pulse: {
         stroke: "M3 12 H7 L9.5 6 L14.5 18 L17 12 H21"
+    },
+    clock: {
+        stroke: "M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12 Z M12 7 V12 L15.5 14"
     },
     moon: {
         stroke: "M20 14.5 A8 8 0 1 1 9.5 4 A6.5 6.5 0 0 0 20 14.5 Z"

@@ -5,8 +5,9 @@ import ".."
 
 // The one popup window shared by the weather pill, the clock (its date
 // opens the calendar, its time the world clock), the media icon and the
-// monitor icon. The monitor card is the only one that is not centred: it
+// monitor icon. The monitor card is not centred: it
 // opens at the right, under its icon.
+// The Bluetooth card hangs from the right edge the same way.
 //
 // Weather and calendar used to be two separate windows, each with its own
 // hide timer, so moving the mouse from one trigger to the other left both
@@ -22,7 +23,7 @@ import ".."
 PanelWindow {
     id: root
 
-    // "weather", "calendar", "clock", "media", "monitor", or "" to close.
+    // "weather", "calendar", "clock", "media", "monitor", "bluetooth", or "" to close.
     property string target: ""
 
     // Last non-empty target, so the card keeps showing while fading out.
@@ -30,6 +31,11 @@ PanelWindow {
 
     readonly property bool open: target !== ""
     readonly property alias hovered: hover.hovered
+    // Bluetooth's device context menu is a separate native PopupWindow, so
+    // hovering it does not count as hovering this window. Keep the shared
+    // popup alive for as long as that menu is open.
+    readonly property bool bluetoothMenuOpen:
+        bluetoothShown && bluetoothCard.contextDevice !== null
     // The pinned player stays on screen after the pointer leaves. It dims
     // rather than closing, and becomes fully visible again on hover.
     property bool triggerHovered: false
@@ -37,17 +43,24 @@ PanelWindow {
 
     readonly property int cardWidth: 448
     readonly property int monitorWidth: 340
+    readonly property int bluetoothWidth: 340
     readonly property bool monitorShown: shown === "monitor"
-    readonly property int frameWidth: monitorShown ? monitorWidth : cardWidth
+    readonly property bool bluetoothShown: shown === "bluetooth"
+    // The cards that hang from the right edge, under their bar icon.
+    readonly property bool railShown: monitorShown || bluetoothShown
+    readonly property int frameWidth: monitorShown ? monitorWidth
+        : bluetoothShown ? bluetoothWidth : cardWidth
 
-    // Distance from the right screen edge to the middle of the monitor icon.
+    // Distance from the right screen edge to the middle of each icon.
     property real monitorAnchor: 0
+    property real bluetoothAnchor: 0
 
     readonly property real frameHeight: Math.ceil(
         shown === "calendar" ? calendar.implicitHeight
         : shown === "clock" ? worldClock.implicitHeight
         : shown === "media" ? media.implicitHeight
         : shown === "monitor" ? monitorCard.implicitHeight
+        : shown === "bluetooth" ? bluetoothCard.implicitHeight
         : weather.implicitHeight)
 
     onTargetChanged: {
@@ -67,23 +80,28 @@ PanelWindow {
             media.reset()
         else if (target === "monitor")
             monitorCard.reset()
+        else if (target === "bluetooth")
+            bluetoothCard.reset()
 
         shown = target
     }
 
     // Horizontally centred just below the bar, like the weather card was.
-    // The monitor card instead hangs from the right edge, centred under its
-    // icon but never closer to the edge than the bar's own margin.
+    // The monitor and Bluetooth cards instead hang from the right edge,
+    // centred under their icon but never closer to the edge than the bar's
+    // own margin.
     anchors.top: true
-    anchors.right: monitorShown
+    anchors.right: railShown
     margins.top: 6
-    margins.right: Math.max(12, monitorAnchor - frameWidth / 2)
+    margins.right: Math.max(12,
+        (bluetoothShown ? bluetoothAnchor : monitorAnchor) - frameWidth / 2)
     exclusionMode: ExclusionMode.Normal
 
     implicitWidth: frameWidth
     implicitHeight: Math.ceil(Math.max(weather.implicitHeight,
         calendar.implicitHeight, worldClock.implicitHeight,
-        media.implicitHeight, monitorCard.implicitHeight))
+        media.implicitHeight, monitorCard.windowHeight,
+        bluetoothCard.implicitHeight))
 
     color: "transparent"
 
@@ -129,6 +147,7 @@ PanelWindow {
         // is still fading in so it never grows out of a stale size.
         Behavior on height {
             enabled: root.open && frame.opacity > 0.99
+                && !(root.shown === "monitor" && monitorCard.animating)
             NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
         }
 
@@ -220,6 +239,22 @@ PanelWindow {
 
             active: root.open && root.shown === "monitor"
             opacity: root.shown === "monitor" ? 1 : 0
+            visible: opacity > 0.01
+
+            Behavior on opacity {
+                NumberAnimation { duration: 180; easing.type: Easing.InOutQuad }
+            }
+        }
+
+        BluetoothCard {
+            id: bluetoothCard
+            width: parent.width
+
+            color: "transparent"
+            border.width: 0
+
+            active: root.open && root.shown === "bluetooth"
+            opacity: root.shown === "bluetooth" ? 1 : 0
             visible: opacity > 0.01
 
             Behavior on opacity {

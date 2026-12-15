@@ -53,7 +53,12 @@ Singleton {
     property var sticky: null
 
     readonly property var candidates: Mpris.players.values.filter(p =>
-        (p.trackTitle !== "" || p.isPlaying) && (!root.browsersOnly || root.isBrowser(p)))
+        // playerctld is a proxy for the active player, not a separate player.
+        // Ignore it here to prevent duplicate selection alongside the real
+        // browser/player MPRIS object.
+        !p.dbusName.startsWith("org.mpris.MediaPlayer2.playerctld")
+        && (p.trackTitle !== "" || p.isPlaying)
+        && (!root.browsersOnly || root.isBrowser(p)))
 
     readonly property var player: {
         const list = root.candidates

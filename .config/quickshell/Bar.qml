@@ -64,7 +64,7 @@ PanelWindow {
     }
 
     // One popup window for the weather, the calendar, the world clock, the
-    // media player and the monitor settings.
+    // media player, the monitor settings and Bluetooth.
     PopupHost {
         id: popup
         screen: modelData
@@ -73,6 +73,7 @@ PanelWindow {
         // The monitor card opens under its icon, at the right of the bar:
         // distance from the right screen edge to the middle of the icon.
         monitorAnchor: bar.width - (monitorBtn.x + monitorBtn.width / 2)
+        bluetoothAnchor: bar.width - (bluetoothBtn.x + bluetoothBtn.width / 2)
     }
 
     // Which trigger the cursor is on: the time opens the world clock, the
@@ -84,10 +85,13 @@ PanelWindow {
         : clock.dateHovered ? "calendar"
         : weather.hovered ? "weather"
         : monitorBtn.hovered ? "monitor"
+        : bluetoothBtn.hovered ? "bluetooth"
         : media.hovered ? "media" : ""
 
+    // A native Bluetooth context menu is outside the shared popup window's
+    // hover region, but it is still part of the popup interaction.
     readonly property bool pointerInside:
-        pointerTarget !== "" || popup.hovered
+        pointerTarget !== "" || popup.hovered || popup.bluetoothMenuOpen
 
     // Switching triggers swaps the content straight away; nothing is
     // ever shown twice.
@@ -129,7 +133,16 @@ PanelWindow {
             popup.target = "media"
     }
 
-    // Right side: the monitor settings sit just left of the system tray
+    // Right side: Bluetooth, then the monitor settings, then the system tray
+    BluetoothButton {
+        id: bluetoothBtn
+        anchors {
+            right: monitorBtn.left
+            rightMargin: 8
+            verticalCenter: parent.verticalCenter
+        }
+    }
+
     MonitorButton {
         id: monitorBtn
         screenName: modelData.name

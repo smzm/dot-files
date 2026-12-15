@@ -94,6 +94,55 @@ Item {
         return hiddenIds().indexOf(id) !== -1
     }
 
+    // System tray icon sources can be either complete URLs (SNI-provided
+    // pixmaps/files) or bare icon-theme names. Keep URLs untouched, but resolve
+    // theme names through Quickshell so a missing app-specific icon has a
+    // sensible fallback instead of producing a broken tray image.
+    function trayIconSource(source) {
+        let value = String(source || "")
+
+        // Quickshell hands tray icons over as "image://icon/<name>" (with
+        // "?path=<dir>" when the app ships its own theme directory). That is
+        // exactly the request that logs "Could not load icon" for a name the
+        // theme lacks, so unwrap bare names and check them ourselves. Names
+        // with a "?path=" are the app's own icons and are left untouched.
+        const prefix = "image://icon/"
+        if (value.startsWith(prefix)) {
+            const rest = value.substring(prefix.length)
+            if (rest.indexOf("?") !== -1)
+                return value
+            try {
+                value = decodeURIComponent(rest)
+            } catch (e) {
+                value = rest
+            }
+        }
+
+        // Complete URLs / file paths from the SNI item are used untouched.
+        if (value.startsWith("/") || value.startsWith(":/")
+                || /^[a-z][a-z0-9+.-]*:/i.test(value))
+            return value
+
+        // Bare theme names: the app's own name, then sensible generic names.
+        // iconPath(name, true) returns "" when the theme lacks the icon.
+        const candidates = value ? [value] : []
+        if (value.toLowerCase().startsWith("blueman"))
+            candidates.push("bluetooth-active", "bluetooth",
+                            "preferences-system-bluetooth")
+        candidates.push("application-x-executable", "application-default-icon",
+                        "applications-other")
+
+        for (let i = 0; i < candidates.length; i++) {
+            const path = Quickshell.iconPath(candidates[i], true)
+            if (path !== "")
+                return path
+        }
+
+        // The theme has none of them (e.g. hicolor-icon-theme missing): use
+        // the bundled glyph so the tray never shows a broken image.
+        return Qt.resolvedUrl("../assets/icons/app.svg")
+    }
+
     function hideItem(id) {
         if (!isHiddenId(id))
             trayState.hidden = hiddenIds().concat([id])
@@ -351,7 +400,7 @@ Item {
             mipmap: false
             backer.sourceSize: Qt.size(root.iconSourceSize, root.iconSourceSize)
             backer.smooth: true
-            source: root.dragSource
+            source: root.trayIconSource(root.dragSource)
         }
     }
 
@@ -435,7 +484,7 @@ Item {
             // IconImage otherwise requests only its logical display size.
             backer.sourceSize: Qt.size(root.iconSourceSize, root.iconSourceSize)
             backer.smooth: true
-            source: entry.modelData.icon
+            source: root.trayIconSource(entry.modelData.icon)
 
             opacity: root.dragActive && root.dragEntry === entry ? 0.35 : 1
 

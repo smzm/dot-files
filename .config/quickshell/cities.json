@@ -1,14 +1,14 @@
 {
     "cities": [
-        "Europe/Warsaw|Warsaw",
+        "Europe/London|London",
         "America/New_York|New York",
         "Asia/Dubai|Dubai",
         "Asia/Tokyo|Tokyo"
     ],
     "defaultsMigrated": true,
-    "homeCity": "Asia/Tehran|Mashhad",
-    "showGregorianHolidays": true,
+    "homeCity": "Europe/Warsaw|Warsaw",
+    "weatherCity": "Europe/Warsaw|Warsaw",
     "showJalaliCalendar": false,
-    "showJalaliHolidays": true,
-    "weatherCity": "Asia/Tehran|Mashhad"
+    "showGregorianHolidays": true,
+    "showJalaliHolidays": true
 }
