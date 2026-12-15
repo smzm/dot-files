@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 import ".."
 
 // The reminder card of the shared popup: a message, one synchronized timer / due-time
@@ -34,7 +35,8 @@ Rectangle {
 
     // The popup stays open while the message field is being typed into, even
     // if the pointer has left it.
-    readonly property bool typing: input.activeFocus
+    readonly property bool typing: input.activeFocus || timerHours.editing || timerMinutes.editing
+        || clockHours.editing || clockMinutes.editing
     readonly property bool canAdd: {
         card.tick
         return input.text.trim() !== "" && dueAt > Date.now()
@@ -165,35 +167,113 @@ Rectangle {
         applyClockTarget(target)
     }
 
+    // Typed values. Each one changes only its own part and the other display
+    // follows, exactly like stepping does.
+    function typeTimerHours(value) {
+        setTimerMinutes(Math.max(0, value) * 60 + durationMinutePart)
+    }
+
+    function typeTimerMinutes(value) {
+        setTimerMinutes(durationHours * 60 + Math.max(0, value))
+    }
+
+    function typeClockHours(value) {
+        const target = new Date(dueAt > 0 ? dueAt : defaultDueAt())
+        target.setHours(Math.max(0, Math.min(23, value)), target.getMinutes(), 0, 0)
+        applyClockTarget(target)
+    }
+
+    function typeClockMinutes(value) {
+        const target = new Date(dueAt > 0 ? dueAt : defaultDueAt())
+        target.setMinutes(Math.max(0, Math.min(59, value)), 0, 0)
+        applyClockTarget(target)
+    }
+
     function pad2(n) {
         return (n < 10 ? "0" : "") + n
     }
 
-    // One big number that rolls when it changes. Scroll over it, or use the
-    // arrows that appear on hover. Touchpads send many tiny wheel events, so
-    // they are added up until they make one notch.
+    // One number tile that rolls when it changes.
+    //   scroll / click the top or bottom edge   step up / down
+    //   click the middle (or Tab to it)         type a number
+    // While typing: Up / Down step, Enter or Tab confirm and move on, Shift+Tab
+    // goes back, Escape cancels. Two digits move on by themselves.
+    // Touchpads send many tiny wheel events, so they are added up until they
+    // make one notch.
+    //   split: draws a flip-clock hinge line across the tile (clock only).
     component Digit: Item {
         id: dg
 
         property string value: ""
         property color accent: Theme.accent
-        readonly property bool hovered: dgMouse.containsMouse
+        property color tile: "#17232B"
+        property color tileHover: "#263846"
+        property color edge: "#26353D"
+        property real tileRadius: 8
+        property bool split: false
+        property int minValue: 0
+        property int maxValue: 99
+        // Where Tab / Shift+Tab / a finished entry go: another Digit or the
+        // message box.
+        property var nextTile: null
+        property var prevTile: null
+        readonly property bool editing: entry.activeFocus
+        readonly property bool hovered: dgMouse.containsMouse || dg.editing
         signal step(int delta)
+        signal typed(int number)
+
+        // Set once an entry has been applied or cancelled, so losing focus
+        // afterwards does not apply it a second time.
+        property bool settled: false
+
+        function beginEdit() {
+            settled = false
+            entry.text = dg.value
+            entry.forceActiveFocus()
+            entry.selectAll()
+        }
+
+        function leave(target) {
+            if (!target)
+                return
+            if (target.beginEdit)
+                target.beginEdit()
+            else
+                target.forceActiveFocus()
+        }
+
+        // Applies what was typed, if it is a number, and stops editing.
+        function finish(target) {
+            const n = parseInt(entry.text, 10)
+            settled = true
+            if (!isNaN(n) && n !== parseInt(dg.value, 10))
+                dg.typed(Math.max(dg.minValue, Math.min(dg.maxValue, n)))
+            if (target)
+                dg.leave(target)
+            else
+                entry.focus = false
+        }
 
         property int lastDelta: 1
         property real acc: 0
 
-        width: 28
-        height: 34
+        width: 30
+        height: 40
 
-        onValueChanged: roll.restart()
+        onValueChanged: {
+            roll.restart()
+            if (dg.editing) {
+                entry.text = dg.value
+                entry.selectAll()
+            }
+        }
 
         Rectangle {
             anchors.fill: parent
-            radius: 6
-            color: dg.hovered ? "#263846" : "#17232B"
+            radius: dg.tileRadius
+            color: dg.hovered ? dg.tileHover : dg.tile
             border.width: 1
-            border.color: dg.hovered ? dg.accent : "#26353D"
+            border.color: dg.hovered ? dg.accent : dg.edge
 
             Behavior on color { ColorAnimation { duration: 110 } }
             Behavior on border.color { ColorAnimation { duration: 110 } }
@@ -202,14 +282,78 @@ Rectangle {
         Text {
             id: num
 
+            visible: !dg.editing
             anchors.centerIn: parent
             text: dg.value
             color: dg.accent
             font.family: Theme.font
-            font.pixelSize: 20
+            font.pixelSize: 22
             font.weight: Font.Bold
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
+        }
+
+        TextInput {
+            id: entry
+
+            anchors.fill: parent
+            visible: dg.editing
+            horizontalAlignment: TextInput.AlignHCenter
+            verticalAlignment: TextInput.AlignVCenter
+            color: dg.accent
+            selectionColor: dg.accent
+            selectedTextColor: dg.tile
+            font.family: Theme.font
+            font.pixelSize: 22
+            font.weight: Font.Bold
+            maximumLength: 2
+            inputMethodHints: Qt.ImhDigitsOnly
+            validator: RegularExpressionValidator { regularExpression: /[0-9]{0,2}/ }
+            selectByMouse: false
+            clip: true
+
+            // Two digits are a complete entry: accept and move on.
+            onTextEdited: {
+                if (text.length >= 2 && !selectedText)
+                    dg.finish(dg.nextTile)
+            }
+
+            // Clicking elsewhere keeps what was typed, like Enter does.
+            onActiveFocusChanged: {
+                if (!activeFocus && !dg.settled)
+                    dg.finish(null)
+            }
+
+            Keys.onReturnPressed: dg.finish(dg.nextTile)
+            Keys.onEnterPressed: dg.finish(dg.nextTile)
+            Keys.onTabPressed: dg.finish(dg.nextTile)
+            Keys.onBacktabPressed: dg.finish(dg.prevTile)
+            Keys.onUpPressed: dg.step(1)
+            Keys.onDownPressed: dg.step(-1)
+            Keys.onEscapePressed: {
+                dg.settled = true
+                entry.focus = false
+            }
+        }
+
+        // Flip-clock hinge: a dark seam with a faint highlight under it.
+        Rectangle {
+            visible: dg.split
+            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter }
+            anchors.leftMargin: 1
+            anchors.rightMargin: 1
+            height: 1.5
+            color: "#D9000000"
+        }
+
+        Rectangle {
+            visible: dg.split
+            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter }
+            anchors.leftMargin: 1
+            anchors.rightMargin: 1
+            anchors.verticalCenterOffset: 1.5
+            height: 1
+            color: "#14FFFFFF"
         }
 
         ParallelAnimation {
@@ -228,7 +372,7 @@ Rectangle {
         }
 
         Text {
-            anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 1 }
+            anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 2 }
             text: "▲"
             font.pixelSize: 6
             color: dg.accent
@@ -237,7 +381,7 @@ Rectangle {
         }
 
         Text {
-            anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 1 }
+            anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 2 }
             text: "▼"
             font.pixelSize: 6
             color: dg.accent
@@ -250,10 +394,14 @@ Rectangle {
 
             anchors.fill: parent
             hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
+            cursorShape: mouseY > height * 0.3 && mouseY < height * 0.7 ? Qt.IBeamCursor : Qt.PointingHandCursor
 
-            // Top half steps up, bottom half steps down.
+            // Top edge steps up, bottom edge steps down, the middle types.
             onClicked: mouse => {
+                if (mouse.y > height * 0.3 && mouse.y < height * 0.7) {
+                    dg.beginEdit()
+                    return
+                }
                 dg.lastDelta = mouse.y < height / 2 ? 1 : -1
                 dg.step(dg.lastDelta)
             }
@@ -267,6 +415,152 @@ Rectangle {
                 }
                 wheel.accepted = true
             }
+        }
+    }
+
+    // TIMER emblem: a stopwatch ring that drains as the minutes in the hour
+    // run down, with the stopwatch icon in the middle.
+    component TimerDial: Item {
+        id: td
+
+        property real fraction: 0
+        property color accent: "#6CB4FF"
+        property color track: "#22364F"
+
+        width: 46
+        height: 46
+
+        Behavior on fraction { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+
+            ShapePath {
+                strokeColor: td.track
+                strokeWidth: 4
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+
+                PathAngleArc {
+                    centerX: 23; centerY: 23
+                    radiusX: 20; radiusY: 20
+                    startAngle: -90
+                    sweepAngle: 359.9
+                }
+            }
+
+            ShapePath {
+                strokeColor: td.accent
+                strokeWidth: 4
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+
+                PathAngleArc {
+                    centerX: 23; centerY: 23
+                    radiusX: 20; radiusY: 20
+                    startAngle: -90
+                    sweepAngle: Math.max(0.1, 359.9 * Math.min(1, td.fraction))
+                }
+            }
+        }
+
+        Icon {
+            anchors.centerIn: parent
+            name: "timer"
+            size: 18
+            strokeWidth: 2
+            color: td.accent
+        }
+    }
+
+    // CLOCK emblem: a real analog face whose hands point at the due time.
+    component ClockDial: Item {
+        id: cd
+
+        property int hours: 0
+        property int minutes: 0
+        property color accent: "#FFB547"
+        property color face: "#160F07"
+        property color rim: "#5A3F1E"
+
+        width: 46
+        height: 46
+
+        Rectangle {
+            anchors.fill: parent
+            radius: width / 2
+            color: cd.face
+            border.width: 2
+            border.color: cd.rim
+        }
+
+        Repeater {
+            model: 12
+
+            delegate: Item {
+                required property int index
+
+                anchors.fill: parent
+                rotation: index * 30
+
+                Rectangle {
+                    readonly property bool major: index % 3 === 0
+
+                    x: parent.width / 2 - width / 2
+                    y: 4
+                    width: major ? 2 : 1
+                    height: major ? 5 : 3
+                    radius: 0.5
+                    color: major ? cd.accent : "#8A6A3A"
+                }
+            }
+        }
+
+        // Hour hand
+        Item {
+            anchors.fill: parent
+            rotation: (cd.hours % 12) * 30 + cd.minutes * 0.5
+
+            Behavior on rotation {
+                RotationAnimation { duration: 200; direction: RotationAnimation.Shortest }
+            }
+
+            Rectangle {
+                x: parent.width / 2 - width / 2
+                y: parent.height / 2 - height + 2
+                width: 3
+                height: 11
+                radius: 1.5
+                color: cd.accent
+            }
+        }
+
+        // Minute hand
+        Item {
+            anchors.fill: parent
+            rotation: cd.minutes * 6
+
+            Behavior on rotation {
+                RotationAnimation { duration: 200; direction: RotationAnimation.Shortest }
+            }
+
+            Rectangle {
+                x: parent.width / 2 - width / 2
+                y: parent.height / 2 - height + 2
+                width: 2
+                height: 16
+                radius: 1
+                color: "#FFE1B0"
+            }
+        }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 5
+            height: 5
+            radius: 2.5
+            color: cd.accent
         }
     }
 
@@ -295,7 +589,7 @@ Rectangle {
 
                 Icon {
                     anchors.centerIn: parent
-                    name: "timer"
+                    name: "bell"
                     size: 16
                     strokeWidth: 2
                     color: Theme.accent
@@ -343,6 +637,7 @@ Rectangle {
                 Keys.onReturnPressed: card.submit()
                 Keys.onEnterPressed: card.submit()
                 Keys.onEscapePressed: card.closeRequested()
+                Keys.onTabPressed: timerHours.beginEdit()
             }
 
             Text {
@@ -357,214 +652,253 @@ Rectangle {
 
         Item { width: 1; height: 14 }
 
-        // ---- synchronized countdown and digital due-time clock ----
-        // Both displays edit the same dueAt timestamp, but use distinct
-        // surfaces, labels, icons, and colours so their purposes are obvious.
-        Rectangle {
+        // ---- synchronized TIMER (in how long) and CLOCK (at what time) ----
+        // Both edit the same dueAt timestamp. They are built as two different
+        // objects, not two colour variants of one: the timer is a blue
+        // stopwatch ring with h / m units; the clock is an amber analog face
+        // with flip-clock tiles and a blinking colon.
+        Item {
             id: timePanel
 
             width: parent.width
-            height: 132
-            color: "transparent"
+            height: 68 + 14 + 68
 
-            Column {
-                anchors.fill: parent
-                spacing: 8
+            // ---------- TIMER ----------
+            Rectangle {
+                id: timerPanel
 
-                // Remaining duration: cool blue, clearly labelled as a timer.
-                Rectangle {
-                    width: parent.width
-                    height: 62
-                    radius: 12
-                    color: "#151F2C"
-                    border.width: 1
-                    border.color: "#2A3E57"
+                width: parent.width
+                height: 68
+                radius: 14
+                color: "#111C2B"
+                border.width: 1
+                border.color: "#27415F"
 
-                    Row {
-                        anchors.fill: parent
-                        anchors.margins: 8
-                        spacing: 8
+                TimerDial {
+                    id: timerDial
 
-                        Rectangle {
-                            width: 30
-                            height: 36
-                            radius: 9
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: "#263D5B"
-
-                            Icon {
-                                anchors.centerIn: parent
-                                name: "timer"
-                                size: 15
-                                strokeWidth: 2
-                                color: "#91BEFF"
-                            }
-                        }
-
-                        Column {
-                            width: 82
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 3
-
-                            Text {
-                                text: "TIME LEFT"
-                                color: "#A9CBFF"
-                                font.family: Theme.font
-                                font.pixelSize: 10
-                                font.weight: Font.Bold
-                                font.letterSpacing: 0.7
-                            }
-
-                            Text {
-                                text: "COUNTDOWN"
-                                color: "#8296AF"
-                                font.family: Theme.font
-                                font.pixelSize: 8
-                                font.weight: Font.Medium
-                                font.letterSpacing: 0.6
-                            }
-                        }
-
-                        Rectangle {
-                            width: 142
-                            height: 42
-                            anchors.verticalCenter: parent.verticalCenter
-                            radius: 9
-                            color: "#0C141E"
-                            border.width: 1
-                            border.color: "#263A50"
-
-                            Row {
-                                anchors.centerIn: parent
-                                spacing: 2
-
-                                Digit {
-                                    value: card.pad2(card.durationHours)
-                                    accent: "#9CC8FF"
-                                    onStep: delta => card.stepTimerHours(delta)
-                                }
-
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: ":"
-                                    color: "#83A9D4"
-                                    font.family: Theme.font
-                                    font.pixelSize: 22
-                                    font.weight: Font.Bold
-                                }
-
-                                Digit {
-                                    value: card.pad2(card.durationMinutePart)
-                                    accent: "#9CC8FF"
-                                    onStep: delta => card.stepTimerMinutes(delta)
-                                }
-                            }
-                        }
+                    anchors { left: parent.left; leftMargin: 11; verticalCenter: parent.verticalCenter }
+                    accent: "#6CB4FF"
+                    track: "#22364F"
+                    fraction: {
+                        const m = card.durationMinutePart
+                        return (m === 0 && card.durationHours > 0) ? 1 : m / 60
                     }
                 }
 
-                // Wall-clock due time: mint digital-clock display and explicit
-                // local-time label. Its blinking colon reinforces the clock cue.
+                Column {
+                    anchors { left: timerDial.right; leftMargin: 11; verticalCenter: parent.verticalCenter }
+                    spacing: 3
+
+                    Text {
+                        text: "TIMER"
+                        color: "#8CC4FF"
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        font.weight: Font.Bold
+                        font.letterSpacing: 1.4
+                    }
+
+                    Text {
+                        text: "Remind me in"
+                        color: "#7F96B2"
+                        font.family: Theme.font
+                        font.pixelSize: 10
+                    }
+                }
+
+                Row {
+                    anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                    spacing: 4
+
+                    Digit {
+                        id: timerHours
+                        maxValue: 99
+                        prevTile: input
+                        nextTile: timerMinutes
+                        onTyped: n => card.typeTimerHours(n)
+                        value: card.pad2(card.durationHours)
+                        accent: "#9CCBFF"
+                        tile: "#0B1522"
+                        tileHover: "#1B2D44"
+                        edge: "#25405E"
+                        tileRadius: 10
+                        onStep: delta => card.stepTimerHours(delta)
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.verticalCenterOffset: 6
+                        text: "h"
+                        color: "#6CB4FF"
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+
+                    Item { width: 3; height: 1 }
+
+                    Digit {
+                        id: timerMinutes
+                        maxValue: 59
+                        prevTile: timerHours
+                        nextTile: clockHours
+                        onTyped: n => card.typeTimerMinutes(n)
+                        value: card.pad2(card.durationMinutePart)
+                        accent: "#9CCBFF"
+                        tile: "#0B1522"
+                        tileHover: "#1B2D44"
+                        edge: "#25405E"
+                        tileRadius: 10
+                        onStep: delta => card.stepTimerMinutes(delta)
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.verticalCenterOffset: 6
+                        text: "m"
+                        color: "#6CB4FF"
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+                }
+            }
+
+            // ---------- link: both rows describe the same moment ----------
+            Item {
+                id: linkBadge
+
+                y: 68 + 7 - 9
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 18
+                height: 18
+                z: 2
+
                 Rectangle {
-                    width: parent.width
-                    height: 62
-                    radius: 12
-                    color: "#122521"
+                    anchors.fill: parent
+                    radius: 9
+                    color: Theme.bg
                     border.width: 1
-                    border.color: "#285448"
+                    border.color: "#3A3A3F"
+                }
 
-                    Row {
-                        anchors.fill: parent
-                        anchors.margins: 8
-                        spacing: 8
+                Rectangle {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: -2.5
+                    width: 8
+                    height: 1.5
+                    radius: 0.75
+                    color: "#A1A1A6"
+                }
 
-                        Rectangle {
-                            width: 30
-                            height: 36
-                            radius: 9
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: "#1B4038"
+                Rectangle {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: 2.5
+                    width: 8
+                    height: 1.5
+                    radius: 0.75
+                    color: "#A1A1A6"
+                }
+            }
 
-                            Icon {
-                                anchors.centerIn: parent
-                                name: "clock"
-                                size: 15
-                                strokeWidth: 2
-                                color: "#75E2C2"
-                            }
+            // ---------- CLOCK ----------
+            Rectangle {
+                id: clockPanel
+
+                y: 68 + 14
+                width: parent.width
+                height: 68
+                radius: 14
+                color: "#241B10"
+                border.width: 1
+                border.color: "#5A4022"
+
+                ClockDial {
+                    id: clockDial
+
+                    anchors { left: parent.left; leftMargin: 11; verticalCenter: parent.verticalCenter }
+                    hours: card.targetHours
+                    minutes: card.targetMinutePart
+                }
+
+                Column {
+                    anchors { left: clockDial.right; leftMargin: 11; verticalCenter: parent.verticalCenter }
+                    spacing: 3
+
+                    Text {
+                        text: "CLOCK"
+                        color: "#FFC56B"
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        font.weight: Font.Bold
+                        font.letterSpacing: 1.4
+                    }
+
+                    Text {
+                        text: "Remind me at"
+                        color: "#A58E6C"
+                        font.family: Theme.font
+                        font.pixelSize: 10
+                    }
+                }
+
+                Row {
+                    anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                    spacing: 4
+
+                    Digit {
+                        id: clockHours
+                        maxValue: 23
+                        prevTile: timerMinutes
+                        nextTile: clockMinutes
+                        onTyped: n => card.typeClockHours(n)
+                        value: card.pad2(card.targetHours)
+                        accent: "#FFC56B"
+                        tile: "#160F07"
+                        tileHover: "#33240F"
+                        edge: "#5A3F1E"
+                        tileRadius: 4
+                        split: true
+                        onStep: delta => card.stepClockHours(delta)
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.verticalCenterOffset: -1
+                        text: ":"
+                        color: "#FFB547"
+                        font.family: Theme.font
+                        font.pixelSize: 22
+                        font.weight: Font.Bold
+
+                        SequentialAnimation on opacity {
+                            loops: Animation.Infinite
+                            NumberAnimation { to: 0.3; duration: 500 }
+                            NumberAnimation { to: 1; duration: 500 }
                         }
+                    }
 
-                        Column {
-                            width: 82
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 3
-
-                            Text {
-                                text: "DUE TIME"
-                                color: "#8BE5CB"
-                                font.family: Theme.font
-                                font.pixelSize: 10
-                                font.weight: Font.Bold
-                                font.letterSpacing: 0.7
-                            }
-
-                            Text {
-                                text: "LOCAL CLOCK · 24H"
-                                color: "#7DA99C"
-                                font.family: Theme.font
-                                font.pixelSize: 8
-                                font.weight: Font.Medium
-                                font.letterSpacing: 0.2
-                            }
-                        }
-
-                        Rectangle {
-                            width: 142
-                            height: 42
-                            anchors.verticalCenter: parent.verticalCenter
-                            radius: 9
-                            color: "#091713"
-                            border.width: 1
-                            border.color: "#245044"
-
-                            Row {
-                                anchors.centerIn: parent
-                                spacing: 2
-
-                                Digit {
-                                    value: card.pad2(card.targetHours)
-                                    accent: "#8AF0CE"
-                                    onStep: delta => card.stepClockHours(delta)
-                                }
-
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: ":"
-                                    color: "#67C9A8"
-                                    font.family: Theme.font
-                                    font.pixelSize: 22
-                                    font.weight: Font.Bold
-
-                                    SequentialAnimation on opacity {
-                                        loops: Animation.Infinite
-                                        NumberAnimation { to: 0.35; duration: 500 }
-                                        NumberAnimation { to: 1; duration: 500 }
-                                    }
-                                }
-
-                                Digit {
-                                    value: card.pad2(card.targetMinutePart)
-                                    accent: "#8AF0CE"
-                                    onStep: delta => card.stepClockMinutes(delta)
-                                }
-                            }
-                        }
+                    Digit {
+                        id: clockMinutes
+                        maxValue: 59
+                        prevTile: clockHours
+                        nextTile: input
+                        onTyped: n => card.typeClockMinutes(n)
+                        value: card.pad2(card.targetMinutePart)
+                        accent: "#FFC56B"
+                        tile: "#160F07"
+                        tileHover: "#33240F"
+                        edge: "#5A3F1E"
+                        tileRadius: 4
+                        split: true
+                        onStep: delta => card.stepClockMinutes(delta)
                     }
                 }
             }
         }
 
-        Item { width: 1; height: 10 }
+        Item { width: 1; height: 12 }
 
         // ---- summary ----
         Text {

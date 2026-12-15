@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 import ".."
 
 // The power menu and power saving settings: log out, sleep, restart and
@@ -71,8 +72,10 @@ Rectangle {
         Rectangle {
             width: parent.width
             height: rowsColumn.implicitHeight
-            radius: 13
+            radius: 14
             color: Theme.surface
+            border.width: 1
+            border.color: Theme.border
 
             Column {
                 id: rowsColumn
@@ -81,31 +84,41 @@ Rectangle {
         }
     }
 
-    // One setting: its name on the left, its controls on the right. Put the
-    // controls inside and anchor them to the right edge.
+    // One setting: a tinted icon disc and its name on the left, its controls on
+    // the right. Put the controls inside and anchor them to the right edge.
     component SettingRow: Item {
         id: row
 
         property string icon: ""
         property string label: ""
+        property color tint: Theme.accent
         property bool last: false
 
         width: parent.width
-        height: 48
+        height: 52
 
-        Icon {
-            id: rowIcon
-            anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
-            name: row.icon
-            size: 14
-            strokeWidth: 2.1
-            color: Theme.textMuted
+        Rectangle {
+            id: rowDisc
+
+            anchors { left: parent.left; leftMargin: 10; verticalCenter: parent.verticalCenter }
+            width: 28
+            height: 28
+            radius: 9
+            color: Qt.rgba(row.tint.r, row.tint.g, row.tint.b, 0.16)
+
+            Icon {
+                anchors.centerIn: parent
+                name: row.icon
+                size: 14
+                strokeWidth: 2.1
+                color: row.tint
+            }
         }
 
         Text {
             anchors {
-                left: rowIcon.right
-                leftMargin: 8
+                left: rowDisc.right
+                leftMargin: 10
                 verticalCenter: parent.verticalCenter
             }
             text: row.label
@@ -117,84 +130,148 @@ Rectangle {
         Rectangle {
             visible: !row.last
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom
-                      leftMargin: 12; rightMargin: 12 }
+                      leftMargin: 46; rightMargin: 12 }
             height: 1
             color: Theme.border
         }
     }
 
-    // A big, quiet action button. Destructive ones arm on the first click
-    // and run on the second, with a thin line counting the three seconds.
+    // An action button. The icon sits on a tinted disc; the tint says how
+    // serious the action is (blue / indigo instant, violet / amber ask first,
+    // red ends everything). Actions that need confirming arm on the first
+    // click: the disc fills in, a ring drains for three seconds, and the
+    // second click inside that time runs it.
     component ActionTile: Rectangle {
         id: tile
 
         property string icon: ""
         property string label: ""
-        property bool destructive: false
+        property string sublabel: ""
+        property color tint: Theme.accent
+        // Wide: icon on the left, text on the right. Otherwise stacked.
+        property bool wide: false
         property bool needsConfirm: false
         property bool armed: false
         // A tile that cannot run stays visible but dimmed; hovering it asks
         // the card to slide the reason into the footer.
         property bool available: true
+        property real remain: 0
         readonly property bool hovered: mouse.containsMouse
 
         signal activated()
 
-        implicitHeight: 66
-        radius: 13
-        color: armed
-            ? (destructive ? "#30FF453A" : "#30FFD60A")
-            : (mouse.containsMouse && available) ? Theme.surfaceHover : Theme.surface
+        implicitHeight: wide ? 60 : 84
+        radius: 14
+        antialiasing: true
+        color: armed ? Qt.rgba(tint.r, tint.g, tint.b, 0.14)
+            : (hovered && available) ? Theme.surfaceHover : Theme.surface
+        border.width: 1
+        border.color: armed ? Qt.rgba(tint.r, tint.g, tint.b, 0.6)
+            : (hovered && available) ? Qt.rgba(tint.r, tint.g, tint.b, 0.35)
+            : Theme.border
 
         opacity: available ? 1 : 0.4
         scale: (mouse.pressed && available) ? 0.97 : 1
         Behavior on opacity { NumberAnimation { duration: 160 } }
         Behavior on scale { NumberAnimation { duration: 90 } }
-        Behavior on color { ColorAnimation { duration: 130 } }
+        Behavior on color { ColorAnimation { duration: 140 } }
+        Behavior on border.color { ColorAnimation { duration: 140 } }
 
-        Column {
-            anchors.centerIn: parent
-            spacing: 6
+        // Icon disc with the confirmation ring around it.
+        Item {
+            id: disc
 
-            Icon {
-                anchors.horizontalCenter: parent.horizontalCenter
-                name: tile.icon
-                size: 20
-                strokeWidth: 2
-                color: tile.armed
-                    ? (tile.destructive ? Theme.critical : Theme.warning)
-                    : tile.destructive ? Theme.critical : Theme.text
+            width: 44
+            height: 44
+            x: tile.wide ? 10 : (tile.width - width) / 2
+            y: tile.wide ? (tile.height - height) / 2 : 9
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: 34
+                height: 34
+                radius: 17
+                color: tile.armed ? tile.tint
+                    : Qt.rgba(tile.tint.r, tile.tint.g, tile.tint.b,
+                              (tile.hovered && tile.available) ? 0.26 : 0.16)
 
                 Behavior on color { ColorAnimation { duration: 160 } }
+
+                Icon {
+                    anchors.centerIn: parent
+                    name: tile.icon
+                    size: 17
+                    strokeWidth: 2.1
+                    color: tile.armed ? "#FFFFFF" : tile.tint
+
+                    Behavior on color { ColorAnimation { duration: 160 } }
+                }
             }
 
-            Text {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: tile.armed ? "Confirm" : tile.label
-                color: tile.armed
-                    ? (tile.destructive ? Theme.critical : Theme.warning)
-                    : tile.destructive ? Theme.critical : Theme.text
-                font.family: Theme.font
-                font.pixelSize: 11
-                font.weight: tile.armed ? Font.DemiBold : Font.Normal
+            Shape {
+                anchors.fill: parent
+                visible: tile.armed
+                preferredRendererType: Shape.CurveRenderer
 
-                Behavior on color { ColorAnimation { duration: 130 } }
+                ShapePath {
+                    strokeColor: tile.tint
+                    strokeWidth: 2.5
+                    fillColor: "transparent"
+                    capStyle: ShapePath.RoundCap
+
+                    PathAngleArc {
+                        centerX: 22; centerY: 22
+                        radiusX: 20.25; radiusY: 20.25
+                        startAngle: -90
+                        sweepAngle: Math.max(0.1, 359.9 * tile.remain)
+                    }
+                }
             }
         }
 
-        // The arming countdown drains left to right.
-        Rectangle {
-            visible: tile.armed
-            anchors { left: parent.left; bottom: parent.bottom; leftMargin: 10; bottomMargin: 9 }
-            height: 2
-            radius: 1
-            color: tile.destructive ? Theme.critical : Theme.warning
-            width: tile.armed ? 0 : parent.width - 20
+        Text {
+            id: labelText
 
-            Behavior on width {
-                enabled: tile.armed
-                NumberAnimation { duration: 3000; easing.type: Easing.Linear }
-            }
+            text: tile.armed ? (tile.wide ? "Tap again to confirm" : "Confirm") : tile.label
+            color: tile.armed ? tile.tint : Theme.text
+            font.family: Theme.font
+            font.pixelSize: tile.wide ? 13 : 12
+            font.weight: Font.DemiBold
+            elide: Text.ElideRight
+            horizontalAlignment: tile.wide ? Text.AlignLeft : Text.AlignHCenter
+            x: tile.wide ? disc.x + disc.width + 10 : 6
+            width: tile.wide ? tile.width - x - 10 : tile.width - 12
+            y: tile.wide
+                ? (tile.height - (implicitHeight
+                    + (subText.visible ? subText.implicitHeight + 2 : 0))) / 2
+                : disc.y + disc.height + 6
+
+            Behavior on color { ColorAnimation { duration: 140 } }
+        }
+
+        Text {
+            id: subText
+
+            visible: tile.wide && (tile.sublabel !== "" || tile.armed)
+            text: tile.armed ? "Press again to " + tile.label.toLowerCase() : tile.sublabel
+            color: Theme.textMuted
+            font.family: Theme.font
+            font.pixelSize: 10
+            elide: Text.ElideRight
+            x: labelText.x
+            width: labelText.width
+            y: labelText.y + labelText.implicitHeight + 2
+        }
+
+        NumberAnimation {
+            id: armAnim
+
+            target: tile
+            property: "remain"
+            from: 1
+            to: 0
+            duration: 3000
+            easing.type: Easing.Linear
         }
 
         Timer {
@@ -213,10 +290,12 @@ Rectangle {
                     return
                 if (tile.needsConfirm && !tile.armed) {
                     tile.armed = true
+                    armAnim.restart()
                     disarm.restart()
                     return
                 }
                 tile.armed = false
+                armAnim.stop()
                 disarm.stop()
                 tile.activated()
             }
@@ -225,23 +304,28 @@ Rectangle {
 
     // ---- content ----
 
-    // Always the same six tiles in a 3 x 2 grid, so the layout never jumps.
-    // One that is not available is dimmed and says why when hovered.
+    // Always the same six tiles, in three tiers of seriousness, so the layout
+    // never jumps. One that is not available is dimmed and says why when
+    // hovered.
     readonly property var actionList: [
-        { id: "lock", label: "Lock", icon: "lock", ok: actions.lock,
+        { id: "lock", tier: 1, label: "Lock", sub: "Secure screen", icon: "lock",
+          tint: "#0A84FF", ok: actions.lock,
           why: "No screen locker was found. Install hyprlock to enable Lock." },
-        { id: "suspend", label: "Sleep", icon: "moon", ok: actions.suspend,
+        { id: "suspend", tier: 1, label: "Sleep", sub: "Quick resume", icon: "moon",
+          tint: "#7D7AFF", ok: actions.suspend,
           why: "Sleep is not available on this system." },
-        { id: "hibernate", label: "Hibernate", icon: "hibernate", ok: actions.hibernate,
-          confirm: true,
+        { id: "hibernate", tier: 2, label: "Hibernate", icon: "hibernate",
+          tint: "#BF5AF2", ok: actions.hibernate, confirm: true,
           why: PowerData.hibernateHint !== ""
               ? PowerData.hibernateHint : "Hibernate is not available on this system." },
-        { id: "logout", label: "Log out", icon: "logout", ok: actions.logout,
-          confirm: true, why: "Ending the session is not available." },
-        { id: "reboot", label: "Restart", icon: "restart", ok: actions.reboot,
-          confirm: true, why: "Restart is not permitted on this system." },
-        { id: "poweroff", label: "Shut down", icon: "power", ok: actions.poweroff,
-          confirm: true, destructive: true,
+        { id: "logout", tier: 2, label: "Log out", icon: "logout",
+          tint: "#FF9F0A", ok: actions.logout, confirm: true,
+          why: "Ending the session is not available." },
+        { id: "reboot", tier: 2, label: "Restart", icon: "restart",
+          tint: "#FF9F0A", ok: actions.reboot, confirm: true,
+          why: "Restart is not permitted on this system." },
+        { id: "poweroff", tier: 3, label: "Shut down", sub: "Power off completely",
+          icon: "power", tint: "#FF453A", ok: actions.poweroff, confirm: true,
           why: "Shut down is not permitted on this system." }
     ]
 
@@ -254,58 +338,171 @@ Rectangle {
         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
         spacing: 16
 
-        // Header
+        // Header: a solid badge, the machine's name, and live status chips.
         Item {
             width: parent.width
-            height: 36
+            height: 44
 
             Rectangle {
-                width: 36
-                height: 36
-                radius: 11
-                color: "#330A84FF"
+                id: headBadge
+
+                width: 44
+                height: 44
+                radius: 14
+                antialiasing: true
+
+                gradient: Gradient {
+                    GradientStop { position: 0; color: "#4AA3FF" }
+                    GradientStop { position: 1; color: "#0A66DB" }
+                }
 
                 Icon {
                     anchors.centerIn: parent
                     name: "power"
-                    size: 19
-                    strokeWidth: 2
-                    color: Theme.accent
+                    size: 22
+                    strokeWidth: 2.2
+                    color: "#FFFFFF"
                 }
             }
 
             Column {
                 anchors {
-                    left: parent.left
-                    leftMargin: 48
-                    right: parent.right
+                    left: headBadge.right
+                    leftMargin: 12
                     verticalCenter: parent.verticalCenter
                 }
-                spacing: 2
+                width: parent.width - headBadge.width - 12 - chips.width - 8
+                spacing: 3
 
                 Text {
                     width: parent.width
                     text: "Power"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 14
+                    font.pixelSize: 15
                     font.weight: Font.DemiBold
                 }
 
                 Text {
                     width: parent.width
-                    text: {
-                        const host = PowerData.host || "This machine"
-                        const up = PowerData.uptimeLabel()
-                        let line = up !== "" ? host + " · up " + up : host
-                        if (PowerData.battery)
-                            line += " · " + Math.round(PowerData.battery.percent) + "%"
-                        return line
-                    }
+                    text: PowerData.host || "This machine"
                     color: Theme.textMuted
                     font.family: Theme.font
                     font.pixelSize: 11
                     elide: Text.ElideRight
+                }
+            }
+
+            Row {
+                id: chips
+
+                anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                spacing: 6
+
+                // Uptime
+                Rectangle {
+                    visible: PowerData.uptimeLabel() !== ""
+                    height: 26
+                    width: upRow.implicitWidth + 18
+                    radius: 13
+                    color: Theme.surface
+                    border.width: 1
+                    border.color: Theme.border
+
+                    Row {
+                        id: upRow
+
+                        anchors.centerIn: parent
+                        spacing: 5
+
+                        Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "clock"
+                            size: 11
+                            strokeWidth: 2.2
+                            color: Theme.textMuted
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: PowerData.uptimeLabel()
+                            color: Theme.text
+                            font.family: Theme.font
+                            font.pixelSize: 10
+                            font.weight: Font.Medium
+                        }
+                    }
+                }
+
+                // Battery: a small gauge. Green while charging, yellow / red
+                // when it runs low.
+                Rectangle {
+                    id: batChip
+
+                    readonly property real percent: PowerData.battery
+                        ? PowerData.battery.percent : 0
+                    readonly property color tone: !PowerData.battery ? Theme.text
+                        : PowerData.battery.charging ? "#30D158"
+                        : percent <= 15 ? Theme.critical
+                        : percent <= 30 ? Theme.warning
+                        : Theme.text
+
+                    visible: PowerData.battery !== null
+                    height: 26
+                    width: batRow.implicitWidth + 18
+                    radius: 13
+                    color: Qt.rgba(tone.r, tone.g, tone.b, 0.12)
+                    border.width: 1
+                    border.color: Qt.rgba(tone.r, tone.g, tone.b, 0.35)
+
+                    Row {
+                        id: batRow
+
+                        anchors.centerIn: parent
+                        spacing: 6
+
+                        Item {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 19
+                            height: 10
+
+                            Rectangle {
+                                width: 17
+                                height: 10
+                                radius: 3
+                                color: "transparent"
+                                border.width: 1
+                                border.color: batChip.tone
+
+                                Rectangle {
+                                    x: 2
+                                    y: 2
+                                    height: 6
+                                    radius: 1.5
+                                    width: Math.max(1, 11 * batChip.percent / 100)
+                                    color: batChip.tone
+                                }
+                            }
+
+                            Rectangle {
+                                x: 17.5
+                                y: 3
+                                width: 1.5
+                                height: 4
+                                radius: 0.75
+                                color: batChip.tone
+                            }
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: Math.round(batChip.percent) + "%"
+                            color: batChip.tone
+                            font.family: Theme.font
+                            font.pixelSize: 10
+                            font.weight: Font.Medium
+                        }
+                    }
                 }
             }
         }
@@ -339,38 +536,103 @@ Rectangle {
                 height: card.tab === "actions" ? implicitHeight : 0
                 enabled: card.tab === "actions"
                 clip: true
-                spacing: 12
+                spacing: 10
 
-                Grid {
-                    id: actionGrid
+                Component {
+                    id: tileDelegate
+
+                    ActionTile {
+                        required property var modelData
+
+                        // The Row it sits in says how many tiles share it.
+                        width: (parent.width - parent.spacing * (parent.cols - 1)) / parent.cols
+                        icon: modelData.icon
+                        label: modelData.label
+                        sublabel: modelData.sub || ""
+                        tint: modelData.tint
+                        wide: modelData.tier !== 2
+                        needsConfirm: modelData.confirm === true
+                        available: modelData.ok === true
+                        onActivated: PowerData.act(modelData.id)
+                        onAvailableChanged: if (available && hovered) card.hintShown = false
+                        onHoveredChanged: {
+                            if (available)
+                                return
+                            if (hovered)
+                                card.hintText = modelData.why
+                            card.hintShown = hovered
+                        }
+                    }
+                }
+
+                // Tier 1: instant.
+                Row {
+                    property int cols: 2
 
                     width: parent.width
-                    columns: 3
                     spacing: 8
 
                     Repeater {
-                        model: card.actionList
+                        model: card.actionList.filter(a => a.tier === 1)
+                        delegate: tileDelegate
+                    }
+                }
 
-                        delegate: ActionTile {
-                            required property var modelData
+                // Divider: everything below asks first.
+                Item {
+                    width: parent.width
+                    height: 16
 
-                            width: (actionGrid.width - actionGrid.spacing
-                                * (actionGrid.columns - 1)) / actionGrid.columns
-                            icon: modelData.icon
-                            label: modelData.label
-                            destructive: modelData.destructive === true
-                            needsConfirm: modelData.confirm === true
-                            available: modelData.ok === true
-                            onActivated: PowerData.act(modelData.id)
-                            onAvailableChanged: if (available && hovered) card.hintShown = false
-                            onHoveredChanged: {
-                                if (available)
-                                    return
-                                if (hovered)
-                                    card.hintText = modelData.why
-                                card.hintShown = hovered
-                            }
-                        }
+                    Rectangle {
+                        anchors { left: parent.left; right: cap.left; rightMargin: 10
+                                  verticalCenter: parent.verticalCenter }
+                        height: 1
+                        color: Theme.border
+                    }
+
+                    Text {
+                        id: cap
+
+                        anchors.centerIn: parent
+                        text: "ASKS TO CONFIRM"
+                        color: Theme.textMuted
+                        font.family: Theme.font
+                        font.pixelSize: 9
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 1.2
+                    }
+
+                    Rectangle {
+                        anchors { left: cap.right; leftMargin: 10; right: parent.right
+                                  verticalCenter: parent.verticalCenter }
+                        height: 1
+                        color: Theme.border
+                    }
+                }
+
+                // Tier 2: ends or pauses the session.
+                Row {
+                    property int cols: 3
+
+                    width: parent.width
+                    spacing: 8
+
+                    Repeater {
+                        model: card.actionList.filter(a => a.tier === 2)
+                        delegate: tileDelegate
+                    }
+                }
+
+                // Tier 3: shut down, full width.
+                Row {
+                    property int cols: 1
+
+                    width: parent.width
+                    spacing: 8
+
+                    Repeater {
+                        model: card.actionList.filter(a => a.tier === 3)
+                        delegate: tileDelegate
                     }
                 }
 
@@ -398,7 +660,9 @@ Rectangle {
                         width: parent.width
                         y: card.hintShown ? -footer.height : 0
                         opacity: card.hintShown ? 0 : 1
-                        text: "Destructive actions ask for a second click."
+                        text: "Idle rules  ·  lock " + PowerData.idleLabel("lock").toLowerCase()
+                            + "  ·  screen off " + PowerData.idleLabel("display").toLowerCase()
+                            + "  ·  sleep " + PowerData.idleLabel("suspend").toLowerCase()
                         color: Theme.textMuted
                         font.family: Theme.font
                         font.pixelSize: 10
@@ -442,6 +706,7 @@ Rectangle {
                     SettingRow {
                         icon: "lock"
                         label: "Lock screen"
+                        tint: "#0A84FF"
 
                         DurationPicker {
                             id: lockPicker
@@ -460,6 +725,7 @@ Rectangle {
                     SettingRow {
                         icon: "monitor"
                         label: "Monitors off"
+                        tint: "#30B0C7"
 
                         DurationPicker {
                             id: displayPicker
@@ -478,6 +744,7 @@ Rectangle {
                     SettingRow {
                         icon: "moon"
                         label: "Sleep"
+                        tint: "#7D7AFF"
 
                         DurationPicker {
                             id: suspendIdlePicker
@@ -496,6 +763,7 @@ Rectangle {
                     SettingRow {
                         icon: "power"
                         label: "Shut down"
+                        tint: "#FF453A"
                         last: true
 
                         DurationPicker {

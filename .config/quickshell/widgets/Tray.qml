@@ -43,21 +43,24 @@ Item {
     }
 
     // Drawer state. "progress" is the single value that drives the whole
-    // animation (drawer width, icon fade, chevron rotation), so every part
-    // moves in perfect sync instead of each one running its own timer.
+    // animation (drawer width, icon slide / fade / grow, chevron rotation), so
+    // every part moves in perfect sync instead of each one running its own
+    // timer. The timing, stagger, fade and grow are the same as the fold-out
+    // reminder / do-not-disturb strip (FoldTools.qml), so both feel alike.
     property bool expanded: false
+    // 0 = folded away, 1 = fully out.
     property real progress: expanded ? 1 : 0
 
     Behavior on progress {
         NumberAnimation {
-            duration: root.expanded ? 380 : 260
+            duration: root.expanded ? 360 : 240
             easing.type: root.expanded ? Easing.OutCubic : Easing.InOutCubic
         }
     }
 
     // Each hidden icon leaves the chevron a moment after the one before it
     // (the nearest first) and returns in the opposite order.
-    readonly property real stagger: 0.16
+    readonly property real stagger: 0.22
 
     // Progress of the hidden icon that is `order` places from the chevron.
     function iconProgress(order) {
@@ -259,9 +262,10 @@ Item {
             height: root.iconSize
         }
 
-        // Drawer holding the hidden icons. Its right edge is the chevron's
-        // left edge: the icons are clipped there and slide out of it, so they
-        // appear to come from underneath the "<" button.
+        // Drawer holding the hidden icons. Its width grows with `progress`
+        // and pushes the bar along; the icons themselves travel through a
+        // fixed window (below) whose right edge is the chevron's left edge,
+        // so they slide out from underneath the "<" button.
         Item {
             id: drawer
 
@@ -277,22 +281,34 @@ Item {
                 : contentWidth * root.progress
             height: root.iconSize
             visible: width > 0
-            clip: true
 
-            Row {
-                id: hiddenRow
+            // The window the icons slide through: full width at all times,
+            // clipped at the chevron's edge. Like the fold-out strip, it is
+            // not cut by the growing drawer; each icon's own progress does
+            // the revealing.
+            Item {
+                id: drawerReveal
 
                 anchors.right: parent.right
-                anchors.rightMargin: root.spacing
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: root.spacing
+                width: drawer.contentWidth
+                height: parent.height
+                clip: true
 
-                add: iconAdd
-                move: iconMove
+                Row {
+                    id: hiddenRow
 
-                Repeater {
-                    model: root.hiddenItems
-                    delegate: TrayIcon {}
+                    anchors.right: parent.right
+                    anchors.rightMargin: root.spacing
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: root.spacing
+
+                    add: iconAdd
+                    move: iconMove
+
+                    Repeater {
+                        model: root.hiddenItems
+                        delegate: TrayIcon {}
+                    }
                 }
             }
         }
@@ -498,9 +514,11 @@ Item {
         readonly property int order: isHidden
             ? Math.max(0, root.hiddenItems.length - 1 - slotIndex) : 0
         readonly property real reveal: isHidden ? root.iconProgress(order) : 1
-        // Where this icon sits relative to the drawer's right edge.
+        // Distance from this icon to the window's right edge (the chevron's
+        // left edge): it starts completely hidden there and travels back to
+        // its place, like the tools of the fold-out strip.
         readonly property real travel: isHidden
-            ? hiddenRow.width - entry.x : 0
+            ? drawerReveal.width - hiddenRow.x - entry.x : 0
 
         // Position in its list, looked up because the model is a plain array.
         readonly property int slotIndex: {
@@ -523,8 +541,8 @@ Item {
             id: fader
 
             anchors.fill: parent
-            opacity: entry.isHidden ? Math.min(1, entry.reveal * 1.6) : 1
-            scale: entry.isHidden ? 0.7 + 0.3 * entry.reveal : 1
+            opacity: entry.isHidden ? Math.min(1, entry.reveal * 1.5) : 1
+            scale: entry.isHidden ? 0.72 + 0.28 * entry.reveal : 1
 
             IconImage {
                 anchors.fill: parent
