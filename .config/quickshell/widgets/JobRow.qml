@@ -5,6 +5,7 @@ import ".."
 //   running, queued    pause   cancel
 //   paused             resume  cancel
 //   cancelled, error   resume  delete
+//   ask                search for a similar upload (needs a yes)  delete
 Rectangle {
     id: root
 
@@ -12,7 +13,8 @@ Rectangle {
 
     readonly property string phase: job ? job.state : ""
     readonly property bool going: phase === "running" || phase === "queued"
-    readonly property bool stopped: phase === "cancelled" || phase === "error"
+    readonly property bool asking: phase === "ask"
+    readonly property bool stopped: phase === "cancelled" || phase === "error" || asking
 
     implicitHeight: 96
     radius: 14
@@ -56,7 +58,8 @@ Rectangle {
         Text {
             width: parent.width
             text: MediaData.jobStatus(root.job)
-            color: root.phase === "error" ? Theme.holiday : Theme.textMuted
+            color: root.phase === "error" ? Theme.holiday
+                : root.asking ? Theme.accent : Theme.textMuted
             wrapMode: Text.Wrap
             maximumLineCount: 2
             elide: Text.ElideRight
@@ -74,8 +77,10 @@ Rectangle {
             size: 34
             iconSize: 15
             tonal: true
-            icon: root.going ? "pause" : root.phase === "error" ? "retry" : "play"
+            icon: root.going ? "pause" : root.phase === "error" ? "retry"
+                : root.asking ? "search" : "play"
             onClicked: root.going ? MediaData.pauseJob(root.job.id)
+                : root.asking ? MediaData.approveSimilar(root.job.id)
                 : MediaData.resumeJob(root.job.id)
         }
         IconButton {

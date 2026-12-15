@@ -281,6 +281,28 @@ Rectangle {
             job: root.job
         }
 
+        // The direct download failed. Searching other sites for a similar
+        // upload only happens if it is allowed here.
+        Column {
+            width: parent.width
+            visible: root.job !== null && root.job.state === "ask"
+            spacing: 8
+
+            Button {
+                width: parent.width
+                kind: "primary"
+                icon: "search"
+                label: "Search for a similar upload"
+                onClicked: MediaData.approveSimilar(root.job.id)
+            }
+            Button {
+                width: parent.width
+                icon: "close"
+                label: "Don't search"
+                onClicked: MediaData.declineSimilar(root.job.id)
+            }
+        }
+
         Button {
             width: parent.width
             visible: root.job === null

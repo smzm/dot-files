@@ -4,6 +4,8 @@ import Quickshell.Wayland
 import "widgets"
 
 PanelWindow {
+    id: bar
+
     required property var modelData
     screen: modelData
 
@@ -61,12 +63,16 @@ PanelWindow {
         }
     }
 
-    // One popup window for the weather, the calendar, the world clock and
-    // the media player.
+    // One popup window for the weather, the calendar, the world clock, the
+    // media player and the monitor settings.
     PopupHost {
         id: popup
         screen: modelData
         triggerHovered: media.hovered
+
+        // The monitor card opens under its icon, at the right of the bar:
+        // distance from the right screen edge to the middle of the icon.
+        monitorAnchor: bar.width - (monitorBtn.x + monitorBtn.width / 2)
     }
 
     // Which trigger the cursor is on: the time opens the world clock, the
@@ -77,6 +83,7 @@ PanelWindow {
         : clock.timeHovered ? "clock"
         : clock.dateHovered ? "calendar"
         : weather.hovered ? "weather"
+        : monitorBtn.hovered ? "monitor"
         : media.hovered ? "media" : ""
 
     readonly property bool pointerInside:
@@ -116,8 +123,19 @@ PanelWindow {
             popup.target = "media"
     }
 
-    // Right side
+    // Right side: the monitor settings sit just left of the system tray
+    MonitorButton {
+        id: monitorBtn
+        screenName: modelData.name
+        anchors {
+            right: tray.left
+            rightMargin: 14
+            verticalCenter: parent.verticalCenter
+        }
+    }
+
     Tray {
+        id: tray
         anchors {
             right: parent.right
             rightMargin: 12

@@ -382,10 +382,11 @@ Rectangle {
                     tonal: save.job === null
                     icon: save.phase === "paused" ? "pause"
                         : save.phase === "error" ? "retry"
+                        : save.phase === "ask" ? "search"
                         : save.job === null && save.saved ? "check"
                         : "download"
                     iconColor: save.phase === "error" ? Theme.holiday
-                        : save.busy ? Theme.accent
+                        : save.busy || save.phase === "ask" ? Theme.accent
                         : save.job === null && save.saved ? "#30D158"
                         : Theme.text
                     enabled: MediaData.title !== ""
@@ -579,7 +580,7 @@ Rectangle {
                 font.family: Theme.font
                 font.pixelSize: 11
                 color: save.phase === "error" ? Theme.holiday
-                    : save.busy ? Theme.accent
+                    : save.busy || save.phase === "ask" ? Theme.accent
                     : Theme.textMuted
                 text: chaptersTab.hovered ? "Chapters, " + MediaData.chapters.length
                     : subsTab.hovered ? "Subtitles, " + MediaData.subTracks.length

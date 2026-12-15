@@ -832,6 +832,9 @@ Singleton {
     property string dlError: ""
     property string dlFile: ""
     property string activeDir: ""
+    // Set when the script stopped to ask before searching for a similar upload
+    property bool dlAsked: false
+    property string dlAskReason: ""
 
     // Saved files by track, remembered across restarts.
     property string localFile: ""
@@ -956,6 +959,15 @@ Singleton {
         const md = root.player ? root.player.metadata : null
         const u = md ? String(md["xesam:url"] || "") : ""
         return /^https?:\/\//.test(u) ? root.trackUrl(u) : ""
+    }
+
+    // The home page a player reported instead of a track page. It cannot be
+    // downloaded, but it names the site, so the downloader can look the track
+    // up there (Radio Javan) instead of searching other sites.
+    function siteUrl() {
+        const md = root.player ? root.player.metadata : null
+        const u = md ? String(md["xesam:url"] || "") : ""
+        return /^https?:\/\//.test(u) && root.trackUrl(u) === "" ? u : ""
     }
 
     function requestBrowserArtwork(force) {
@@ -1092,6 +1104,8 @@ Singleton {
             return "Cancelled at " + pct
         if (job.state === "error")
             return "Download failed"
+        if (job.state === "ask")
+            return "Waiting for your permission"
 
         const parts = []
         if (root.dlTotal > 0)
@@ -1118,7 +1132,18 @@ Singleton {
             return "Download stopped"
         if (job.state === "error")
             return "Download needs attention"
+        if (job.state === "ask")
+            return "Could not download this directly"
         return root.dlPhase !== "" ? root.dlPhase : "Preparing the download"
+    }
+
+    // Why the page itself could not be downloaded, as one sentence.
+    function askReason(reason, ytdlpError) {
+        const own = String(reason || "").trim()
+        let text = own !== "" ? own.charAt(0).toUpperCase() + own.slice(1)
+            : String(ytdlpError || "").trim() !== "" ? root.friendlyDownloadError(ytdlpError, 3)
+            : "No direct download link is available for this track."
+        return /[.!?…]$/.test(text) ? text : text + "."
     }
 
     function downloadStatusText(job) {
@@ -1143,14 +1168,24 @@ Singleton {
         if (job.state === "error")
             return (job.error || "The downloader reported an error.")
                 + " Reusable partial data is kept when possible. Fix the issue and choose Resume to retry."
+        if (job.state === "ask")
+            return (job.error || "No direct download link is available for this track.")
+                + " I can search YouTube, then SoundCloud, for an upload with the same artist and title instead."
+                + " That may be a different version (a live cut, a remix or a re-upload), so nothing is searched unless you allow it."
 
         const phase = root.dlPhase
         const artworkNote = root.dlArtworkFallback
             ? "The player cover could not be read, so the source thumbnail will be used. " : ""
         if (phase === "Connecting to the source" || phase === "Connecting to the original page")
             return artworkNote + "Opening the original page and checking whether the media can be downloaded directly."
+        if (/^Looking up the track on /.test(phase))
+            return artworkNote + "The player did not report the track's page, so the site's own catalogue is being searched for this exact artist and title."
+        if (/^Getting the direct download link from /.test(phase))
+            return artworkNote + "Asking the site for the same file its player streams, the way its own app does. No other website is involved."
+        if (phase === "The site refused that request, trying the same file another way")
+            return artworkNote + "The site's media server turned down the first request. The same file is being requested again with different headers. No other website is involved."
         if (phase === "Searching for a matching audio or video upload")
-            return artworkNote + "The page could not be downloaded directly. The downloader is searching YouTube for a matching upload using the artist and title."
+            return artworkNote + "You allowed a search. The downloader is looking on YouTube for an upload with the same artist and title."
         if (phase === "Trying another source")
             return artworkNote + "The first search did not produce a usable file. The downloader is trying SoundCloud as an alternative source."
         if (phase === "Preparing the artwork currently shown in the player")
@@ -1190,6 +1225,9 @@ Singleton {
         const id = root.optionsId
         const fresh = {
             url: root.pageUrl(), query: (root.artist + " " + root.title).trim(),
+            site: root.siteUrl(),
+            // A new download never searches other sites unless asked again.
+            allowSimilar: false,
             browser: root.cookieBrowser(),
             // Capture the displayed artwork now, not when a queued job starts.
             artwork: root.artUrl,
@@ -1237,6 +1275,19 @@ Singleton {
         root.updateJob(id, { state: "queued", error: "" })
         root.startNext()
     }
+
+    // The person said yes to searching YouTube and SoundCloud for a similar
+    // upload. Only this job is allowed; the next download asks again.
+    function approveSimilar(id) {
+        const job = root.findJob(id)
+        if (!job || job.state !== "ask")
+            return
+        root.updateJob(id, { allowSimilar: true })
+        root.resumeJob(id)
+    }
+
+    // The person said no: nothing was downloaded, so the job just goes away.
+    function declineSimilar(id) { root.removeJob(id) }
 
     function pauseJob(id) { root.stopJob(id, "paused") }
     function cancelJob(id) { root.stopJob(id, "cancelled") }
@@ -1289,6 +1340,8 @@ Singleton {
         root.dlArtworkFallback = false
         root.dlError = ""
         root.dlFile = ""
+        root.dlAsked = false
+        root.dlAskReason = ""
         root.dlInfo = ({})
         root.updateJob(job.id, { state: "running" })
 
@@ -1297,7 +1350,8 @@ Singleton {
             root.trackUrl(job.url), job.query, root.activeDir, job.kind, job.format,
             job.quality, job.browser, job.id,
             job.subs || (job.kind === "video" ? root.subsMode : "off"),
-            job.subLangs || root.subLangsValue, job.artwork || ""
+            job.subLangs || root.subLangsValue, job.artwork || "",
+            job.allowSimilar ? "yes" : "no", job.site || ""
         ]
         dlProc.running = true
     }
@@ -1363,6 +1417,14 @@ Singleton {
 
         if (line.indexOf("QSFILE:") === 0) {
             root.dlFile = line.slice(7)
+            return
+        }
+
+        // The page could not be downloaded and the script stopped to ask
+        // before searching other sites (it exits with status 3).
+        if (line.indexOf("QSASK|") === 0) {
+            root.dlAsked = true
+            root.dlAskReason = line.slice(6)
             return
         }
 
@@ -1437,6 +1499,11 @@ Singleton {
                 root.deletePartial(id, root.activeDir)
             else if (code === 0 && root.dlFile !== "")
                 root.finishJob(job, root.dlFile)
+            else if (code === 3 && root.dlAsked && job.state === "running")
+                root.updateJob(id, {
+                    state: "ask", percent: 0,
+                    error: root.askReason(root.dlAskReason, root.dlError)
+                })
             else if (job.state === "running")
                 root.updateJob(id, {
                     state: "error", percent: root.dlPercent,

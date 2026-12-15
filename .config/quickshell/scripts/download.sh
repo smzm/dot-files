@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 # Save the current track or video for offline use with yt-dlp, from any site
 # yt-dlp supports (YouTube, SoundCloud, Bandcamp, Vimeo, Twitch, ...).
-# If the page itself cannot be downloaded (a Spotify tab, for example), it
-# falls back to the best match for "artist title" on YouTube, then SoundCloud.
+#
+# The media is taken from the thing that is playing, in this order:
+#   1. the site's own API (resolve.py), when it has a resolver for the site
+#      (Radio Javan): the same direct file the site's player streams
+#   2. yt-dlp's extractor for the page address
+# If neither works (a Spotify tab, for example), a similar upload on YouTube,
+# then SoundCloud, is a different file from the one that was chosen, so it is
+# only searched for when <allow similar> is "yes". Otherwise the script prints
+# QSASK|<why> and exits with status 3, and the widget asks the person.
 #
 # usage: download.sh <page url or empty> <search query> <dest dir>
 #                    <audio|video> <format> <quality> <cookie browser or empty>
 #                    <job id> [off|manual|auto] [subtitle languages] [artwork URL or path]
+#                    [allow similar: yes|no] [home page the player reported, if no track page]
 #
 # Everything is downloaded and converted in <dest>/.partial/<job id> and only
 # moved into the library when complete. Stopping the script (pause or cancel)
@@ -28,6 +36,7 @@
 # Output: yt-dlp log lines, progress lines
 #   QSPROG|<done>|<total>|<estimate>|<speed>|<eta>|<video codec>
 #   QSPHASE|<what it is doing, when that is not a download>
+#   QSASK|<why the page could not be downloaded>   (then exit 3, nothing else is tried)
 # and on success two final lines:
 #   QSMETA:<one line of JSON with the searchable metadata and the chapters>
 #   QSFILE:<path>
@@ -37,6 +46,7 @@ kind="${4:-audio}"; fmt="${5:-mp3}"; qual="${6:-best}"; browser="${7:-}"
 job="${8:-default}"
 subs="${9:-auto}"; langs="${10:-en.*}"
 art_source="${11:-}"
+allow_similar="${12:-no}"; site="${13:-}"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 if ! command -v yt-dlp >/dev/null 2>&1; then
@@ -167,7 +177,7 @@ fi
 run() {
     : > "$tmp"; : > "$meta"; : > "$pageurl"
     # In the background and waited for, so a cancel is handled at once
-    yt-dlp "${args[@]}" "$1" &
+    yt-dlp "${args[@]}" "$@" &
     pid=$!
     wait "$pid"
     local rc=$?
@@ -240,20 +250,72 @@ fetch_subtitles() {
     return 0
 }
 
-ok=1
-case "$url" in
-    http://*|https://*)
-        echo "QSPHASE|Connecting to the original page"
-        run "$url" && ok=0
-        ;;
-esac
+# ---- where the media comes from -----------------------------------------
+# 1. The site's own API. resolve.py lists the direct links, best quality first,
+#    as yt-dlp info files ("attempts"; several per link, each with another set
+#    of request headers, the plain one first). They are tried in order until a
+#    real download works, so yt-dlp downloads the file with the same progress,
+#    resume, conversion and tagging as anything else. It exits 2 for a site it
+#    does not know, which costs nothing and sends the page on to yt-dlp's own
+#    extractors.
+resolve_error=""
+attempts="$stage/attempts"
 
-if [ "$ok" -ne 0 ] && [ -n "$query" ] && { [ -z "$url" ] || ! started; }; then
-    echo "QSPHASE|Searching for a matching audio or video upload"
-    run "ytsearch1:$query" && ok=0
-    if [ "$ok" -ne 0 ] && ! started; then
-        echo "QSPHASE|Trying another source"
-        run "scsearch1:$query" && ok=0
+resolve_direct() {
+    [ -n "$url" ] || [ -n "$site" ] || return 1
+    local log="$stage/resolve.log" rc f first=1
+    rm -rf -- "$attempts"
+    python3 -I "$script_dir/resolve.py" --out-dir "$attempts" --kind "$kind" \
+        --url "$url" --site "$site" --query "$query" 2>"$log" &
+    pid=$!
+    wait "$pid"
+    rc=$?
+    pid=""
+    case "$rc" in
+        0) ;;
+        1) resolve_error="$(sed -n 's/^ERROR: //p' "$log" | tail -n 1)"; return 1 ;;
+        *) return 1 ;;
+    esac
+
+    for f in "$attempts"/attempt-*.json; do
+        [ -f "$f" ] || continue
+        [ "$first" -eq 1 ] || echo "QSPHASE|The site refused that request, trying the same file another way"
+        first=0
+        run --load-info-json "$f" && return 0
+        # Data on disk means the link works and only the transfer broke:
+        # stop here so a resume continues it.
+        started && return 1
+    done
+    return 1
+}
+
+ok=1
+if resolve_direct; then
+    ok=0
+elif ! started; then
+    # 2. yt-dlp's extractor for the page itself
+    case "$url" in
+        http://*|https://*)
+            echo "QSPHASE|Connecting to the original page"
+            run "$url" && ok=0
+            ;;
+    esac
+fi
+
+# 3. A similar upload elsewhere is another file than the one that was chosen
+#    (a live cut, a remix, a re-upload), so it is only searched for when the
+#    person said yes. Until then the widget is asked, and nothing is tried.
+if [ "$ok" -ne 0 ] && [ -n "$query" ] && ! started; then
+    if [ "$allow_similar" = yes ]; then
+        echo "QSPHASE|Searching for a matching audio or video upload"
+        run "ytsearch1:$query" && ok=0
+        if [ "$ok" -ne 0 ] && ! started; then
+            echo "QSPHASE|Trying another source"
+            run "scsearch1:$query" && ok=0
+        fi
+    else
+        echo "QSASK|$resolve_error"
+        exit 3
     fi
 fi
 

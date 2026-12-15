@@ -105,9 +105,7 @@ Rectangle {
                     && card.today.getDate() === day,
                 gregorianLabel: Qt.formatDate(date, "d MMM yyyy"),
                 jalaliLabel: PC.toPersianDigits(j.jd) + " " + PC.MONTHS[j.jm - 1]
-                    + " " + PC.toPersianDigits(j.jy),
-                gregorianShort: Qt.formatDate(date, "d MMM"),
-                jalaliShort: PC.toPersianDigits(j.jd) + " " + PC.MONTHS[j.jm - 1]
+                    + " " + PC.toPersianDigits(j.jy)
             })
         }
 
@@ -144,9 +142,7 @@ Rectangle {
                     && card.jalaliToday.jd === day,
                 gregorianLabel: Qt.formatDate(date, "d MMM yyyy"),
                 jalaliLabel: PC.toPersianDigits(day) + " " + PC.MONTHS[card.jMonth - 1]
-                    + " " + PC.toPersianDigits(card.jYear),
-                gregorianShort: Qt.formatDate(date, "d MMM"),
-                jalaliShort: PC.toPersianDigits(day) + " " + PC.MONTHS[card.jMonth - 1]
+                    + " " + PC.toPersianDigits(card.jYear)
             })
         }
 
@@ -155,90 +151,26 @@ Rectangle {
 
     readonly property var persianMonth: card.active ? card.buildPersianMonth() : []
 
+    // Holiday details are deliberately tied to the pointer hover only.
+    // A tap may keep a day highlighted on touch screens, but it does not
+    // open this hover-only detail container.
     readonly property var activeCell: {
-        if (!card.active)
+        if (!card.active || pager.hoverIndex < 0)
             return null
 
         const list = card.mode === 0 ? card.gregorianMonth : card.persianMonth
-        const index = pager.hoverIndex >= 0 ? pager.hoverIndex : pager.pinnedIndex
+        const index = pager.hoverIndex
 
-        if (index < 0 || index >= list.length)
+        if (index >= list.length)
             return null
 
         const cell = list[index]
         return cell && cell.valid ? cell : null
     }
 
-    // First holiday of the active calendar from today onwards, so the
-    // footer is useful even when the visible month has none.
-    readonly property var nextHoliday: {
-        if (!card.active)
-            return null
-
-        if (card.mode === 0)
-            return card.nextGregorianHoliday
-
-        const t = card.jalaliToday
-        let jy = t.jy
-        let jm = t.jm
-        let jd = t.jd
-
-        for (let i = 0; i < 400; i++) {
-            const names = Holidays.get(jy, jm, jd)
-
-            if (names.length > 0) {
-                const g = PC.toGregorian(jy, jm, jd)
-                const date = new Date(g.gy, g.gm - 1, g.gd)
-
-                return {
-                    names: names,
-                    ahead: i,
-                    gregorianShort: Qt.formatDate(date, "d MMM yyyy"),
-                    jalaliShort: PC.toPersianDigits(jd) + " " + PC.MONTHS[jm - 1]
-                        + " " + PC.toPersianDigits(jy)
-                }
-            }
-
-            jd += 1
-            if (jd > PC.monthLength(jy, jm)) {
-                jd = 1
-                jm += 1
-                if (jm > 12) {
-                    jm = 1
-                    jy += 1
-                }
-            }
-        }
-
-        return null
-    }
-
-    readonly property var nextGregorianHoliday: {
-        if (!card.active)
-            return null
-
-        const start = new Date(card.today.getFullYear(), card.today.getMonth(),
-            card.today.getDate())
-
-        for (let i = 0; i < 400; i++) {
-            const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i)
-            const names = GregorianHolidays.get(date.getFullYear(), date.getMonth() + 1,
-                date.getDate())
-
-            if (names.length > 0) {
-                const j = PC.toJalali(date.getFullYear(), date.getMonth() + 1, date.getDate())
-
-                return {
-                    names: names,
-                    ahead: i,
-                    gregorianShort: Qt.formatDate(date, "d MMM yyyy"),
-                    jalaliShort: PC.toPersianDigits(j.jd) + " " + PC.MONTHS[j.jm - 1]
-                        + " " + PC.toPersianDigits(j.jy)
-                }
-            }
-        }
-
-        return null
+    readonly property bool showHolidayDetails: {
+        const cell = card.activeCell
+        return !!(cell && cell.holiday && cell.names && cell.names.length > 0)
     }
 
     function setMode(value) {
@@ -281,46 +213,16 @@ Rectangle {
         ? (card.gYear === card.today.getFullYear() && card.gMonth === card.today.getMonth())
         : (card.jYear === card.jalaliToday.jy && card.jMonth === card.jalaliToday.jm)
 
-    // Footer: the hovered (or tapped) day, otherwise the next holiday.
-    // The Gregorian text is always on the left and the Jalali text on the
-    // right, whichever calendar is showing. The prefix ("Next holiday") and
-    // the holiday names go on the side of the calendar being viewed.
-    readonly property var footerSource: {
-        const cell = card.activeCell
-        if (cell)
-            return { greg: cell.gregorianLabel, jalali: cell.jalaliLabel,
-                     names: cell.names, prefix: "" }
+    // Gregorian is always shown on the left and Jalali on the right.
+    // The container exists only while hovering a holiday day.
+    readonly property string footerLeft: card.showHolidayDetails
+        ? card.activeCell.gregorianLabel : ""
 
-        const next = card.nextHoliday
-        if (!next)
-            return null
+    readonly property string footerRight: card.showHolidayDetails
+        ? card.activeCell.jalaliLabel : ""
 
-        const today = next.ahead === 0
-        return { greg: next.gregorianShort, jalali: next.jalaliShort, names: next.names,
-                 prefix: card.mode === 0
-                     ? (today ? "Today · " : "Next holiday · ")
-                     : (today ? "امروز: " : "تعطیل بعدی: ") }
-    }
-
-    readonly property string footerLeft: {
-        const src = card.footerSource
-        if (!src)
-            return card.mode === 0 ? "Hover a day for details" : ""
-        return (card.mode === 0 ? src.prefix : "") + src.greg
-    }
-
-    readonly property string footerRight: {
-        const src = card.footerSource
-        if (!src)
-            return card.mode === 1 ? "برای جزئیات روی یک روز بروید" : ""
-        return (card.mode === 1 ? src.prefix : "") + src.jalali
-    }
-
-    readonly property string footerDetail: card.footerSource
-        ? card.footerSource.names.join(" · ")
-        : ""
-
-    readonly property bool footerHighlight: footerDetail !== ""
+    readonly property string footerDetail: card.showHolidayDetails
+        ? card.activeCell.names.join(" · ") : ""
 
 
     component NavButton: Rectangle {
@@ -523,7 +425,7 @@ Rectangle {
         x: card.padding
         y: card.padding
         width: card.contentWidth
-        spacing: card.sectionGap
+        spacing: 0
 
         // ---- header: month title, calendar switch, month navigation ----
         Item {
@@ -614,6 +516,13 @@ Rectangle {
                     }
                 }
             }
+        }
+
+        // Keep the normal gap between the header and month grid. The gap
+        // before holiday details is included in the animated footer wrapper.
+        Item {
+            width: body.width
+            height: card.sectionGap
         }
 
         // ---- month grid: both calendars side by side, one in view ----
@@ -752,8 +661,8 @@ Rectangle {
                         else
                             pager.offset = card.mode * pager.width
                     } else {
-                        // A tap pins the day so its details stay visible on
-                        // touch screens, where there is no hover.
+                        // A tap keeps the day highlighted on touch screens.
+                        // Holiday details remain strictly hover-only.
                         pager.pinnedIndex = pager.hoverIndex
                     }
 
@@ -772,84 +681,112 @@ Rectangle {
             }
         }
 
-        // ---- footer: hovered day, otherwise the next holiday ----
-        // Gregorian on the left, Jalali on the right. Holiday names sit on
-        // the side of the calendar being viewed.
-        Rectangle {
-            id: footer
+        // ---- holiday details: only shown while hovering a holiday day ----
+        // The wrapper's height is animated so the card and popup grow/shrink
+        // with it. The clipped inner card slides up into view and down on exit.
+        Item {
+            id: footerContainer
 
             width: body.width
-            height: card.footerHeight
-            radius: 12
-            color: Theme.surface
+            height: card.showHolidayDetails ? card.sectionGap + card.footerHeight : 0
+            clip: true
 
-            Rectangle {
-                id: marker
-                anchors {
-                    left: parent.left
-                    leftMargin: 12
-                    verticalCenter: parent.verticalCenter
-                }
-                width: 3
-                height: 24
-                radius: 1.5
-                color: card.footerHighlight ? Theme.holiday : Theme.border
-
-                Behavior on color {
-                    ColorAnimation { duration: 120 }
+            Behavior on height {
+                NumberAnimation {
+                    duration: 220
+                    easing.type: Easing.OutCubic
                 }
             }
 
-            Column {
-                id: footerText
+            Rectangle {
+                id: footer
 
-                anchors {
-                    left: marker.right
-                    leftMargin: 12
-                    right: parent.right
-                    rightMargin: 14
-                    verticalCenter: parent.verticalCenter
-                }
-                spacing: 2
+                x: 0
+                y: footerContainer.height - card.footerHeight
+                width: footerContainer.width
+                height: card.footerHeight
+                radius: 12
+                color: Theme.surface
+                opacity: card.showHolidayDetails ? 1 : 0
 
-                Item {
-                    width: parent.width
-                    height: leftText.implicitHeight
-
-                    Text {
-                        id: leftText
-                        anchors.left: parent.left
-                        width: Math.min(implicitWidth, parent.width - rightText.width - 12)
-                        text: card.footerLeft
-                        elide: Text.ElideRight
-                        horizontalAlignment: Text.AlignLeft
-                        color: Theme.text
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                    }
-
-                    Text {
-                        id: rightText
-                        anchors.right: parent.right
-                        width: Math.min(implicitWidth, parent.width - 12 - 80)
-                        text: card.footerRight
-                        elide: Text.ElideRight
-                        horizontalAlignment: Text.AlignRight
-                        color: Theme.text
-                        font.family: Theme.persianFont
-                        font.pixelSize: 12
+                Behavior on y {
+                    NumberAnimation {
+                        duration: 220
+                        easing.type: Easing.OutCubic
                     }
                 }
 
-                Text {
-                    visible: text !== ""
-                    width: parent.width
-                    text: card.footerDetail
-                    elide: Text.ElideRight
-                    horizontalAlignment: card.mode === 0 ? Text.AlignLeft : Text.AlignRight
+                Behavior on opacity {
+                    NumberAnimation {
+                        duration: 150
+                        easing.type: Easing.OutCubic
+                    }
+                }
+
+                Rectangle {
+                    id: marker
+                    anchors {
+                        left: parent.left
+                        leftMargin: 12
+                        verticalCenter: parent.verticalCenter
+                    }
+                    width: 3
+                    height: 24
+                    radius: 1.5
                     color: Theme.holiday
-                    font.family: card.mode === 0 ? Theme.font : Theme.persianFont
-                    font.pixelSize: 11
+                }
+
+                Column {
+                    id: footerText
+
+                    anchors {
+                        left: marker.right
+                        leftMargin: 12
+                        right: parent.right
+                        rightMargin: 14
+                        verticalCenter: parent.verticalCenter
+                    }
+                    spacing: 2
+
+                    Item {
+                        width: parent.width
+                        height: leftText.implicitHeight
+
+                        Text {
+                            id: leftText
+                            anchors.left: parent.left
+                            width: Math.min(implicitWidth, parent.width - rightText.width - 12)
+                            text: card.footerLeft
+                            elide: Text.ElideRight
+                            horizontalAlignment: Text.AlignLeft
+                            color: Theme.text
+                            font.family: Theme.font
+                            font.pixelSize: 12
+                        }
+
+                        Text {
+                            id: rightText
+                            anchors.right: parent.right
+                            width: Math.min(implicitWidth, parent.width - 12 - 80)
+                            text: card.footerRight
+                            elide: Text.ElideRight
+                            horizontalAlignment: Text.AlignRight
+                            color: Theme.text
+                            font.family: Theme.persianFont
+                            font.pixelSize: 12
+                        }
+                    }
+
+                    Text {
+                        visible: text !== ""
+                        width: parent.width
+                        text: card.footerDetail
+                        elide: Text.ElideRight
+                        horizontalAlignment: card.mode === 0 ? Text.AlignLeft : Text.AlignRight
+                        color: Theme.holiday
+                        font.family: card.mode === 0 ? Theme.font : Theme.persianFont
+                        font.pixelSize: 11
+                    }
                 }
             }
         }

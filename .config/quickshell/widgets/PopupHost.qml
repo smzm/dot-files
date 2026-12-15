@@ -4,7 +4,9 @@ import QtQuick
 import ".."
 
 // The one popup window shared by the weather pill, the clock (its date
-// opens the calendar, its time the world clock) and the media icon.
+// opens the calendar, its time the world clock), the media icon and the
+// monitor icon. The monitor card is the only one that is not centred: it
+// opens at the right, under its icon.
 //
 // Weather and calendar used to be two separate windows, each with its own
 // hide timer, so moving the mouse from one trigger to the other left both
@@ -20,7 +22,7 @@ import ".."
 PanelWindow {
     id: root
 
-    // "weather", "calendar", "clock", "media", or "" to close.
+    // "weather", "calendar", "clock", "media", "monitor", or "" to close.
     property string target: ""
 
     // Last non-empty target, so the card keeps showing while fading out.
@@ -34,10 +36,18 @@ PanelWindow {
     readonly property bool playerHighlighted: hovered || triggerHovered
 
     readonly property int cardWidth: 448
+    readonly property int monitorWidth: 340
+    readonly property bool monitorShown: shown === "monitor"
+    readonly property int frameWidth: monitorShown ? monitorWidth : cardWidth
+
+    // Distance from the right screen edge to the middle of the monitor icon.
+    property real monitorAnchor: 0
+
     readonly property real frameHeight: Math.ceil(
         shown === "calendar" ? calendar.implicitHeight
         : shown === "clock" ? worldClock.implicitHeight
         : shown === "media" ? media.implicitHeight
+        : shown === "monitor" ? monitorCard.implicitHeight
         : weather.implicitHeight)
 
     onTargetChanged: {
@@ -54,19 +64,25 @@ PanelWindow {
             weather.reset()
         else if (target === "media")
             media.reset()
+        else if (target === "monitor")
+            monitorCard.reset()
 
         shown = target
     }
 
     // Horizontally centred just below the bar, like the weather card was.
+    // The monitor card instead hangs from the right edge, centred under its
+    // icon but never closer to the edge than the bar's own margin.
     anchors.top: true
+    anchors.right: monitorShown
     margins.top: 6
+    margins.right: Math.max(12, monitorAnchor - frameWidth / 2)
     exclusionMode: ExclusionMode.Normal
 
-    implicitWidth: cardWidth
+    implicitWidth: frameWidth
     implicitHeight: Math.ceil(Math.max(weather.implicitHeight,
         calendar.implicitHeight, worldClock.implicitHeight,
-        media.implicitHeight))
+        media.implicitHeight, monitorCard.implicitHeight))
 
     color: "transparent"
 
@@ -95,7 +111,7 @@ PanelWindow {
     Item {
         id: frame
 
-        width: root.cardWidth
+        width: root.frameWidth
         height: root.frameHeight
         clip: true
 
@@ -184,6 +200,23 @@ PanelWindow {
 
             active: root.open && root.shown === "media"
             opacity: root.shown === "media" ? 1 : 0
+            visible: opacity > 0.01
+
+            Behavior on opacity {
+                NumberAnimation { duration: 180; easing.type: Easing.InOutQuad }
+            }
+        }
+
+        MonitorCard {
+            id: monitorCard
+            width: parent.width
+            screenName: root.screen ? root.screen.name : ""
+
+            color: "transparent"
+            border.width: 0
+
+            active: root.open && root.shown === "monitor"
+            opacity: root.shown === "monitor" ? 1 : 0
             visible: opacity > 0.01
 
             Behavior on opacity {
