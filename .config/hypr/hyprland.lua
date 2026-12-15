@@ -49,14 +49,13 @@ local colorPicker = "hyprpicker"
 --
 hl.on("hyprland.start", function()
 	hl.exec_cmd("gnome-keyring-daemon --start --components=secrets")
-	-- hl.exec_cmd("xrdb -merge ~/.Xresources")
-	hl.exec_cmd("waypaper --restore")
-	hl.exec_cmd("hypridle")
 	hl.exec_cmd("hyprpolkitagent")
+	hl.exec_cmd("hypridle")
+	hl.exec_cmd("hyprsunset")
 	hl.exec_cmd("waybar")
+	hl.exec_cmd("waypaper --restore")
 	hl.exec_cmd("nm-applet")
 	hl.exec_cmd("clipse -listen")
-	hl.exec_cmd("gammastep -l 36.2605:59.6168 -t 6500:4000 -b 1.0:0.9")
 	hl.exec_cmd("dex -a")
 end)
 
@@ -194,6 +193,9 @@ hl.config({
 			passes = 3,
 			vibrancy = 0.1696,
 			popups = true,
+			brightness = 0.9,
+			contrast = 0.95,
+			noise = 0.01,
 		},
 	},
 
@@ -459,6 +461,10 @@ hl.bind(secondMod .. " + Print", hl.dsp.exec_cmd('grim -g "$(slurp)" - | swappy 
 
 hl.bind(secondMod .. " + V", hl.dsp.exec_cmd("~/.local/bin/paste-markdown"))
 
+-- Hex dictation: hold Right Alt
+hl.bind("Alt_R", hl.dsp.exec_cmd("hex dictation start"))
+hl.bind("Alt_R", hl.dsp.exec_cmd("hex dictation stop"), { release = true })
+
 -- Persistent per-workspace layout toggle (dwindle <-> scrolling)
 local stateDir = (os.getenv("XDG_STATE_HOME") or (os.getenv("HOME") .. "/.local/state")) .. "/hypr"
 local stateFile = stateDir .. "/scrolling-workspaces"
@@ -623,3 +629,9 @@ hl.window_rule({
 		"monitor_h - 304 - 50",
 	},
 })
+
+-- Added by the Quickshell monitor widget
+hl.monitor({ output = "DP-3", mode = "3440x1440@120.00", position = "0x0", scale = 1.25 })
+
+-- Added by the Quickshell monitor widget (system text size for Qt apps)
+hl.env("QT_FONT_DPI", "96")
