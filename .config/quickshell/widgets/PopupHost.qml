@@ -177,6 +177,7 @@ PanelWindow {
         MediaCard {
             id: media
             width: parent.width
+            screenName: root.screen ? root.screen.name : ""
 
             color: "transparent"
             border.width: 0

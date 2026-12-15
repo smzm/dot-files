@@ -49,6 +49,8 @@ QtObject {
         onMediaStatusChanged: {
             if (mediaStatus === MediaPlayer.EndOfMedia)
                 MediaData.playbackEnded()
+            else if (mediaStatus === MediaPlayer.LoadedMedia || mediaStatus === MediaPlayer.BufferedMedia)
+                MediaData.applyPendingSeek()
         }
 
         onErrorOccurred: (error, errorString) => MediaData.playbackFailed(errorString)

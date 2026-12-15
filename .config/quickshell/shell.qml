@@ -16,4 +16,11 @@ ShellRoot {
         model: Quickshell.screens
         EqualizerOverlay {}
     }
+
+    // A selected monitor gets one fullscreen video surface. The popup player
+    // remains alive behind it, but the media engine renders into this surface.
+    Variants {
+        model: Quickshell.screens
+        FullScreenVideo {}
+    }
 }

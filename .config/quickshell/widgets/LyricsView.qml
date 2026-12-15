@@ -189,15 +189,7 @@ Item {
             }
         }
 
-        Text {
-            anchors.horizontalCenter: parent.horizontalCenter
-            color: Theme.textMuted
-            font.family: Theme.font
-            font.pixelSize: 12
-            text: root.mode === "loading" ? "Looking for lyrics"
-                : root.mode === "instrumental" ? "Instrumental"
-                : root.mode === "none" ? "No lyrics found"
-                : ""
-        }
+        // Icon only: the header in the media card explains the state
+        // in a tooltip.
     }
 }

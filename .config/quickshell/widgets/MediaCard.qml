@@ -10,6 +10,7 @@ Rectangle {
     id: card
 
     property bool active: false
+    property string screenName: ""
 
     implicitWidth: 448
     // "player" or "library" (the list of downloads)
@@ -20,7 +21,11 @@ Rectangle {
 
     // Downloads and the saved-media player share one height, so clicking a
     // file never shrinks the popup away from under the pointer.
-    implicitHeight: inLibrary || sheetOpen ? 531
+    // The download sheet sizes itself from its real content. It no longer
+    // reserves hundreds of empty pixels around the state explanation.
+    implicitHeight: sheetOpen
+        ? (sheetLoader.item ? sheetLoader.item.implicitHeight + 2 : 531)
+        : inLibrary ? 531
         : MediaData.hasPlayer ? body.implicitHeight + 36 : 170
     radius: 18
     color: Theme.bg
@@ -31,7 +36,7 @@ Rectangle {
     // The video is drawn by the popup that is open (there is one bar, and so
     // one card, per screen).
     function claimVideo() {
-        if (active && stageLoader.item)
+        if (active && !MediaData.videoFullscreen && stageLoader.item)
             MediaData.videoSurface = stageLoader.item.output
     }
 
@@ -39,6 +44,11 @@ Rectangle {
         target: MediaData
         function onEmbeddedVideoChanged() { card.claimVideo() }
         function onEngineChanged() { Qt.callLater(card.claimVideo) }
+        function onVideoFullscreenChanged() {
+            if (!MediaData.videoFullscreen)
+                Qt.callLater(card.claimVideo)
+        }
+        function onLocalItemChanged() { card.pane = "main" }
     }
 
     onActiveChanged: {
@@ -52,6 +62,22 @@ Rectangle {
 
     // The download options sheet, drawn over the lyrics.
     property bool sheetOpen: false
+
+    // What the area under the controls shows: "main" (the video, or the
+    // lyrics), "chapters" or "subs". A new file starts on "main".
+    property string pane: "main"
+    readonly property bool hasChapters: MediaData.offline && MediaData.chapters.length > 0
+    readonly property bool hasSubs: MediaData.offline && MediaData.subTracks.length > 0
+    readonly property string stagePane: {
+        if (pane === "chapters" && hasChapters)
+            return "chapters"
+        if (pane === "subs" && hasSubs)
+            return "subs"
+        // A saved track without lyrics shows its subtitles in their place
+        if (!MediaData.videoOn && !MediaData.lyricsAvailable && hasSubs)
+            return "subs"
+        return "main"
+    }
 
     function reset() { sheetOpen = false }
 
@@ -76,11 +102,15 @@ Rectangle {
             anchors.fill: parent
             // Only fetch/decode artwork while the popup is actually open.
             source: card.active ? MediaData.artUrl : ""
-            sourceSize: Qt.size(64, 64)
+            sourceSize: Qt.size(256, 256)
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: false
             visible: false
+            onStatusChanged: {
+                if (status === Image.Error && !MediaData.offline)
+                    MediaData.requestBrowserArtwork(true)
+            }
         }
 
         MultiEffect {
@@ -163,6 +193,11 @@ Rectangle {
                     cache: false
                     opacity: status === Image.Ready ? 1 : 0
 
+                    onStatusChanged: {
+                        if (status === Image.Error && !MediaData.offline)
+                            MediaData.requestBrowserArtwork(true)
+                    }
+
                     Behavior on opacity { NumberAnimation { duration: 220 } }
                 }
 
@@ -233,6 +268,8 @@ Rectangle {
                 width: parent.width
                 value: MediaData.position
                 maximum: MediaData.length
+                chapters: MediaData.chapters
+                marks: MediaData.chapterStarts
                 seekable: MediaData.canSeek
                 onSeeked: to => MediaData.seekTo(to)
             }
@@ -240,6 +277,26 @@ Rectangle {
             Item {
                 width: parent.width
                 height: 14
+
+                // The chapter being played; click for the list of them
+                Text {
+                    id: chapterLabel
+                    anchors {
+                        left: parent.left; right: parent.right
+                        leftMargin: 64; rightMargin: 64
+                        verticalCenter: parent.verticalCenter
+                    }
+                    visible: card.hasChapters && MediaData.chapter !== null
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    text: MediaData.chapter ? MediaData.chapter.title : ""
+                    color: chapterHover.hovered ? Theme.text : Theme.textMuted
+                    font.family: MediaData.fontFor(text)
+                    font.pixelSize: 11
+
+                    HoverHandler { id: chapterHover; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: card.pane = card.pane === "chapters" ? "main" : "chapters" }
+                }
 
                 Text {
                     anchors.left: parent.left
@@ -251,10 +308,17 @@ Rectangle {
                 Text {
                     anchors.right: parent.right
                     visible: MediaData.length > 0
-                    text: card.fmt(MediaData.length)
+                    text: MediaData.showRemainingTime
+                        ? "-" + MediaData.fmtTime(Math.max(0, MediaData.length - MediaData.position))
+                        : card.fmt(MediaData.length)
                     color: Theme.textMuted
                     font.family: Theme.font
                     font.pixelSize: 11
+
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    TapHandler {
+                        onTapped: MediaData.showRemainingTime = !MediaData.showRemainingTime
+                    }
                 }
             }
         }
@@ -339,6 +403,21 @@ Rectangle {
                 tonal: true
                 icon: "close"
                 onClicked: MediaData.stopLocal()
+            }
+
+            // QtMultimedia renders in VideoStage; mpv has its own video
+            // window, so expose the same fullscreen action beside the eject control.
+            IconButton {
+                id: mpvFullscreenButton
+                visible: MediaData.offline && MediaData.videoOn && !MediaData.embeddedVideo
+                anchors { left: eject.right; leftMargin: 4; verticalCenter: parent.verticalCenter }
+                size: 32
+                iconSize: 16
+                tonal: true
+                icon: MediaData.mpvFullscreen ? "fullscreenexit" : "fullscreen"
+                iconColor: MediaData.mpvFullscreen ? Theme.accent : Theme.text
+                enabled: MediaData.mpvConnected
+                onClicked: MediaData.toggleVideoFullscreen(card.screenName)
             }
 
             // Transport
@@ -450,25 +529,44 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 7
 
+                // Icon only; what it means is shown as a tooltip (in the
+                // status line on the right) while it is hovered.
                 Icon {
+                    id: lyricsIcon
                     anchors.verticalCenter: parent.verticalCenter
                     name: MediaData.videoOn ? "video" : "lyrics"
                     size: 14
                     strokeWidth: 2.1
-                    color: Theme.textMuted
+                    color: lyricsHover.hovered || card.stagePane === "main" && (card.hasChapters || card.hasSubs)
+                        ? Theme.text : Theme.textMuted
+
+                    HoverHandler {
+                        id: lyricsHover
+                        cursorShape: card.hasChapters || card.hasSubs ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    }
+                    TapHandler { onTapped: card.pane = "main" }
                 }
-                Text {
+
+                // Chapters and subtitles of a saved file
+                IconButton {
+                    id: chaptersTab
+                    visible: card.hasChapters
                     anchors.verticalCenter: parent.verticalCenter
-                    text: MediaData.videoOn ? "Video"
-                        : MediaData.lyricState === "synced" ? "Lyrics, synced"
-                        : MediaData.lyricState === "plain" ? "Lyrics"
-                        : MediaData.lyricState === "loading" ? "Searching for lyrics…"
-                        : MediaData.lyricState === "instrumental" ? "Instrumental"
-                        : MediaData.lyricState === "none" ? "No lyrics found"
-                        : "Lyrics will be searched automatically"
-                    color: Theme.textMuted
-                    font.family: Theme.font
-                    font.pixelSize: 11
+                    size: 22
+                    iconSize: 13
+                    icon: "list"
+                    iconColor: card.stagePane === "chapters" ? Theme.accent : Theme.textMuted
+                    onClicked: card.pane = card.stagePane === "chapters" ? "main" : "chapters"
+                }
+                IconButton {
+                    id: subsTab
+                    visible: card.hasSubs
+                    anchors.verticalCenter: parent.verticalCenter
+                    size: 22
+                    iconSize: 14
+                    icon: "cc"
+                    iconColor: card.stagePane === "subs" ? Theme.accent : Theme.textMuted
+                    onClicked: card.pane = card.stagePane === "subs" ? "main" : "subs"
                 }
             }
 
@@ -483,16 +581,26 @@ Rectangle {
                 color: save.phase === "error" ? Theme.holiday
                     : save.busy ? Theme.accent
                     : Theme.textMuted
-                text: repeatButton.hovered ? (MediaData.repeatOne
+                text: chaptersTab.hovered ? "Chapters, " + MediaData.chapters.length
+                    : subsTab.hovered ? "Subtitles, " + MediaData.subTracks.length
+                        + (MediaData.subTracks.length === 1 ? " language" : " languages")
+                    : lyricsHover.hovered ? (MediaData.videoOn ? "Video"
+                        : MediaData.lyricState === "synced" ? "Lyrics, synced"
+                        : MediaData.lyricState === "plain" ? "Lyrics"
+                        : MediaData.lyricState === "loading" ? "Searching for lyrics…"
+                        : MediaData.lyricState === "instrumental" ? "Instrumental"
+                        : MediaData.lyricState === "none" ? "No lyrics found"
+                        : "Lyrics are searched automatically")
+                    : repeatButton.hovered ? (MediaData.repeatOne
                         ? "Repeat one enabled · replay after each finish"
                         : "Repeat current media after it finishes")
                     : volume.hovered ? "Volume " + Math.round((MediaData.muted ? 0 : MediaData.volume) * 100) + "%"
                     : eject.hovered ? "Back to the browser"
+                    : mpvFullscreenButton.hovered ? (MediaData.mpvFullscreen ? "Exit fullscreen" : "Fullscreen")
                     : saveButton.hovered ? "Download options"
                     : playLocalButton.hovered ? "Play the offline copy"
                     : pinButton.hovered ? "Opacity " + MediaData.popupOpacity + "% · scroll to adjust; click to pin"
-                    : MediaData.offline ? (MediaData.queue.length > 1
-                        ? (MediaData.queueIndex + 1) + " of " + MediaData.queue.length : "")
+                    : MediaData.offline ? ""
                     : save.job ? MediaData.jobStatus(save.job)
                     : save.saved ? "Saved offline"
                     : ""
@@ -504,7 +612,8 @@ Rectangle {
         Item {
             id: stage
             width: parent.width
-            height: MediaData.embeddedVideo ? 232 : MediaData.lyricsAvailable ? 168 : 0
+            height: card.stagePane !== "main" ? (MediaData.embeddedVideo ? 232 : 168)
+                : MediaData.embeddedVideo ? 232 : MediaData.lyricsAvailable ? 168 : 0
             implicitHeight: height
             visible: height > 0.5
             clip: true
@@ -513,9 +622,12 @@ Rectangle {
 
             LyricsView {
                 anchors.fill: parent
-                opacity: MediaData.lyricsAvailable && !MediaData.embeddedVideo ? 1 : 0
-                y: MediaData.lyricsAvailable && !MediaData.embeddedVideo ? 0 : 24
-                scale: MediaData.lyricsAvailable && !MediaData.embeddedVideo ? 1 : 0.98
+                opacity: MediaData.lyricsAvailable && !MediaData.embeddedVideo
+                    && card.stagePane === "main" ? 1 : 0
+                y: MediaData.lyricsAvailable && !MediaData.embeddedVideo
+                    && card.stagePane === "main" ? 0 : 24
+                scale: MediaData.lyricsAvailable && !MediaData.embeddedVideo
+                    && card.stagePane === "main" ? 1 : 0.98
                 visible: opacity > 0.01
 
                 Behavior on opacity { NumberAnimation { duration: 260 } }
@@ -530,14 +642,31 @@ Rectangle {
                 active: MediaData.embeddedVideo
                 source: "VideoStage.qml"
 
-                opacity: MediaData.embeddedVideo ? 1 : 0
-                scale: MediaData.embeddedVideo ? 1 : 0.94
+                opacity: MediaData.embeddedVideo && card.stagePane === "main" ? 1 : 0
+                scale: MediaData.embeddedVideo && card.stagePane === "main" ? 1 : 0.94
                 visible: opacity > 0.01
 
                 Behavior on opacity { NumberAnimation { duration: 280 } }
                 Behavior on scale { NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
 
-                onLoaded: card.claimVideo()
+                onLoaded: {
+                    item.screenName = card.screenName
+                    card.claimVideo()
+                }
+            }
+
+            // Built only while shown: a long video has thousands of lines
+            Loader {
+                anchors.fill: parent
+                active: card.stagePane === "chapters"
+                visible: active
+                source: "ChaptersView.qml"
+            }
+            Loader {
+                anchors.fill: parent
+                active: card.stagePane === "subs"
+                visible: active
+                source: "SubtitlesView.qml"
             }
         }
     }

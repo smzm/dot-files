@@ -14,6 +14,8 @@ Rectangle {
 
     color: Theme.bg
     radius: 17
+    implicitHeight: 16 + head.height + 16 + optionsPanel.implicitHeight
+        + 12 + statusPanel.implicitHeight + 12 + actionsPanel.implicitHeight + 16
 
     // Swallow clicks and hover so nothing underneath reacts.
     MouseArea { anchors.fill: parent; hoverEnabled: true }
@@ -72,10 +74,13 @@ Rectangle {
 
     // ---- options ----
     Column {
+        id: optionsPanel
         anchors { left: parent.left; right: parent.right; top: head.bottom; margins: 16 }
-        spacing: 14
+        spacing: 10
 
+        // Nothing to choose for an audio track
         Segmented {
+            visible: !MediaData.audioOnly
             width: parent.width
             model: [{ id: "audio", label: "Audio", icon: "note" },
                     { id: "video", label: "Video", icon: "video" }]
@@ -109,6 +114,54 @@ Rectangle {
                                     v => v === "best" ? "Best" : v + "p")
                 current: MediaData.dlQuality
                 onPicked: id => MediaData.setQuality(id)
+            }
+        }
+
+        Column {
+            visible: root.video
+            width: parent.width
+            spacing: 6
+
+            Label { text: "Subtitles" }
+            Segmented {
+                width: parent.width
+                model: [{ id: "off", label: "Off" },
+                        { id: "manual", label: "Subtitles" },
+                        { id: "auto", label: "+ Auto captions" }]
+                current: MediaData.subsMode
+                onPicked: id => MediaData.setSubs(id)
+            }
+            Label {
+                width: parent.width
+                wrapMode: Text.Wrap
+                font.pixelSize: 10
+                text: MediaData.subsMode === "off" ? "The cover and supported metadata are embedded in the video"
+                    : MediaData.subsMode === "manual" ? "Download manually uploaded subtitles in the selected languages"
+                    : "Prefer manual subtitles; use matching automatic captions when none are available"
+            }
+
+            Column {
+                visible: root.video && MediaData.subsMode !== "off"
+                width: parent.width
+                spacing: 5
+
+                Label { text: "Subtitle languages" }
+
+                Flow {
+                    width: parent.width
+                    spacing: 5
+
+                    Repeater {
+                        model: MediaData.subtitleLanguageOptions
+
+                        delegate: Chip {
+                            required property var modelData
+                            label: modelData.label
+                            selected: MediaData.subLangSelected(modelData.code)
+                            onClicked: MediaData.toggleSubLang(modelData.code)
+                        }
+                    }
+                }
             }
         }
 
@@ -159,9 +212,67 @@ Rectangle {
         }
     }
 
-    // ---- actions ----
+    // ---- live state and actions ---------------------------------------------
+    // The status card is only as tall as its title and wrapped explanation.
+    // It used to stretch between the options and action areas, leaving large
+    // blank bands above and below the text on tall popups.
+    Rectangle {
+        id: statusPanel
+        anchors {
+            left: parent.left
+            right: parent.right
+            top: optionsPanel.bottom
+            leftMargin: 16
+            rightMargin: 16
+            topMargin: 12
+        }
+        implicitHeight: statusContent.implicitHeight + 24
+        height: implicitHeight
+        radius: 12
+        color: Theme.surface
+
+        Column {
+            id: statusContent
+            anchors {
+                left: parent.left
+                right: parent.right
+                verticalCenter: parent.verticalCenter
+                leftMargin: 14
+                rightMargin: 14
+            }
+            spacing: 5
+
+            Text {
+                width: parent.width
+                text: MediaData.downloadStatusTitle(root.job)
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+
+            Text {
+                width: parent.width
+                text: MediaData.downloadStatusText(root.job)
+                color: Theme.textMuted
+                font.family: Theme.font
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+
     Column {
-        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 16 }
+        id: actionsPanel
+        anchors {
+            left: parent.left
+            right: parent.right
+            top: statusPanel.bottom
+            leftMargin: 16
+            rightMargin: 16
+            topMargin: 12
+        }
         spacing: 8
 
         JobRow {

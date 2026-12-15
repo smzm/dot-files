@@ -14,7 +14,7 @@ Rectangle {
     readonly property bool going: phase === "running" || phase === "queued"
     readonly property bool stopped: phase === "cancelled" || phase === "error"
 
-    implicitHeight: 70
+    implicitHeight: 96
     radius: 14
     color: Theme.surface
 
@@ -24,7 +24,7 @@ Rectangle {
             right: actions.left; rightMargin: 12
             verticalCenter: parent.verticalCenter
         }
-        spacing: 6
+        spacing: 7
 
         Text {
             width: parent.width
@@ -38,7 +38,7 @@ Rectangle {
 
         Rectangle {
             width: parent.width
-            height: 4
+            height: 5
             radius: 2
             color: "#1FFFFFFF"
 
@@ -57,6 +57,8 @@ Rectangle {
             width: parent.width
             text: MediaData.jobStatus(root.job)
             color: root.phase === "error" ? Theme.holiday : Theme.textMuted
+            wrapMode: Text.Wrap
+            maximumLineCount: 2
             elide: Text.ElideRight
             font.family: Theme.font
             font.pixelSize: 10

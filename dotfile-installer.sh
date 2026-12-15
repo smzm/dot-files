@@ -229,7 +229,8 @@ PACKAGES=(
     # "4|waybar-git|aur|Highly customizable Wayland status bar|config:.config/waybar=>~/.config/waybar|"
     # "4|waybar-lyric|aur|Waybar lyrics module||"
     "4|quickshell|pacman|Flexible toolkit for making desktop shells with QtQuick||"
-    
+
+    "4|python-mutagen|pacman|An audio metadata tag reader and writer (python library)||"
     "4|qt6-multimedia|pacman|Classes for audio, video, radio and camera functionality||"
     "4|inotify-tools|pacman|Filesystem event monitoring utilities||"
     "4|python-setuptools|pacman|Python package build and installation utilities||"

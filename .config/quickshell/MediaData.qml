@@ -4,6 +4,8 @@ import Quickshell.Io
 import Quickshell.Services.Mpris
 import Quickshell.Services.Pipewire
 import QtQuick
+import "widgets/Chapters.js" as Chapters
+import "widgets/Subtitles.js" as Subs
 
 // Everything the media widget knows, shared by all monitors.
 //
@@ -19,7 +21,12 @@ Singleton {
     // Hide the bar icon completely while no player exists.
     readonly property bool hideWhenIdle: false
     // Where downloads go (Audio and Video subfolders are created inside).
-    readonly property string downloadDir: Quickshell.env("HOME") + "/Music/Quickshell"
+    // Changed with the gear button in the download sheet.
+    readonly property string defaultDownloadDir: Quickshell.env("HOME") + "/Music/Quickshell"
+    readonly property string downloadDir: saved.downloadDir || defaultDownloadDir
+    // Shared by the popup and fullscreen player: false shows total duration,
+    // true shows the remaining time as a negative value.
+    property bool showRemainingTime: false
 
     readonly property var audioFormats: ["mp3", "m4a", "opus", "flac", "wav", "ogg"]
     readonly property var videoFormats: ["mp4", "mkv", "webm"]
@@ -64,6 +71,8 @@ Singleton {
         Qt.callLater(() => root.sticky = root.player)
         root.externalWasPlaying = root.player !== null && root.player.isPlaying
         root.externalNearEnd = false
+        if (root.tracking)
+            root.browserArtDelay.restart()
 
         // Do not leave a repeat-one override behind on a player we stopped
         // controlling. Restore that player's previous repeat setting.
@@ -90,8 +99,18 @@ Singleton {
     readonly property string source: offline ? (videoOn ? "Offline video" : "Offline audio")
         : player ? (player.identity || "") : ""
     readonly property bool fromBrowser: player !== null && isBrowser(player)
+    // A few browser media integrations publish title/artist but omit
+    // mpris:artUrl. In that case the popup resolves artwork on demand and
+    // keeps the resulting image on disk in Quickshell's cache.
+    property var browserArtworkCache: ({})
+    property string browserArtworkAttempted: ""
+    property string browserArtworkPendingKey: ""
+    property var browserArtworkPendingArgs: null
+    readonly property string externalArtworkKey: player
+        ? Qt.md5([player.dbusName || player.identity || "", player.uniqueId,
+            root.trackKey, root.pageUrl(), player.trackArtUrl || ""].join("|")) : ""
     readonly property string artUrl: offline ? coverUrl
-        : player ? (player.trackArtUrl || "") : ""
+        : player ? (browserArtworkCache[externalArtworkKey] || player.trackArtUrl || "") : ""
 
     // ---- track info, cleaned up -----------------------------------------
     // Browsers give raw page titles: "Artist - Song (Official Video)" with
@@ -261,7 +280,9 @@ Singleton {
         : player !== null && player.canGoNext
     readonly property bool canPrevious: offline || (player !== null && player.canGoPrevious)
 
-    // True while the popup is open: only then is the position polled.
+    // True while the popup is open: only then is the position polled and
+    // missing browser artwork resolved. Artwork lookup is deliberately
+    // deferred until the user opens the popup to keep idle resource use low.
     property bool tracking: false
 
     // Use MPRIS native repeat where supported. For players that do not expose
@@ -311,6 +332,35 @@ Singleton {
                 }
             }
         }
+    }
+
+    function toggleVideoFullscreen(screenName) {
+        if (!root.videoOn)
+            return
+        if (root.engine) {
+            if (root.videoFullscreen) {
+                root.exitVideoFullscreen()
+            } else {
+                root.videoPreviousSurface = root.videoSurface
+                root.videoFullscreenScreen = String(screenName || "")
+                root.videoFullscreen = true
+            }
+            return
+        }
+        root.mpvFullscreen = !root.mpvFullscreen
+        if (mpvSocket.connected)
+            root.sendMpv({ command: ["set_property", "fullscreen", root.mpvFullscreen] })
+    }
+
+    function exitVideoFullscreen() {
+        root.videoFullscreen = false
+        root.videoFullscreenScreen = ""
+        if (root.videoPreviousSurface)
+            root.videoSurface = root.videoPreviousSurface
+        root.videoPreviousSurface = null
+        if (root.mpvFullscreen && mpvSocket.connected)
+            root.sendMpv({ command: ["set_property", "fullscreen", false] })
+        root.mpvFullscreen = false
     }
 
     function toggle() {
@@ -452,7 +502,7 @@ Singleton {
     readonly property string lyricsKey:
         trackKey + "|" + Math.round(length)
 
-    // Local .lrc files saved by this widget carry [ti:]/[ar:] tags. If they
+    // Lyrics saved by this widget carry [ti:]/[ar:] tags. If they
     // name a different track, the file belongs to some other media (a stale
     // or mis-associated download) and must not be shown.
     function lyricTag(text, letter) {
@@ -606,11 +656,12 @@ Singleton {
         root.lyricsFor = ""
 
         if (root.offline) {
-            // Still reading for another track: onExited asks again
+            // Offline lyrics must come from the file's own embedded metadata.
             if (lrcProc.running)
                 return
             lrcProc.forKey = root.lyricsKey
-            lrcProc.command = ["cat", root.localItem.path.replace(/\.[^./]+$/, "") + ".lrc"]
+            lrcProc.command = ["python3", "-I", "-c", root.lyricsReadScript,
+                               root.localItem.path]
             lrcProc.running = true
             return
         }
@@ -657,11 +708,9 @@ Singleton {
                 if (text.trim() !== "" && root.lyricFileMatchesTrack(text))
                     root.applyLyrics(JSON.stringify(/\[\d+:\d+/.test(text)
                         ? { syncedLyrics: text } : { plainLyrics: text }), lrcProc.forKey)
-                else if (!lyricsProc.running)
-                    lyricsProc.launch()
                 else {
-                    lyricsProc.restartWanted = true
-                    lyricsProc.running = false
+                    root.lyricsFor = root.lyricsKey
+                    root.lyricState = "none"
                 }
             }
         }
@@ -715,6 +764,54 @@ Singleton {
         }
     }
 
+    // ---- download folder -------------------------------------------------
+    property string dirError: ""
+    property string pendingDir: ""
+    signal downloadDirApplied()
+
+    // "~/x/" -> "/home/me/x"; empty if the path is not absolute.
+    function cleanPath(text) {
+        let p = String(text || "").trim()
+        if (p === "~" || p.indexOf("~/") === 0)
+            p = Quickshell.env("HOME") + p.slice(1)
+        if (p.charAt(0) !== "/")
+            return ""
+        return p.replace(/\/{2,}/g, "/").replace(/(.)\/$/, "$1")
+    }
+
+    // Create the folder if needed and use it only if it is writable.
+    function setDownloadDir(text) {
+        if (dirCheck.running)
+            return
+        const path = root.cleanPath(text)
+        if (path === "") {
+            root.dirError = "Enter a full path, such as ~/Downloads"
+            return
+        }
+        root.dirError = ""
+        root.pendingDir = path
+        dirCheck.command = ["sh", "-c", "mkdir -p -- \"$1\" && [ -w \"$1\" ]", "sh", path]
+        dirCheck.running = true
+    }
+
+    Process {
+        id: dirCheck
+
+        onExited: (code, status) => {
+            if (code !== 0) {
+                root.dirError = "Cannot create or write to that folder"
+                return
+            }
+            const path = root.pendingDir
+            const isDefault = path === root.defaultDownloadDir
+            if (!isDefault && saved.usedDirs.indexOf(path) < 0)
+                saved.usedDirs = saved.usedDirs.concat([path])
+            saved.downloadDir = isDefault ? "" : path
+            root.refreshLibrary()
+            root.downloadDirApplied()
+        }
+    }
+
     // ---- offline copies (yt-dlp) ------------------------------------------
     // Every unfinished download is a "job", remembered across restarts:
     //   queued | running | paused | cancelled | error
@@ -731,27 +828,111 @@ Singleton {
     property real dlSpeed: 0
     property real dlEta: 0
     property string dlPhase: ""
+    property bool dlArtworkFallback: false
     property string dlError: ""
     property string dlFile: ""
+    property string activeDir: ""
 
     // Saved files by track, remembered across restarts.
     property string localFile: ""
 
-    // Chosen in the download sheet, remembered across restarts.
-    readonly property string dlKind: saved.kind
-    readonly property string dlFormat: saved.kind === "video" ? saved.videoFormat : saved.audioFormat
+    // Sites and apps where what plays is sound only.
+    readonly property var audioSites: ["music.youtube.com", "open.spotify.com",
+        "soundcloud.com", "bandcamp.com", "mixcloud.com", "audiomack.com",
+        "music.apple.com", "podcasts.apple.com", "deezer.com", "tidal.com",
+        "castbox.fm", "play.radiojavan.com"]
+
+    // MPRIS does not say whether a track has a picture, so go by its address.
+    function isAudioOnly(url, browser, title) {
+        // A file opened in a browser is titled with its name ("song.mp3"),
+        // which helps when the browser gives no address.
+        const named = String(title || "").toLowerCase()
+            .match(/\.([a-z0-9]{2,4})(?=$|\s+[\(\[|\u2014\u2013-])/)
+        if (named && root.audioExts.indexOf(named[1]) >= 0)
+            return true
+
+        // Music players may give no address. A browser without one could be
+        // playing anything, so keep both choices there.
+        if (url === "")
+            return !browser
+        const path = url.split(/[?#]/)[0].toLowerCase()
+        const ext = path.slice(path.lastIndexOf(".") + 1)
+        if (root.audioExts.indexOf(ext) >= 0)
+            return true
+        const m = url.match(/^https?:\/\/([^\/:?#]+)/i)
+        const host = m ? m[1].toLowerCase() : ""
+        return root.audioSites.some(s => host === s || host.endsWith("." + s))
+    }
+
+    readonly property bool audioOnly: player !== null
+        && isAudioOnly(String((player.metadata || {})["xesam:url"] || ""), fromBrowser,
+            player.trackTitle)
+
+    // Chosen in the download sheet, remembered across restarts. An audio
+    // track is always saved as audio, without changing the saved choice.
+    readonly property string dlKind: audioOnly ? "audio" : saved.kind
+    readonly property string dlFormat: dlKind === "video" ? saved.videoFormat : saved.audioFormat
     readonly property string dlQuality: saved.videoQuality
     readonly property bool useCookies: saved.cookies
 
     function setKind(k) { saved.kind = k }
     function setFormat(f) {
-        if (saved.kind === "video")
+        if (root.dlKind === "video")
             saved.videoFormat = f
         else
             saved.audioFormat = f
     }
     function setQuality(q) { saved.videoQuality = q }
     function setCookies(on) { saved.cookies = on }
+
+    // Subtitles saved with a download: off, manual (made by people) or auto
+    // (and automatic captions when there are none). Languages are yt-dlp
+    // patterns; the default is the language of the system, and English.
+    readonly property string subsMode: saved.subs || "auto"
+    readonly property string defaultSubLangs: {
+        const sys = String(Qt.locale().name || "").split(/[_-]/)[0].toLowerCase()
+        return sys !== "" && sys !== "c" && sys !== "en" ? sys + ".*,en.*" : "en.*"
+    }
+    readonly property string subLangsValue: saved.subLangs || root.defaultSubLangs
+    readonly property var subtitleLanguageOptions: {
+        const sys = String(Qt.locale().name || "").split(/[_-]/)[0].toLowerCase()
+        const options = [
+            { code: "en", label: "English" },
+            { code: "fa", label: "Persian" },
+            { code: "pl", label: "Polish" },
+            { code: "ar", label: "Arabic" },
+            { code: "es", label: "Spanish" },
+            { code: "fr", label: "French" },
+            { code: "de", label: "German" },
+            { code: "ja", label: "Japanese" },
+            { code: "zh", label: "Chinese" },
+            { code: "ru", label: "Russian" },
+            { code: "pt", label: "Portuguese" },
+            { code: "tr", label: "Turkish" }
+        ]
+        if (sys !== "" && sys !== "c" && !options.some(o => o.code === sys))
+            options.unshift({ code: sys, label: sys.toUpperCase() + " (system)" })
+        return options
+    }
+    function setSubs(mode) { saved.subs = mode }
+    function subLangSelected(code) {
+        return root.subLangsValue.split(",").some(v => {
+            const value = v.trim().toLowerCase()
+            return value === code || value === code + ".*" || value.indexOf(code + "-") === 0
+        })
+    }
+    function toggleSubLang(code) {
+        const values = root.subLangsValue.split(",").map(v => v.trim()).filter(v => v !== "")
+        const selected = root.subLangSelected(code)
+        const next = values.filter(v => v.toLowerCase() !== code
+            && v.toLowerCase() !== code + ".*" && v.toLowerCase().indexOf(code + "-") !== 0)
+        if (!selected)
+            next.push(code + ".*")
+        // Keep at least one language selected; an empty selection would
+        // silently fall back to the system defaults.
+        if (next.length > 0)
+            saved.subLangs = next.join(",")
+    }
 
     // Browser name yt-dlp understands, for --cookies-from-browser.
     function cookieBrowser() {
@@ -765,10 +946,109 @@ Singleton {
         return ""
     }
 
+    // Some players (Radio Javan) report only the site's home page. That names
+    // no track, so leave it out and let the download search by name.
+    function trackUrl(url) {
+        return /^https?:\/\/[^\/?#]+\/?$/i.test(url) ? "" : url
+    }
+
     function pageUrl() {
         const md = root.player ? root.player.metadata : null
         const u = md ? String(md["xesam:url"] || "") : ""
-        return /^https?:\/\//.test(u) ? u : ""
+        return /^https?:\/\//.test(u) ? root.trackUrl(u) : ""
+    }
+
+    function requestBrowserArtwork(force) {
+        if (!root.tracking || !root.player || root.offline)
+            return
+
+        const key = root.externalArtworkKey
+        if (key === "" || root.browserArtworkCache[key]
+                || root.browserArtworkAttempted === key)
+            return
+
+        const direct = String(root.player.trackArtUrl || "")
+        const page = root.pageUrl()
+        // Use the MPRIS artwork URL directly first. Only resolve a cached
+        // copy after it fails, or when the player publishes no artwork URL.
+        if (!force && direct !== "")
+            return
+        if (direct === "" && page === "" && root.title === "")
+            return
+
+        const target = Quickshell.cachePath("browser-cover-" + key + ".jpg")
+        const args = [target, direct, page, root.title, root.artist, root.cookieBrowser()]
+        root.browserArtworkAttempted = key
+
+        // Keep only the newest pending track. The current request is allowed
+        // to finish and populate its disk cache, then the newest request starts.
+        if (browserArtProc.running) {
+            root.browserArtworkPendingKey = key
+            root.browserArtworkPendingArgs = args
+            return
+        }
+        root.startBrowserArtwork(key, args)
+    }
+
+    function startBrowserArtwork(key, args) {
+        browserArtProc.artKey = key
+        browserArtProc.targetPath = args[0]
+        browserArtProc.command = ["python3", Quickshell.shellPath("scripts/browser-artwork.py")].concat(args)
+        browserArtProc.running = true
+    }
+
+    Timer {
+        id: browserArtDelay
+        interval: 1000
+        repeat: false
+        onTriggered: root.requestBrowserArtwork(false)
+    }
+
+    Connections {
+        target: root.player
+        ignoreUnknownSignals: true
+
+        function onTrackChanged() { browserArtDelay.restart() }
+        function onPostTrackChanged() { browserArtDelay.restart() }
+        function onTrackArtUrlChanged() {
+            if (root.player && root.player.trackArtUrl !== "")
+                browserArtDelay.stop()
+            else if (root.tracking)
+                browserArtDelay.restart()
+        }
+    }
+
+    Process {
+        id: browserArtProc
+
+        property string artKey: ""
+        property string targetPath: ""
+
+        onExited: (code, status) => {
+            if (code === 0) {
+                // Only cache file paths here, never image bytes. This keeps
+                // revisited tracks instant without retaining decoded images.
+                const next = Object.assign({}, root.browserArtworkCache)
+                next[artKey] = root.fileUrl(targetPath)
+                const keys = Object.keys(next)
+                while (keys.length > 24)
+                    delete next[keys.shift()]
+                root.browserArtworkCache = next
+            } else if (root.browserArtworkAttempted === artKey) {
+                // Permit a retry next time the popup is opened if the page or
+                // image server was temporarily unavailable.
+                root.browserArtworkAttempted = ""
+            }
+
+            if (root.browserArtworkPendingKey !== "") {
+                const nextKey = root.browserArtworkPendingKey
+                const nextArgs = root.browserArtworkPendingArgs
+                root.browserArtworkPendingKey = ""
+                root.browserArtworkPendingArgs = null
+                if (nextKey === root.externalArtworkKey && root.tracking)
+                    root.startBrowserArtwork(nextKey, nextArgs)
+            }
+        }
     }
 
     function jobId(url, query, kind, format, quality) {
@@ -805,24 +1085,102 @@ Singleton {
         const pct = Math.floor(root.percentOf(job)) + "%"
 
         if (job.state === "queued")
-            return "Waiting to start"
+            return "Queued"
         if (job.state === "paused")
             return "Paused at " + pct
         if (job.state === "cancelled")
-            return job.percent > 0 ? "Cancelled at " + pct + ", can resume" : "Cancelled"
+            return "Cancelled at " + pct
         if (job.state === "error")
-            return job.error || "Download failed"
+            return "Download failed"
 
-        if (root.dlPhase !== "")
-            return root.dlPhase
-        const parts = [pct]
+        const parts = []
         if (root.dlTotal > 0)
-            parts.push(root.fmtSize(root.dlDone) + " of " + root.fmtSize(root.dlTotal))
+            parts.push(pct, root.fmtSize(root.dlDone) + " of " + root.fmtSize(root.dlTotal))
+        else if (root.dlDone > 0)
+            parts.push(root.fmtSize(root.dlDone) + " received")
+        else
+            parts.push("Preparing")
         if (root.dlSpeed > 0)
             parts.push(root.fmtSize(root.dlSpeed) + "/s")
         if (root.dlEta > 0)
             parts.push(root.fmtTime(root.dlEta) + " left")
         return parts.join("  \u00b7  ")
+    }
+
+    function downloadStatusTitle(job) {
+        if (!job)
+            return root.localFile !== "" ? "Already saved offline" : "Ready to download"
+        if (job.state === "queued")
+            return "Waiting in the download queue"
+        if (job.state === "paused")
+            return "Download paused"
+        if (job.state === "cancelled")
+            return "Download stopped"
+        if (job.state === "error")
+            return "Download needs attention"
+        return root.dlPhase !== "" ? root.dlPhase : "Preparing the download"
+    }
+
+    function downloadStatusText(job) {
+        if (!job) {
+            if (root.localFile !== "")
+                return root.isVideoFile(root.localFile)
+                    ? "A local video copy already exists. Its metadata and supported cover art are stored with the media; play it from the player or download again to refresh it."
+                    : "The song is saved as one audio file. Its tags, available lyrics and cover artwork are embedded in it. Chapters are embedded when the format supports them; otherwise the player keeps their list in its app data."
+            return root.dlKind === "audio"
+                ? (root.artUrl !== ""
+                    ? "When you press Download, the exact cover currently shown by the player is captured and embedded in the song. Tags and available lyrics are stored in the same audio file; chapters are embedded when the format supports them."
+                    : "No cover image is exposed by the current player. The downloader will embed the source thumbnail instead. Tags and available lyrics stay in the audio file; chapters are embedded when supported.")
+                : "The media, tags and chapters are saved together. The source thumbnail is embedded when the selected video container supports it."
+        }
+
+        if (job.state === "queued")
+            return "This job has not started yet. Quickshell runs one download at a time; it will start automatically when the active job finishes."
+        if (job.state === "paused")
+            return "The downloader has stopped. Its incomplete files remain in the job's temporary folder, so Resume continues from the saved parts instead of starting over."
+        if (job.state === "cancelled")
+            return "The job was stopped manually. Any parts already received are kept; Resume continues when partial data exists, while Delete removes the job and its temporary data."
+        if (job.state === "error")
+            return (job.error || "The downloader reported an error.")
+                + " Reusable partial data is kept when possible. Fix the issue and choose Resume to retry."
+
+        const phase = root.dlPhase
+        const artworkNote = root.dlArtworkFallback
+            ? "The player cover could not be read, so the source thumbnail will be used. " : ""
+        if (phase === "Connecting to the source" || phase === "Connecting to the original page")
+            return artworkNote + "Opening the original page and checking whether the media can be downloaded directly."
+        if (phase === "Searching for a matching audio or video upload")
+            return artworkNote + "The page could not be downloaded directly. The downloader is searching YouTube for a matching upload using the artist and title."
+        if (phase === "Trying another source")
+            return artworkNote + "The first search did not produce a usable file. The downloader is trying SoundCloud as an alternative source."
+        if (phase === "Preparing the artwork currently shown in the player")
+            return "Reading the exact cover image currently displayed by the player and keeping a copy with this job."
+        if (phase.indexOf("player artwork could not be read") >= 0
+                || phase.indexOf("player artwork format is unavailable") >= 0)
+            return "The player's artwork is not accessible to the downloader. It will use the thumbnail supplied by the media source instead."
+        if (phase === "Downloading media")
+            return artworkNote + "The audio or video data is being transferred. Pause keeps the partial data; Resume continues from it."
+        if (phase === "Converting audio to the selected format")
+            return artworkNote + "The transfer is complete. FFmpeg is converting the downloaded audio into the selected format."
+        if (phase === "Combining audio and video")
+            return artworkNote + "The video and audio streams are being combined into the selected video container."
+        if (phase === "Writing artist, title and other tags into the file")
+            return artworkNote + "Artist, title and other available tags are being written into the media container, not saved as a separate metadata file."
+        if (phase === "Preparing the cover artwork")
+            return artworkNote + "The source thumbnail is being converted into a format suitable for embedding."
+        if (phase === "Embedding the cover artwork")
+            return artworkNote + "The source thumbnail is being attached to the media file as its cover artwork."
+        if (phase === "Embedding the player artwork into the audio file")
+            return "The captured player cover is replacing the source thumbnail inside the audio file. No separate cover image is created."
+        if (phase === "Fetching subtitles")
+            return artworkNote + "The selected subtitle tracks are being fetched. Video subtitles remain separate subtitle files because they are not audio metadata."
+        if (phase === "Finishing the media file and embedding its metadata")
+            return artworkNote + "The transfer has finished. The downloader is finalizing the format, embedded tags, chapters and cover artwork."
+        if (phase === "Saving the finished file to your library")
+            return artworkNote + "The finished file is being placed in your Audio or Video library and indexed for offline playback."
+        if (phase === "Download complete — finishing the file")
+            return artworkNote + "The media transfer reached 100%. Conversion and metadata/artwork embedding still need to finish before the file appears in your library."
+        return artworkNote + "The downloader is working on this stage. When it finishes, the completed media file will appear in your offline library."
     }
 
     function download() {
@@ -832,7 +1190,11 @@ Singleton {
         const id = root.optionsId
         const fresh = {
             url: root.pageUrl(), query: (root.artist + " " + root.title).trim(),
-            browser: root.cookieBrowser()
+            browser: root.cookieBrowser(),
+            // Capture the displayed artwork now, not when a queued job starts.
+            artwork: root.artUrl,
+            subs: root.dlKind === "video" ? root.subsMode : "off",
+            subLangs: root.subLangsValue
         }
 
         // Make sure the lyrics are loaded so they can be saved next to it.
@@ -846,7 +1208,7 @@ Singleton {
 
         const lyricsReady = root.lyricsFor === root.lyricsKey
         saved.jobs = root.jobs.concat([Object.assign(fresh, {
-            id: id, key: root.trackKey, title: root.title, artist: root.artist,
+            id: id, dir: root.downloadDir, key: root.trackKey, title: root.title, artist: root.artist,
             album: root.album, kind: root.dlKind, format: root.dlFormat,
             quality: root.dlQuality, state: "queued", percent: 0, error: "",
             lyrics: lyricsReady ? (root.syncedText || root.plainLyrics) : ""
@@ -854,13 +1216,18 @@ Singleton {
         root.startNext()
     }
 
-    // Lyrics often arrive after the download has started.
+    // Lyrics often arrive after the download has started. Keep them on active
+    // jobs and also update an already-saved copy if the download finished first.
     function keepLyrics(forKey) {
         const text = root.syncedText || root.plainLyrics
         if (text === "")
             return
         root.jobs.filter(j => forKey.indexOf(j.key + "|") === 0 && !j.lyrics)
             .forEach(j => root.updateJob(j.id, { lyrics: text }))
+        const key = forKey.slice(0, forKey.lastIndexOf("|"))
+        const file = (saved.files || {})[key] || ""
+        if (file !== "")
+            root.saveLyricsNextTo(file, text)
     }
 
     function resumeJob(id) {
@@ -885,17 +1252,23 @@ Singleton {
 
     // Forget a job and delete its partial files.
     function removeJob(id) {
+        const dir = root.jobDir(root.findJob(id))
         saved.jobs = root.jobs.filter(j => j.id !== id)
         if (id === root.activeId)
             dlProc.running = false     // deleted once it has stopped
         else
-            root.deletePartial(id)
+            root.deletePartial(id, dir)
     }
 
-    function deletePartial(id) {
+    // Jobs from before the folder was configurable have no dir of their own.
+    function jobDir(job) {
+        return job && job.dir ? job.dir : root.defaultDownloadDir
+    }
+
+    function deletePartial(id, dir) {
         if (!/^[0-9a-f]{32}$/.test(id))
             return
-        Quickshell.execDetached(["rm", "-rf", "--", root.downloadDir + "/.partial/" + id])
+        Quickshell.execDetached(["rm", "-rf", "--", dir + "/.partial/" + id])
     }
 
     function startNext() {
@@ -906,12 +1279,14 @@ Singleton {
             return
 
         root.activeId = job.id
+        root.activeDir = root.jobDir(job)
         root.dlPercent = job.percent
         root.dlDone = 0
         root.dlTotal = 0
         root.dlSpeed = 0
         root.dlEta = 0
-        root.dlPhase = "Looking it up"
+        root.dlPhase = "Connecting to the source"
+        root.dlArtworkFallback = false
         root.dlError = ""
         root.dlFile = ""
         root.dlInfo = ({})
@@ -919,8 +1294,10 @@ Singleton {
 
         dlProc.command = [
             "bash", Quickshell.shellPath("scripts/download.sh"),
-            job.url, job.query, root.downloadDir, job.kind, job.format,
-            job.quality, job.browser, job.id
+            root.trackUrl(job.url), job.query, root.activeDir, job.kind, job.format,
+            job.quality, job.browser, job.id,
+            job.subs || (job.kind === "video" ? root.subsMode : "off"),
+            job.subLangs || root.subLangsValue, job.artwork || ""
         ]
         dlProc.running = true
     }
@@ -935,6 +1312,34 @@ Singleton {
 
     property var dlInfo: ({})
 
+    function friendlyDownloadError(message, code) {
+        const raw = String(message || "").trim()
+        const lower = raw.toLowerCase()
+        if (!raw)
+            return "The download stopped unexpectedly (exit code " + code + "). Check your connection and try again."
+        if (/python-mutagen|no module named mutagen/.test(lower))
+            return "Embedded audio artwork and lyrics need Mutagen. Install it with 'sudo pacman -S python-mutagen', then resume the download."
+        if (/yt-dlp is not installed/.test(lower))
+            return "yt-dlp is missing. Install it, then resume the download."
+        if (/429|too many requests|rate.?limit/.test(lower))
+            return "The website is temporarily limiting requests. Wait a little, then resume."
+        if (/private|members.only|sign in|login required|authentication|cookies/.test(lower))
+            return "This media needs an account or browser login. Enable browser login and try again."
+        if (/unavailable|not available|removed|has been deleted|video is private/.test(lower))
+            return "The source is unavailable or private. Check that the page still works."
+        if (/unsupported url|no suitable extractor/.test(lower))
+            return "This website or link is not supported by the downloader."
+        if (/network|connection|timed out|temporary failure|name or service not known|unable to download webpage/.test(lower))
+            return "A network problem interrupted the download. Check your connection and resume."
+        if (/disk|no space left|quota|permission denied|read-only file system/.test(lower))
+            return "The file could not be saved. Check free disk space and folder permissions."
+        if (/ffmpeg|postprocessing|post-process|conversion failed/.test(lower))
+            return "The download was received, but converting or preparing the file failed. Check that FFmpeg is installed and try again."
+        if (/requested format is not available/.test(lower))
+            return "The selected format is unavailable for this source. Choose another format."
+        return raw.length > 180 ? raw.slice(0,177) + "…" : raw
+    }
+
     function onDownloadLine(line) {
         if (line.indexOf("QSPROG|") === 0) {
             const f = line.split("|")
@@ -943,7 +1348,9 @@ Singleton {
             root.dlTotal = num(f[2]) || num(f[3])
             root.dlSpeed = num(f[4])
             root.dlEta = num(f[5])
-            root.dlPhase = ""
+            // A progress record means the media transfer has actually begun.
+            // This also replaces the earlier artwork-preparation phase.
+            root.dlPhase = "Downloading media"
             if (root.dlTotal > 0)
                 root.dlPercent = Math.min(100, root.dlDone / root.dlTotal * 100)
             return
@@ -959,13 +1366,46 @@ Singleton {
             return
         }
 
-        if (/^\[(Merger|ExtractAudio|VideoRemuxer|Metadata|EmbedThumbnail|ThumbnailsConvertor|Fixup)/.test(line))
-            root.dlPhase = "Converting"
+        if (line.indexOf("QSPHASE|") === 0) {
+            const phase = line.slice(8)
+            if (phase.indexOf("player artwork could not be read") >= 0
+                    || phase.indexOf("player artwork format is unavailable") >= 0)
+                root.dlArtworkFallback = true
+            root.dlPhase = phase
+            return
+        }
+
+        if (/^\[download\] Destination:/.test(line))
+            root.dlPhase = "Preparing the download"
+        else if (/^\[ExtractAudio\]/.test(line))
+            root.dlPhase = "Converting audio to the selected format"
+        else if (/^\[(Merger|VideoRemuxer|Fixup)/.test(line))
+            root.dlPhase = "Combining audio and video"
+        else if (/^\[Metadata\]/.test(line))
+            root.dlPhase = "Writing artist, title and other tags into the file"
+        else if (/^\[EmbedThumbnail\]/.test(line))
+            root.dlPhase = "Embedding the cover artwork"
+        else if (/^\[ThumbnailsConvertor\]/.test(line))
+            root.dlPhase = "Preparing the cover artwork"
+        else if (/^\[download\] 100%/.test(line))
+            root.dlPhase = "Download complete — finishing the file"
     }
 
     function finishJob(job, file) {
+        // A re-download may replace the cover inside the same media path.
+        // Invalidate any image extracted from the older version.
+        const covers = Object.assign({}, root.embeddedCoverPaths)
+        delete covers[file]
+        root.embeddedCoverPaths = covers
+        const staleCover = Quickshell.cachePath("cover-" + Qt.md5(file) + ".jpg")
+        Quickshell.execDetached(["rm", "-f", "--", staleCover])
+
+        const failures = Object.assign({}, root.coverFailures)
+        delete failures[file]
+        root.coverFailures = failures
         root.rememberFile(job.key, file)
         root.rememberMeta(file, root.buildMeta(job))
+        root.rememberChapters(file, Chapters.fromInfo((root.dlInfo || {}).chapters))
         root.saveLyricsNextTo(file, job.lyrics, job.title, job.artist)
         saved.jobs = root.jobs.filter(j => j.id !== job.id)
         root.refreshLibrary()
@@ -994,14 +1434,13 @@ Singleton {
             const job = root.findJob(id)
 
             if (!job)
-                root.deletePartial(id)
+                root.deletePartial(id, root.activeDir)
             else if (code === 0 && root.dlFile !== "")
                 root.finishJob(job, root.dlFile)
             else if (job.state === "running")
                 root.updateJob(id, {
                     state: "error", percent: root.dlPercent,
-                    error: code === 127 ? "Install yt-dlp and ffmpeg"
-                        : root.dlError || "Download failed"
+                    error: root.friendlyDownloadError(root.dlError, code)
                 })
             // paused, cancelled or queued again: already recorded
 
@@ -1010,15 +1449,65 @@ Singleton {
         }
     }
 
+    // Read lyrics only from metadata embedded in the media file.
+    // Supports standard lyrics tags and source descriptions containing
+    // "Official Lyrics:" (for example, YouTube synopsis metadata).
+    readonly property string lyricsReadScript: [
+        'import json, subprocess, sys, re, os',
+        'p = sys.argv[1]',
+        't = ""',
+        'try:',
+        '    ext = os.path.splitext(p)[1].lower()',
+        '    if ext == ".mp3":',
+        '        from mutagen.id3 import ID3',
+        '        values = [frame.text for frame in ID3(p).getall("USLT")]',
+        '    elif ext == ".m4a":',
+        '        from mutagen.mp4 import MP4',
+        '        values = (MP4(p).tags or {}).get("©lyr", [])',
+        '    elif ext == ".flac":',
+        '        from mutagen.flac import FLAC',
+        '        values = FLAC(p).get("lyrics", [])',
+        '    elif ext == ".ogg":',
+        '        from mutagen.oggvorbis import OggVorbis',
+        '        values = OggVorbis(p).get("lyrics", [])',
+        '    elif ext == ".opus":',
+        '        from mutagen.oggopus import OggOpus',
+        '        values = OggOpus(p).get("lyrics", [])',
+        '    elif ext == ".wav":',
+        '        from mutagen.wave import WAVE',
+        '        audio = WAVE(p)',
+        '        values = [frame.text for frame in audio.tags.getall("USLT")] if audio.tags else []',
+        '    else:',
+        '        values = []',
+        '    t = next((str(value).strip() for value in values if str(value).strip()), "")',
+        'except Exception:',
+        '    t = ""',
+        'if not t:',
+        '    try:',
+        '        raw = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format_tags", "-of", "json", p], stderr=subprocess.DEVNULL)',
+        '        tags = json.loads(raw).get("format", {}).get("tags", {})',
+        '    except Exception:',
+        '        tags = {}',
+        '    lower = {str(k).lower(): str(v) for k, v in tags.items()}',
+        '    t = next((lower[k] for k in ("lyrics", "unsyncedlyrics", "uslt", "©lyr", "lyrics-eng") if lower.get(k, "").strip()), "")',
+        'if not t:',
+        '    for k in ("synopsis", "description", "comment", "©des"):',
+        '        v = lower.get(k, "") if "lower" in locals() else ""',
+        '        if v.strip():',
+        '            match = re.search(r"(?:►\\s*)?official\\s+lyrics\\s*:\\s*", v, re.I)',
+        '            if match:',
+        '                t = v[match.end():].strip()',
+        '                break',
+        'if t.strip(): print(t.strip())',
+    ].join("\n")
+
+    // Add lyrics through the same container-aware metadata writer as covers.
+    // This avoids remuxing Opus/WAV files and never creates a lyrics sidecar.
     function saveLyricsNextTo(file, text, title, artist) {
-        if (!text)
+        if (!text || !file)
             return
-        const lrc = file.replace(/\.[^./]+$/, "") + ".lrc"
-        // Standard LRC tags identify the track, so a file that later ends up
-        // next to the wrong media can be recognised and ignored.
-        const head = "[ti:" + String(title || "") + "]\n[ar:" + String(artist || "") + "]\n"
-        Quickshell.execDetached(["sh", "-c", "printf '%s\\n' \"$1\" > \"$2\"",
-            "sh", head + text, lrc])
+        Quickshell.execDetached(["python3", Quickshell.shellPath("scripts/audio-metadata.py"),
+                                 "--lyrics", file, text])
     }
 
     // Remember which file belongs to which track.
@@ -1037,12 +1526,20 @@ Singleton {
         JsonAdapter {
             id: saved
             property var files: ({})
+            property string downloadDir: ""     // empty: the default
+            property var usedDirs: []           // still shown in the library
             property string kind: "audio"
             property string audioFormat: "mp3"
             property string videoFormat: "mp4"
             property string videoQuality: "best"
             property bool cookies: false
+            property string subs: "auto"        // off | manual | auto
+            property string subLangs: ""        // yt-dlp patterns; empty: the default
+            property string subLang: ""         // the language last picked in the player
+            property bool subOff: false         // no subtitle track is selected
+            property bool subtitlesVisible: true // selected subtitles are shown in the player
             property var meta: ({})
+            property var chapters: ({})         // saved file -> [{ start, end, title }]
             property var jobs: []
             property string libKind: "all"
             property string libGroup: "date"
@@ -1060,7 +1557,7 @@ Singleton {
     }
 
     // Everything worth searching, from yt-dlp and from the player. The
-    // complete record is also kept on disk as "<name>.info.json".
+    // searchable metadata and chapters are embedded in the media file where supported.
     function buildMeta(job) {
         const i = root.dlInfo || {}
         const date = root.asText(i.upload_date)
@@ -1097,6 +1594,17 @@ Singleton {
         const next = Object.assign({}, saved.meta)
         next[path] = info
         saved.meta = next
+    }
+
+    // The chapters of a saved file. Kept here, not only in the file: flac and
+    // wav cannot carry them.
+    function rememberChapters(path, list) {
+        const next = Object.assign({}, saved.chapters)
+        if (list && list.length > 0)
+            next[path] = list
+        else
+            delete next[path]
+        saved.chapters = next
     }
 
     function checkLocal() {
@@ -1150,7 +1658,12 @@ Singleton {
     // here means the popup controls still work when mpv is the player.
     readonly property string mpvSocketPath:
         (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/quickshell-mpv.sock"
+    readonly property bool mpvConnected: mpvSocket.connected
     property bool mpvPaused: false
+    property bool mpvFullscreen: false
+    property bool videoFullscreen: false
+    property string videoFullscreenScreen: ""
+    property var videoPreviousSurface: null
     property bool mpvSeekable: false
     property real mpvPosition: 0
     property real mpvDuration: 0
@@ -1163,29 +1676,67 @@ Singleton {
     // True while anything saved is playing, here or in mpv
     readonly property bool localPlaying: offline || mpvProc.running
 
-    // Embedded cover of the saved audio file being played
+    // Embedded cover of the saved audio file being played.
     property string coverUrl: ""
+    // Covers are generated on demand when a file is played, then reused by
+    // the library without eagerly decoding every file during a scan.
+    property var embeddedCoverPaths: ({})
+    property var coverRequests: []
+    property var coverFailures: ({})
 
     function fileUrl(path) {
         return "file://" + path.split("/").map(encodeURIComponent).join("/")
     }
 
-    function loadCover() {
-        root.coverUrl = ""
-        const item = root.localItem
-        // Still busy with the previous file: onExited calls this again
-        if (!item || item.kind === "video" || coverProc.running)
+    function requestCover(path) {
+        if (!path || root.embeddedCoverPaths[path] || root.coverFailures[path]
+                || root.coverRequests.indexOf(path) >= 0
+                || (coverProc.running && coverProc.source === path))
             return
-        coverProc.source = item.path
-        coverProc.target = Quickshell.cachePath("cover-" + Qt.md5(item.path) + ".jpg")
+        root.coverRequests = root.coverRequests.concat([path])
+        root.processNextCover()
+    }
+
+    // Extract one cover at a time. Library rows request only the files they
+    // actually instantiate, keeping CPU use and memory pressure predictable.
+    function processNextCover() {
+        if (coverProc.running || root.coverRequests.length === 0)
+            return
+        const path = root.coverRequests[0]
+        root.coverRequests = root.coverRequests.slice(1)
+        coverProc.source = path
+        coverProc.target = Quickshell.cachePath("cover-" + Qt.md5(path) + ".jpg")
         coverProc.command = ["sh", "-c",
-            "[ -s \"$2\" ] || { mkdir -p \"$(dirname \"$2\")\" && "
-            + "ffmpeg -v quiet -y -i \"$1\" -an -frames:v 1 \"$2\"; }; [ -s \"$2\" ]",
-            "sh", item.path, coverProc.target]
+            "set -u; file=\"$1\"; target=\"$2\"; kind=\"$3\"; base=\"${1%.*}\"; "
+            + "if [ ! -s \"$target\" ]; then mkdir -p \"$(dirname \"$target\")\"; "
+            + "if ! ffmpeg -v error -y -i \"$file\" -map 0:v:disp:attached_pic -frames:v 1 \"$target\" >/dev/null 2>&1; then "
+            + "rm -f -- \"$target\"; copied=0; "
+            + "if [ \"$kind\" = video ]; then "
+            + "for ext in jpg jpeg png webp; do if [ -s \"$base.$ext\" ]; then cp -f -- \"$base.$ext\" \"$target\"; copied=1; break; fi; done; "
+            + "if [ \"$copied\" = 0 ]; then ffmpeg -v error -y -i \"$file\" -map 0:v:0 -frames:v 1 \"$target\" >/dev/null 2>&1 || rm -f -- \"$target\"; fi; "
+            + "else for ext in jpg jpeg png webp; do if [ -s \"$base.$ext\" ]; then cp -f -- \"$base.$ext\" \"$target\"; break; fi; done; fi; "
+            + "fi; fi; [ -s \"$target\" ]",
+            "sh", path, coverProc.target, root.isVideoFile(path) ? "video" : "audio"]
         coverProc.running = true
     }
 
-    onLocalItemChanged: root.loadCover()
+    function loadCover() {
+        root.coverUrl = ""
+        const item = root.localItem
+        if (!item)
+            return
+        const cached = root.embeddedCoverPaths[item.path]
+        if (cached) {
+            root.coverUrl = root.fileUrl(cached)
+            return
+        }
+        root.requestCover(item.path)
+    }
+
+    onLocalItemChanged: {
+        root.loadCover()
+        root.loadExtras()
+    }
 
     Process {
         id: coverProc
@@ -1194,12 +1745,253 @@ Singleton {
         property string target: ""
 
         onExited: code => {
-            if (!root.localItem || root.localItem.path !== source)
-                Qt.callLater(root.loadCover)
-            else if (code === 0)
-                root.coverUrl = root.fileUrl(target)
+            if (code === 0) {
+                const next = Object.assign({}, root.embeddedCoverPaths)
+                next[source] = target
+                root.embeddedCoverPaths = next
+                if (root.localItem && root.localItem.path === source)
+                    root.coverUrl = root.fileUrl(target)
+            } else {
+                const failed = Object.assign({}, root.coverFailures)
+                failed[source] = true
+                root.coverFailures = failed
+            }
+            Qt.callLater(root.processNextCover)
         }
     }
+
+    // ---- chapters and subtitles of the saved file being played ------------
+    // Chapters are what yt-dlp told us when the file was saved; a file made
+    // some other way gives its own (read with ffprobe). Subtitles are the
+    // "<name>.<language>.srt" files next to it.
+    property var chapters: []
+    property var subTracks: []      // [{ lang, path, auto, name }]
+    property int subIndex: -1       // the one shown, -1 for none
+    property var subCues: []
+    // The file the lists above were made for. Answers for another file are ignored.
+    property string extrasFor: ""
+
+    readonly property var chapterStarts: chapters.map(c => c.start)
+    readonly property int chapterIndex: Chapters.indexAt(chapters, position + 0.05)
+    readonly property var chapter: chapterIndex >= 0 ? chapters[chapterIndex] : null
+
+    readonly property int cueIndex: Subs.indexAt(subCues, position)
+    // What is said right now ("" in a pause between two cues)
+    readonly property bool subtitlesVisible: saved.subtitlesVisible !== false
+    readonly property string cueText: {
+        const i = cueIndex
+        return root.subtitlesVisible && i >= 0 && position < subCues[i].end
+            ? subCues[i].text : ""
+    }
+
+    // Languages in the order they are preferred: the last one picked, the
+    // system's, English.
+    function prefLangs() {
+        const sys = String(Qt.locale().name || "").split(/[_-]/)[0].toLowerCase()
+        return [String(saved.subLang || "").toLowerCase(), sys, "en"]
+            .filter(x => x !== "" && x !== "c")
+    }
+
+    function loadExtras() {
+        const item = root.localItem
+        root.chapters = []
+        root.subTracks = []
+        root.subIndex = -1
+        root.subCues = []
+        root.extrasFor = item ? item.path : ""
+        if (!item)
+            return
+
+        const known = (saved.chapters || {})[item.path]
+        if (known && known.length > 0)
+            root.chapters = known
+        else
+            chapProc.start(item.path)
+
+        subsProc.start(item.path)
+    }
+
+    function applyProbe(text) {
+        const nl = text.indexOf("\n")
+        if ((nl < 0 ? text : text.slice(0, nl)) !== root.extrasFor || nl < 0)
+            return
+        let data = null
+        try { data = JSON.parse(text.slice(nl + 1)) } catch (e) { return }
+
+        const list = Chapters.fromProbe(data)
+        if (list.length === 0)
+            return
+        root.chapters = list
+        root.rememberChapters(root.extrasFor, list)
+    }
+
+    function applyTracks(text) {
+        const lines = text.split("\n")
+        if (lines[0] !== root.extrasFor)
+            return
+
+        const stem = root.extrasFor.replace(/\.[^.\/]+$/, "")
+        const found = []
+        lines.slice(1).forEach(path => {
+            const t = path === "" ? null : Subs.trackFromPath(stem, path)
+            if (t)
+                found.push(t)
+        })
+
+        const tracks = Subs.sortTracks(Subs.unique(found), root.prefLangs())
+        tracks.forEach(t => { t.name = Subs.languageName(t.lang) })
+        root.subTracks = tracks
+
+        // The best one is shown, unless subtitles were turned off
+        if (tracks.length > 0 && !saved.subOff)
+            root.openSub(0)
+    }
+
+    function openSub(i) {
+        if (i < 0 || i >= root.subTracks.length)
+            return
+        root.subIndex = i
+        root.subCues = []
+        subFileProc.start(root.subTracks[i].path)
+    }
+
+    // -1 clears the selected track. Hiding with the player button is
+    // separate: it keeps the selected language ready to show again.
+    function selectSub(i) {
+        if (i < 0 || i >= root.subTracks.length) {
+            root.subIndex = -1
+            root.subCues = []
+            saved.subOff = true
+            return
+        }
+        saved.subOff = false
+        saved.subtitlesVisible = true
+        saved.subLang = root.subTracks[i].lang
+        root.openSub(i)
+    }
+
+    function toggleSubtitlesVisibility() {
+        if (root.subTracks.length === 0)
+            return
+        if (root.subIndex < 0) {
+            saved.subtitlesVisible = true
+            saved.subOff = false
+            root.openSub(0)
+            return
+        }
+        saved.subtitlesVisible = !root.subtitlesVisible
+    }
+
+    // Off, then each language in turn
+    function cycleSubs() {
+        const n = root.subTracks.length
+        if (n === 0)
+            return
+        root.selectSub(root.subIndex + 1 >= n ? -1 : root.subIndex + 1)
+    }
+
+    function applySub(text) {
+        const nl = text.indexOf("\n")
+        const track = root.subTracks[root.subIndex]
+        if (nl < 0 || !track || text.slice(0, nl) !== track.path)
+            return
+        root.subCues = Subs.parse(text.slice(nl + 1), track.auto)
+    }
+
+    // Each of these prints the file it was asked about first, so an answer
+    // that comes after another file was picked can be told apart and dropped.
+    Process {
+        id: chapProc
+
+        property string wanted: ""
+        property string launched: ""
+
+        function start(path) {
+            wanted = path
+            if (!running)
+                launch()
+        }
+
+        function launch() {
+            launched = wanted
+            command = ["sh", "-c",
+                "printf '%s\\n' \"$1\"; ffprobe -v quiet -print_format json -show_chapters -i \"$1\" 2>/dev/null",
+                "sh", wanted]
+            running = true
+        }
+
+        stdout: StdioCollector {
+            onStreamFinished: root.applyProbe(text)
+        }
+
+        onExited: {
+            if (wanted !== launched)
+                launch()
+        }
+    }
+
+    Process {
+        id: subsProc
+
+        property string wanted: ""
+        property string launched: ""
+
+        function start(path) {
+            wanted = path
+            if (!running)
+                launch()
+        }
+
+        // The name is quoted, so only the part after it is a pattern, and
+        // brackets in a title are not.
+        function launch() {
+            launched = wanted
+            command = ["sh", "-c",
+                "printf '%s\\n' \"$1\"; s=\"${1%.*}\"; "
+                + "for f in \"$s\".*.srt \"$s\".*.vtt \"$s\".srt \"$s\".vtt; do "
+                + "[ -f \"$f\" ] && printf '%s\\n' \"$f\"; done; exit 0",
+                "sh", wanted]
+            running = true
+        }
+
+        stdout: StdioCollector {
+            onStreamFinished: root.applyTracks(text)
+        }
+
+        onExited: {
+            if (wanted !== launched)
+                launch()
+        }
+    }
+
+    Process {
+        id: subFileProc
+
+        property string wanted: ""
+        property string launched: ""
+
+        function start(path) {
+            wanted = path
+            if (!running)
+                launch()
+        }
+
+        function launch() {
+            launched = wanted
+            command = ["sh", "-c", "printf '%s\\n' \"$1\"; cat -- \"$1\"", "sh", wanted]
+            running = true
+        }
+
+        stdout: StdioCollector {
+            onStreamFinished: root.applySub(text)
+        }
+
+        onExited: {
+            if (wanted !== launched)
+                launch()
+        }
+    }
+
 
     // One mpv at a time: switching tracks lets the old process exit before
     // the next file starts, so only the current media is ever open.
@@ -1243,6 +2035,8 @@ Singleton {
             if (connected) {
                 root.mpvConnectTries = 0
                 root.observeMpv()
+                if (root.mpvFullscreen)
+                    root.sendMpv({ command: ["set_property", "fullscreen", true] })
             }
         }
     }
@@ -1271,6 +2065,10 @@ Singleton {
     }
 
     onTrackingChanged: {
+        if (root.tracking)
+            browserArtDelay.restart()
+        else
+            browserArtDelay.stop()
         if (root.tracking && root.offline && mpvSocket.connected)
             root.sendMpv({ command: ["get_property", "time-pos"], request_id: 1 })
     }
@@ -1321,18 +2119,21 @@ Singleton {
 
     // Fallback player. Only the current file is handed to mpv; the rest of
     // the queue is advanced here, so mpv never keeps old files open.
-    function playInMpv(path, video) {
+    function playInMpv(path, video, start) {
         if (!path)
             return
 
-        const script = "sock=\"$1\"; flag=\"$2\"; file=\"$3\"; rm -f \"$sock\"; "
+        const script = "sock=\"$1\"; flag=\"$2\"; file=\"$3\"; start=\"$4\"; "
+            + "input_conf=\"${sock}.input.conf\"; rm -f \"$sock\"; "
             + "if command -v mpv >/dev/null 2>&1; then "
-            + "exec mpv $flag --input-ipc-server=\"$sock\" --no-terminal "
+            + "printf '%s\\n' 'WHEEL_UP seek -5' 'WHEEL_DOWN seek 5' > \"$input_conf\"; "
+            + "mpv $flag ${start:+--start=\"$start\"} --input-conf=\"$input_conf\" "
+            + "--input-ipc-server=\"$sock\" --no-terminal "
             + "--script-opts=autoload-disabled=yes "
             + "--no-resume-playback --no-save-position-on-quit --keep-open=yes -- \"$file\"; "
             + "else exec xdg-open \"$file\"; fi"
         const cmd = ["bash", "-c", script, "bash", root.mpvSocketPath,
-            video ? "" : "--no-video", path]
+            video ? "" : "--no-video", path, start > 0 ? String(start) : ""]
 
         root.mpvEof = false
         root.mpvConnectTries = 0
@@ -1367,8 +2168,20 @@ Singleton {
         return true
     }
 
+    // Where to begin, in seconds, once the file has loaded. The Qt engine
+    // cannot seek before that, so the request waits here for it.
+    property real pendingSeek: 0
+
+    function applyPendingSeek() {
+        if (root.pendingSeek <= 0 || !root.engine)
+            return
+        const t = root.pendingSeek
+        root.pendingSeek = 0
+        root.engine.seek(t)
+    }
+
     // items: [{ path, kind, title, artist, album }]
-    function playItems(items, index) {
+    function playItems(items, index, start) {
         if (!items || items.length === 0)
             return
 
@@ -1388,17 +2201,19 @@ Singleton {
                 mpvProc.running = false
         }
 
-        root.playAt(index)
+        root.playAt(index, start)
     }
 
-    function playAt(i) {
+    function playAt(i, start) {
         if (i < 0 || i >= root.queue.length) {
             root.closeLocal()
             return
         }
 
         const item = root.queue[i]
+        root.exitVideoFullscreen()
         root.queueIndex = i
+        root.pendingSeek = start > 0 ? start : 0
         root.mpvEof = false
         root.mpvPaused = false
         root.mpvSeekable = false
@@ -1409,10 +2224,13 @@ Singleton {
             root.engine.open(item.path)
             return
         }
-        root.playInMpv(item.path, item.kind === "video")
+        const at = root.pendingSeek
+        root.pendingSeek = 0
+        root.playInMpv(item.path, item.kind === "video", at)
     }
 
     function closeLocal() {
+        root.exitVideoFullscreen()
         mpvProc.pending = null
         if (mpvSocket.connected)
             mpvSocket.connected = false
@@ -1441,6 +2259,10 @@ Singleton {
         // Codec or backend problem: keep the queue and let mpv take over.
         const items = root.queue.slice()
         const at = root.queueIndex
+        const wasFullscreen = root.videoFullscreen
+        root.videoFullscreen = false
+        root.videoFullscreenScreen = ""
+        root.mpvFullscreen = false
         root.engineError = message
         root.engineMissing = true
         const bad = root.engine
@@ -1449,7 +2271,12 @@ Singleton {
             bad.destroy()
         root.queue = items
         root.queueIndex = at
-        root.playAt(at)
+        root.playAt(at, root.pendingSeek)
+        if (wasFullscreen) {
+            root.mpvFullscreen = true
+            if (mpvSocket.connected)
+                root.sendMpv({ command: ["set_property", "fullscreen", true] })
+        }
     }
 
     // The copy of the track being shown
@@ -1471,6 +2298,9 @@ Singleton {
 
     readonly property var audioExts: ["mp3", "m4a", "opus", "flac", "wav", "ogg", "aac"]
     readonly property var videoExts: ["mp4", "mkv", "webm", "mov", "avi"]
+    // Saved next to a file: its thumbnail (best format first) and subtitles
+    readonly property var imageExts: ["jpg", "jpeg", "png", "webp"]
+    readonly property var subExts: ["srt", "vtt"]
 
     readonly property var library: root.buildLibrary(root.libItems, saved.libKind,
         root.libQuery, saved.libSort, saved.libDesc, saved.libGroup)
@@ -1535,9 +2365,13 @@ Singleton {
     }
 
     function scanCommand() {
-        const exts = root.audioExts.concat(root.videoExts)
-        const c = ["find", root.downloadDir, "-name", ".partial", "-prune", "-o",
-            "-type", "f", "("]
+        const exts = root.audioExts.concat(root.videoExts, root.imageExts, root.subExts)
+        // The default folder is scanned whole. In a chosen folder only Audio
+        // and Video are, so picking ~/Music does not list all your music.
+        const roots = [root.defaultDownloadDir]
+        saved.usedDirs.forEach(d => roots.push(d + "/Audio", d + "/Video"))
+        const c = ["find"].concat(roots, ["-name", ".partial", "-prune", "-o",
+            "-type", "f", "("])
         exts.forEach((e, i) => {
             if (i > 0) c.push("-o")
             c.push("-iname", "*." + e)
@@ -1557,7 +2391,12 @@ Singleton {
 
     function parseScan(text) {
         const meta = saved.meta || {}
+        const marks = saved.chapters || {}
         const out = []
+        const seen = {}     // folders can be nested in one another
+        const pictures = {} // path without extension -> thumbnail
+        const byStem = {}   // path without extension -> files of that name
+        const subFiles = []
 
         text.split("\n").forEach(line => {
             if (line === "")
@@ -1568,10 +2407,28 @@ Singleton {
                 return
 
             const path = line.slice(b + 1)
+            if (seen[path])
+                return
+            seen[path] = true
             const file = path.slice(path.lastIndexOf("/") + 1)
             const dot = file.lastIndexOf(".")
             const ext = (dot >= 0 ? file.slice(dot + 1) : "").toLowerCase()
             const base = dot >= 0 ? file.slice(0, dot) : file
+            const stem = dot >= 0 ? path.slice(0, path.length - ext.length - 1) : path
+
+            // Pictures and subtitles belong to the media file of the same name
+            const pic = root.imageExts.indexOf(ext)
+            if (pic >= 0) {
+                const have = pictures[stem]
+                if (!have || pic < root.imageExts.indexOf(have.slice(have.lastIndexOf(".") + 1).toLowerCase()))
+                    pictures[stem] = path
+                return
+            }
+            if (root.subExts.indexOf(ext) >= 0) {
+                subFiles.push(path)
+                return
+            }
+
             const m = meta[path]
 
             let title = base, artist = ""
@@ -1595,7 +2452,10 @@ Singleton {
                 genre: m ? (m.genre || "") : "",
                 year: m ? (m.year || "") : "",
                 source: m && m.source ? m.source : "Other",
-                duration: m ? (m.duration || 0) : 0
+                duration: m ? (m.duration || 0) : 0,
+                chapters: marks[path] || [],
+                thumb: pictures[stem] || root.embeddedCoverPaths[path] || "",
+                subs: []
             }
 
             // One normalized string per file; searching only scans this.
@@ -1608,11 +2468,39 @@ Singleton {
                 m ? (m.uploader || "") : "",
                 m ? (m.language || "") : "",
                 m ? (m.uploadDate || "") : "",
-                m ? (m.description || "") : ""
+                m ? (m.description || "") : "",
+                item.chapters.map(c => c.title).join(" ")
             ].join(" "))
 
+            if (!byStem[stem])
+                byStem[stem] = []
+            byStem[stem].push(item)
             out.push(item)
         })
+
+        for (const stem in byStem)
+            byStem[stem].forEach(it => {
+                it.thumb = pictures[stem] || root.embeddedCoverPaths[it.path] || ""
+            })
+
+        // "<name>.srt" has no language, "<name>.en.srt" has one
+        subFiles.forEach(path => {
+            const noExt = path.slice(0, path.lastIndexOf("."))
+            const cut = noExt.lastIndexOf(".")
+            const names = [noExt]
+            if (cut > noExt.lastIndexOf("/"))
+                names.push(noExt.slice(0, cut))
+            for (let i = 0; i < names.length; i++) {
+                const items = byStem[names[i]]
+                const t = items ? Subs.trackFromPath(names[i], path) : null
+                if (t) {
+                    items.forEach(it => it.subs.push(t))
+                    break
+                }
+            }
+        })
+        const prefs = root.prefLangs()
+        out.forEach(it => { it.subs = Subs.sortTracks(Subs.unique(it.subs), prefs) })
 
         root.libItems = out
     }
@@ -1631,9 +2519,12 @@ Singleton {
     }
 
     function buildLibrary(items, kind, query, sort, desc, group) {
-        // Every word must match somewhere in the file's metadata.
+        // Every word must match somewhere in the file's metadata. A cover
+        // extracted on demand is attached here without rescanning the folder.
+        const prepared = items.map(it => it.thumb || !root.embeddedCoverPaths[it.path]
+            ? it : Object.assign({}, it, { thumb: root.embeddedCoverPaths[it.path] }))
         const words = root.normalize(query).split(/\s+/).filter(w => w !== "")
-        const list = items.filter(it =>
+        const list = prepared.filter(it =>
             (kind === "all" || it.kind === kind)
             && words.every(w => it.search.indexOf(w) >= 0))
 
@@ -1688,11 +2579,12 @@ Singleton {
 
     // Play one file, queueing the other files of the same kind that are
     // currently shown, in the order shown.
-    function playLibraryItem(it) {
+    // `start` (seconds) is where in the file to begin, for a chapter.
+    function playLibraryItem(it, start) {
         const items = root.libraryRows
             .filter(r => !r.header && r.item.kind === it.kind)
             .map(r => r.item)
-        root.playItems(items, Math.max(0, items.findIndex(i => i.path === it.path)))
+        root.playItems(items, Math.max(0, items.findIndex(i => i.path === it.path)), start)
     }
 
     Process {
@@ -1712,7 +2604,86 @@ Singleton {
         }
     }
 
+    // ---- removing a saved file -------------------------------------------
+    property string removeError: ""
+
+    // The media file goes to the trash (deleted if gio is not installed).
+    // Legacy info/lyrics sidecars, thumbnails and subtitles are companions
+    // from older versions; current lyrics and supported artwork live in-file.
+    // companions, so they are deleted for good right away, whatever happens
+    // to the trash. They are kept only while another media file with the
+    // same name (a different format of the track) still uses them.
+    function removeLibraryItem(it) {
+        if (remover.running)
+            return
+        root.removeError = ""
+        const stem = p => p.replace(/\.[^./]+$/, "")
+        const base = stem(it.path)
+        const shared = root.libItems.some(i => i.path !== it.path && stem(i.path) === base)
+        remover.path = it.path
+        remover.command = ["sh", "-c",
+            "media=\"$1\"; base=\"$2\"; shared=\"$3\"; shift 3; "
+            + "if [ -e \"$media\" ]; then "
+            + "if command -v gio >/dev/null 2>&1; then gio trash -- \"$media\" || exit 1; "
+            + "else rm -- \"$media\" || exit 1; fi; fi; "
+            + "if [ \"$shared\" = 0 ]; then "
+            + "rm -f -- \"$base.lrc\" \"$base.info.json\" \"$base.json\"; "
+            + "for ext in jpg jpeg png webp srt vtt; do "
+            + "f=\"$base.$ext\"; [ ! -f \"$f\" ] || rm -f -- \"$f\"; "
+            + "for f in \"$base\".*.\"$ext\"; do "
+            + "[ -f \"$f\" ] || continue; rm -f -- \"$f\"; done; "
+            + "done; for f; do [ ! -f \"$f\" ] || rm -f -- \"$f\"; done; fi; exit 0",
+            "sh", it.path, base, shared ? "1" : "0"].concat(shared ? []
+                : (it.thumb ? [it.thumb] : []).concat((it.subs || []).map(t => t.path)))
+        remover.running = true
+    }
+
+    function forgetFile(path) {
+        const at = root.queue.findIndex(i => i.path === path)
+        if (at >= 0) {
+            const current = at === root.queueIndex
+            const rest = root.queue.filter(i => i.path !== path)
+            if (rest.length === 0 || (current && at >= rest.length)) {
+                root.closeLocal()
+            } else {
+                const index = at < root.queueIndex ? root.queueIndex - 1 : root.queueIndex
+                root.queue = rest
+                root.queueIndex = index
+                if (current)
+                    root.playAt(index)
+            }
+        }
+
+        const files = Object.assign({}, saved.files)
+        for (const key in files)
+            if (files[key] === path)
+                delete files[key]
+        saved.files = files
+
+        const meta = Object.assign({}, saved.meta)
+        delete meta[path]
+        saved.meta = meta
+        root.rememberChapters(path, [])
+
+        root.libItems = root.libItems.filter(i => i.path !== path)
+        root.checkLocal()
+    }
+
+    Process {
+        id: remover
+
+        property string path: ""
+
+        onExited: (code, status) => {
+            if (code === 0)
+                root.forgetFile(path)
+            else
+                root.removeError = "Could not remove the file"
+        }
+    }
+
     function openFolder() {
-        Quickshell.execDetached(["xdg-open", root.downloadDir])
+        Quickshell.execDetached(["sh", "-c", "mkdir -p -- \"$1\" && xdg-open \"$1\"",
+            "sh", root.downloadDir])
     }
 }
