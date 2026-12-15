@@ -117,7 +117,7 @@ Rectangle {
             const steps = Math.trunc(root.wheelRemainder / 120)
             if (steps !== 0) {
                 root.wheelRemainder -= steps * 120
-                MediaData.changeVolume(steps * 0.05)
+                MediaData.changeVolume(-steps * 0.05)
             }
             wheel.accepted = true
         }

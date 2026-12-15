@@ -1,9 +1,9 @@
 import QtQuick
 import ".."
 
-// The reminder card of the shared popup: a message box, a time (after a delay,
-// or at a clock time) and the reminders already waiting. It opens when the
-// pointer rests on the reminder button, like the weather and calendar cards.
+// The reminder card of the shared popup: a message, one synchronized timer / due-time
+// control, and the reminders already waiting. The duration and wall-clock time
+// are two views of the same due timestamp, so changing either updates the other.
 //
 // Hovering never takes the keyboard: the popup window only asks for it once
 // the card is clicked. A half-written reminder survives the popup closing, so
@@ -13,23 +13,32 @@ Rectangle {
 
     property bool active: false
 
-    // "in": after a delay. "at": at a clock time.
-    property string mode: "in"
-    // 0 = not chosen yet; the box is empty until a number is typed.
-    property int minutes: 0
-    // True for a moment after pressing "Add reminder": the button confirms
-    // with "Added", then the card clears itself, ready for the next one. The
-    // popup stays open.
+    // A single due timestamp drives both the countdown and the wall-clock
+    // display. Editing either side updates this value and therefore the other.
+    property double dueAt: 0
     property bool adding: false
-    property string atTime: "09:00"
-    // Bumped while shown so the "in 42 min" line stays current.
     property int tick: 0
 
-    // The popup stays open while a box is being typed into, even if the
-    // pointer has left it.
-    readonly property bool typing: input.activeFocus || custom.activeFocus
-    readonly property bool canAdd: input.text.trim() !== ""
-        && (mode === "at" || minutes >= 1)
+    readonly property int maxDurationMinutes: 99 * 60 + 59
+    readonly property int remainingMinutes: {
+        card.tick
+        if (dueAt <= 0)
+            return 0
+        return Math.max(0, Math.min(maxDurationMinutes,
+            Math.ceil((dueAt - Date.now()) / 60000)))
+    }
+    readonly property int durationHours: Math.floor(remainingMinutes / 60)
+    readonly property int durationMinutePart: remainingMinutes % 60
+    readonly property int targetHours: dueAt > 0 ? new Date(dueAt).getHours() : 0
+    readonly property int targetMinutePart: dueAt > 0 ? new Date(dueAt).getMinutes() : 0
+
+    // The popup stays open while the message field is being typed into, even
+    // if the pointer has left it.
+    readonly property bool typing: input.activeFocus
+    readonly property bool canAdd: {
+        card.tick
+        return input.text.trim() !== "" && dueAt > Date.now()
+    }
 
     // Asks the popup to close (Escape, Cancel, the close button, after adding).
     signal closeRequested()
@@ -59,40 +68,26 @@ Rectangle {
     border.color: Theme.border
 
     function dueTime() {
+        return dueAt
+    }
+
+    function defaultDueAt() {
         const now = Date.now()
-        if (mode === "in")
-            return now + Math.max(1, minutes) * 60000
-        const parts = atTime.split(":")
-        const target = new Date()
-        target.setHours(Number(parts[0]), Number(parts[1]), 0, 0)
-        // A time that has already passed today means tomorrow.
-        if (target.getTime() <= now + 15000)
+        const target = new Date(now + 3600000)
+        target.setMinutes(Math.round(target.getMinutes() / 5) * 5, 0, 0)
+        if (target.getTime() <= now)
             target.setDate(target.getDate() + 1)
         return target.getTime()
     }
 
-    function defaultAt() {
-        const target = new Date(Date.now() + 3600000)
-        target.setMinutes(Math.round(target.getMinutes() / 5) * 5, 0, 0)
-        return Qt.formatDateTime(target, "HH:mm")
-    }
-
-    // Called each time the popup opens. A draft is kept; an empty card just
-    // gets fresh defaults.
     function reset() {
-        if (input.text.trim() === "") {
-            mode = "in"
-            minutes = 0
-            atTime = defaultAt()
-        }
+        if (input.text.trim() === "")
+            dueAt = defaultDueAt()
     }
 
     function clearDraft() {
         input.text = ""
-        custom.text = ""
-        mode = "in"
-        minutes = 0
-        atTime = defaultAt()
+        dueAt = defaultDueAt()
     }
 
     function submit() {
@@ -113,7 +108,7 @@ Rectangle {
         }
     }
 
-    Component.onCompleted: atTime = defaultAt()
+    Component.onCompleted: dueAt = defaultDueAt()
 
     Shortcut {
         sequence: "Escape"
@@ -128,30 +123,50 @@ Rectangle {
         onTriggered: card.tick++
     }
 
-    // Steps the "at" time by whole hours or minutes (wraps around).
-    function stepHours(delta) {
-        const parts = atTime.split(":")
-        const h = (Number(parts[0]) + delta + 24) % 24
-        atTime = pad2(h) + ":" + parts[1]
+    function clampDuration(value) {
+        return Math.max(1, Math.min(maxDurationMinutes, Math.round(value)))
+    }
+
+    // Timer edits are relative to the current moment. The displayed clock is
+    // derived from this same timestamp and updates immediately.
+    function setTimerMinutes(value) {
+        const duration = clampDuration(value)
+        dueAt = Date.now() + duration * 60000
+    }
+
+    function stepTimerHours(delta) {
+        setTimerMinutes(remainingMinutes + delta * 60)
+    }
+
+    function stepTimerMinutes(delta) {
+        setTimerMinutes(remainingMinutes + delta)
+    }
+
+    // Clock edits move the due timestamp; the remaining timer is then
+    // recalculated from it. Keep edits in the future, rolling into tomorrow
+    // when the selected wall-clock time has already passed today.
+    function applyClockTarget(target) {
+        const now = Date.now()
+        if (target.getTime() <= now + 15000)
+            target.setDate(target.getDate() + 1)
+        const maxDue = now + maxDurationMinutes * 60000
+        dueAt = Math.min(target.getTime(), maxDue)
+    }
+
+    function stepClockHours(delta) {
+        const target = new Date(dueAt > 0 ? dueAt : defaultDueAt())
+        target.setHours(target.getHours() + delta, target.getMinutes(), 0, 0)
+        applyClockTarget(target)
     }
 
     function stepClockMinutes(delta) {
-        const parts = atTime.split(":")
-        const m = (Number(parts[1]) + delta + 60) % 60
-        atTime = parts[0] + ":" + pad2(m)
+        const target = new Date(dueAt > 0 ? dueAt : defaultDueAt())
+        target.setMinutes(target.getMinutes() + delta, 0, 0)
+        applyClockTarget(target)
     }
 
     function pad2(n) {
         return (n < 10 ? "0" : "") + n
-    }
-
-    // Scrolling the delay: fine steps when small, bigger ones above ten.
-    function stepDelay(delta) {
-        const next = delta > 0
-            ? (minutes < 10 ? minutes + 1 : Math.floor(minutes / 5) * 5 + 5)
-            : (minutes <= 10 ? minutes - 1 : Math.ceil(minutes / 5) * 5 - 5)
-        minutes = Math.max(0, Math.min(99999, next))
-        custom.text = minutes > 0 ? String(minutes) : ""
     }
 
     // One big number that rolls when it changes. Scroll over it, or use the
@@ -161,26 +176,27 @@ Rectangle {
         id: dg
 
         property string value: ""
+        property color accent: Theme.accent
         readonly property bool hovered: dgMouse.containsMouse
         signal step(int delta)
 
         property int lastDelta: 1
         property real acc: 0
 
-        width: 56
-        height: 44
+        width: 28
+        height: 34
 
         onValueChanged: roll.restart()
 
         Rectangle {
             anchors.fill: parent
-            radius: 11
-            color: dg.hovered ? "#1FFFFFFF" : "#14FFFFFF"
+            radius: 6
+            color: dg.hovered ? "#263846" : "#17232B"
             border.width: 1
-            border.color: dg.hovered ? Theme.accent : "transparent"
+            border.color: dg.hovered ? dg.accent : "#26353D"
 
-            Behavior on color { ColorAnimation { duration: 120 } }
-            Behavior on border.color { ColorAnimation { duration: 120 } }
+            Behavior on color { ColorAnimation { duration: 110 } }
+            Behavior on border.color { ColorAnimation { duration: 110 } }
         }
 
         Text {
@@ -188,10 +204,12 @@ Rectangle {
 
             anchors.centerIn: parent
             text: dg.value
-            color: Theme.text
+            color: dg.accent
             font.family: Theme.font
-            font.pixelSize: 22
-            font.weight: Font.Medium
+            font.pixelSize: 20
+            font.weight: Font.Bold
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
         }
 
         ParallelAnimation {
@@ -199,32 +217,32 @@ Rectangle {
 
             NumberAnimation {
                 target: num; property: "anchors.verticalCenterOffset"
-                from: -8 * dg.lastDelta; to: 0
-                duration: 170; easing.type: Easing.OutCubic
+                from: -6 * dg.lastDelta; to: 0
+                duration: 150; easing.type: Easing.OutCubic
             }
             NumberAnimation {
                 target: num; property: "opacity"
-                from: 0.2; to: 1
-                duration: 170
+                from: 0.25; to: 1
+                duration: 150
             }
         }
 
         Text {
             anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 1 }
             text: "▲"
-            font.pixelSize: 7
-            color: Theme.textMuted
-            opacity: dg.hovered ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: 120 } }
+            font.pixelSize: 6
+            color: dg.accent
+            opacity: dg.hovered ? 0.9 : 0
+            Behavior on opacity { NumberAnimation { duration: 100 } }
         }
 
         Text {
             anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 1 }
             text: "▼"
-            font.pixelSize: 7
-            color: Theme.textMuted
-            opacity: dg.hovered ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: 120 } }
+            font.pixelSize: 6
+            color: dg.accent
+            opacity: dg.hovered ? 0.9 : 0
+            Behavior on opacity { NumberAnimation { duration: 100 } }
         }
 
         MouseArea {
@@ -339,152 +357,208 @@ Rectangle {
 
         Item { width: 1; height: 14 }
 
-        // ---- when ----
-        Segmented {
-            width: parent.width
-            model: [
-                { id: "in", label: "In", icon: "timer" },
-                { id: "at", label: "At a time", icon: "clock" }
-            ]
-            current: card.mode
-            onPicked: id => card.mode = id
-        }
-
-        Item { width: 1; height: 12 }
-
-        // One panel, always the same size, holding either the delay or the
-        // clock time. The two cross-fade, so nothing resizes.
+        // ---- synchronized countdown and digital due-time clock ----
+        // Both displays edit the same dueAt timestamp, but use distinct
+        // surfaces, labels, icons, and colours so their purposes are obvious.
         Rectangle {
             id: timePanel
 
             width: parent.width
-            height: 62
-            radius: 12
-            color: Theme.surface
+            height: 132
+            color: "transparent"
 
-            // "In": a number of minutes.
-            Item {
+            Column {
                 anchors.fill: parent
-                opacity: card.mode === "in" ? 1 : 0
-                visible: opacity > 0.01
+                spacing: 8
 
-                Behavior on opacity {
-                    NumberAnimation { duration: 160; easing.type: Easing.InOutQuad }
-                }
+                // Remaining duration: cool blue, clearly labelled as a timer.
+                Rectangle {
+                    width: parent.width
+                    height: 62
+                    radius: 12
+                    color: "#151F2C"
+                    border.width: 1
+                    border.color: "#2A3E57"
 
-                Row {
-                    anchors.centerIn: parent
-                    spacing: 12
+                    Row {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 8
 
-                    Rectangle {
-                        width: 84
-                        height: 44
-                        radius: 11
-                        color: customMouse.containsMouse || custom.activeFocus
-                            ? "#1FFFFFFF" : "#14FFFFFF"
-                        border.width: 1
-                        border.color: custom.activeFocus ? Theme.accent : "transparent"
+                        Rectangle {
+                            width: 30
+                            height: 36
+                            radius: 9
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: "#263D5B"
 
-                        Behavior on color { ColorAnimation { duration: 120 } }
-                        Behavior on border.color { ColorAnimation { duration: 120 } }
+                            Icon {
+                                anchors.centerIn: parent
+                                name: "timer"
+                                size: 15
+                                strokeWidth: 2
+                                color: "#91BEFF"
+                            }
+                        }
 
-                        TextInput {
-                            id: custom
+                        Column {
+                            width: 82
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 3
 
-                            anchors.fill: parent
-                            horizontalAlignment: TextInput.AlignHCenter
-                            verticalAlignment: TextInput.AlignVCenter
-                            color: Theme.text
-                            selectionColor: Theme.accent
-                            selectedTextColor: Theme.text
-                            font.family: Theme.font
-                            font.pixelSize: 22
-                            font.weight: Font.Medium
-                            maximumLength: 5
-                            inputMethodHints: Qt.ImhDigitsOnly
-                            validator: IntValidator { bottom: 0; top: 99999 }
-                            selectByMouse: true
-
-                            onTextChanged: {
-                                const value = parseInt(text, 10)
-                                card.minutes = value > 0 ? value : 0
+                            Text {
+                                text: "TIME LEFT"
+                                color: "#A9CBFF"
+                                font.family: Theme.font
+                                font.pixelSize: 10
+                                font.weight: Font.Bold
+                                font.letterSpacing: 0.7
                             }
 
-                            Keys.onReturnPressed: card.submit()
-                            Keys.onEnterPressed: card.submit()
-                            Keys.onEscapePressed: card.closeRequested()
+                            Text {
+                                text: "COUNTDOWN"
+                                color: "#8296AF"
+                                font.family: Theme.font
+                                font.pixelSize: 8
+                                font.weight: Font.Medium
+                                font.letterSpacing: 0.6
+                            }
                         }
 
-                        Text {
-                            anchors.centerIn: parent
-                            visible: custom.text === ""
-                            text: "—"
-                            color: Theme.textMuted
-                            font.family: Theme.font
-                            font.pixelSize: 22
-                        }
+                        Rectangle {
+                            width: 142
+                            height: 42
+                            anchors.verticalCenter: parent.verticalCenter
+                            radius: 9
+                            color: "#0C141E"
+                            border.width: 1
+                            border.color: "#263A50"
 
-                        // Scroll over the box to change the number.
-                        MouseArea {
-                            id: customMouse
+                            Row {
+                                anchors.centerIn: parent
+                                spacing: 2
 
-                            property real acc: 0
-
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            acceptedButtons: Qt.NoButton
-                            onWheel: wheel => {
-                                acc += wheel.angleDelta.y
-                                while (Math.abs(acc) >= 120) {
-                                    const d = acc > 0 ? 1 : -1
-                                    card.stepDelay(d)
-                                    acc -= d * 120
+                                Digit {
+                                    value: card.pad2(card.durationHours)
+                                    accent: "#9CC8FF"
+                                    onStep: delta => card.stepTimerHours(delta)
                                 }
-                                wheel.accepted = true
+
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: ":"
+                                    color: "#83A9D4"
+                                    font.family: Theme.font
+                                    font.pixelSize: 22
+                                    font.weight: Font.Bold
+                                }
+
+                                Digit {
+                                    value: card.pad2(card.durationMinutePart)
+                                    accent: "#9CC8FF"
+                                    onStep: delta => card.stepTimerMinutes(delta)
+                                }
                             }
                         }
                     }
-
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: "minutes"
-                        color: Theme.textMuted
-                        font.family: Theme.font
-                        font.pixelSize: 12
-                    }
-                }
-            }
-
-            // "At a time": hours and minutes, each changed by scrolling.
-            Item {
-                anchors.fill: parent
-                opacity: card.mode === "at" ? 1 : 0
-                visible: opacity > 0.01
-
-                Behavior on opacity {
-                    NumberAnimation { duration: 160; easing.type: Easing.InOutQuad }
                 }
 
-                Row {
-                    anchors.centerIn: parent
-                    spacing: 8
+                // Wall-clock due time: mint digital-clock display and explicit
+                // local-time label. Its blinking colon reinforces the clock cue.
+                Rectangle {
+                    width: parent.width
+                    height: 62
+                    radius: 12
+                    color: "#122521"
+                    border.width: 1
+                    border.color: "#285448"
 
-                    Digit {
-                        value: card.atTime.split(":")[0]
-                        onStep: delta => card.stepHours(delta)
-                    }
+                    Row {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 8
 
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: ":"
-                        color: Theme.textMuted
-                        font.family: Theme.font
-                        font.pixelSize: 26
-                    }
+                        Rectangle {
+                            width: 30
+                            height: 36
+                            radius: 9
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: "#1B4038"
 
-                    Digit {
-                        value: card.atTime.split(":")[1]
-                        onStep: delta => card.stepClockMinutes(delta)
+                            Icon {
+                                anchors.centerIn: parent
+                                name: "clock"
+                                size: 15
+                                strokeWidth: 2
+                                color: "#75E2C2"
+                            }
+                        }
+
+                        Column {
+                            width: 82
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 3
+
+                            Text {
+                                text: "DUE TIME"
+                                color: "#8BE5CB"
+                                font.family: Theme.font
+                                font.pixelSize: 10
+                                font.weight: Font.Bold
+                                font.letterSpacing: 0.7
+                            }
+
+                            Text {
+                                text: "LOCAL CLOCK · 24H"
+                                color: "#7DA99C"
+                                font.family: Theme.font
+                                font.pixelSize: 8
+                                font.weight: Font.Medium
+                                font.letterSpacing: 0.2
+                            }
+                        }
+
+                        Rectangle {
+                            width: 142
+                            height: 42
+                            anchors.verticalCenter: parent.verticalCenter
+                            radius: 9
+                            color: "#091713"
+                            border.width: 1
+                            border.color: "#245044"
+
+                            Row {
+                                anchors.centerIn: parent
+                                spacing: 2
+
+                                Digit {
+                                    value: card.pad2(card.targetHours)
+                                    accent: "#8AF0CE"
+                                    onStep: delta => card.stepClockHours(delta)
+                                }
+
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: ":"
+                                    color: "#67C9A8"
+                                    font.family: Theme.font
+                                    font.pixelSize: 22
+                                    font.weight: Font.Bold
+
+                                    SequentialAnimation on opacity {
+                                        loops: Animation.Infinite
+                                        NumberAnimation { to: 0.35; duration: 500 }
+                                        NumberAnimation { to: 1; duration: 500 }
+                                    }
+                                }
+
+                                Digit {
+                                    value: card.pad2(card.targetMinutePart)
+                                    accent: "#8AF0CE"
+                                    onStep: delta => card.stepClockMinutes(delta)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -498,10 +572,10 @@ Rectangle {
             horizontalAlignment: Text.AlignHCenter
             text: {
                 card.tick
-                if (card.mode === "in" && card.minutes < 1)
-                    return "Type or scroll to set the minutes"
                 const due = card.dueTime()
-                return "Shows " + ReminderData.whenLabel(due)
+                if (due <= Date.now())
+                    return "Choose a future time"
+                return "Reminder at " + ReminderData.whenLabel(due)
                     + "  ·  in " + ReminderData.inLabel(due - Date.now())
             }
             color: Theme.textMuted

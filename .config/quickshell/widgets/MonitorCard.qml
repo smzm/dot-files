@@ -64,6 +64,11 @@ Rectangle {
         property string icon: ""
         property string label: ""
         property string value: ""
+        // Optional wheel support for section headings. A zero step leaves
+        // ordinary headings completely passive.
+        property real wheelStep: 0
+        property real wheelRemainder: 0
+        signal wheelStepped(int steps)
 
         width: parent.width
         height: 18
@@ -91,6 +96,31 @@ Rectangle {
             color: Theme.text
             font.family: Theme.font
             font.pixelSize: 12
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            z: 5
+            enabled: section.wheelStep > 0
+            acceptedButtons: Qt.NoButton
+            hoverEnabled: false
+
+            onWheel: wheel => {
+                const angle = wheel.angleDelta ? wheel.angleDelta.y : 0
+                const pixels = wheel.pixelDelta ? wheel.pixelDelta.y : 0
+                const rawDelta = angle !== 0 ? angle : pixels * 8
+                if (rawDelta === 0) {
+                    wheel.accepted = false
+                    return
+                }
+                section.wheelRemainder += rawDelta
+                const steps = Math.trunc(section.wheelRemainder / 120)
+                if (steps !== 0) {
+                    section.wheelRemainder -= steps * 120
+                    section.wheelStepped(steps)
+                }
+                wheel.accepted = true
+            }
         }
     }
 
@@ -161,12 +191,19 @@ Rectangle {
                 label: "Brightness"
                 value: card.mon && card.mon.brightnessSupported && card.mon.brightness !== null
                     ? card.mon.brightness + "%" : "—"
+                wheelStep: 5
+                onWheelStepped: steps => {
+                    if (card.mon && card.mon.brightnessSupported && card.mon.brightness !== null)
+                        MonitorData.setBrightness(card.screenName,
+                            card.mon.brightness - steps * section.wheelStep)
+                }
             }
 
             SeekBar {
                 width: parent.width
                 maximum: 100
                 value: card.mon && card.mon.brightness !== null ? card.mon.brightness : 0
+                wheelStep: 5
                 seekable: card.mon !== null && card.mon.brightnessSupported
                 opacity: seekable ? 1 : 0.4
                 onMoved: to => MonitorData.setBrightness(card.screenName, to)
@@ -230,6 +267,35 @@ Rectangle {
                     enabled: card.nl.canToggle
                     onToggled: value => MonitorData.setNightlight(value, card.nl.temp)
                 }
+
+                MouseArea {
+                    id: nightLightWheel
+                    anchors.fill: parent
+                    z: 5
+                    enabled: card.nl.available && card.nl.canSetTemp
+                    acceptedButtons: Qt.NoButton
+                    hoverEnabled: false
+                    scrollGestureEnabled: true
+                    property real wheelRemainder: 0
+
+                    onWheel: wheel => {
+                        const angle = wheel.angleDelta ? wheel.angleDelta.y : 0
+                        const pixels = wheel.pixelDelta ? wheel.pixelDelta.y : 0
+                        const rawDelta = angle !== 0 ? angle : pixels * 8
+                        if (rawDelta === 0) {
+                            wheel.accepted = false
+                            return
+                        }
+                        nightLightWheel.wheelRemainder += rawDelta
+                        const steps = Math.trunc(nightLightWheel.wheelRemainder / 120)
+                        if (steps !== 0) {
+                            nightLightWheel.wheelRemainder -= steps * 120
+                            MonitorData.setNightlight(card.nl.enabled,
+                                card.nl.temp - steps * 250)
+                        }
+                        wheel.accepted = true
+                    }
+                }
             }
 
             // Warm on the left, cool on the right.
@@ -238,6 +304,7 @@ Rectangle {
                 width: parent.width
                 maximum: card.nl.max - card.nl.min
                 value: card.nl.temp - card.nl.min
+                wheelStep: 250
                 seekable: card.nl.enabled && card.nl.canSetTemp
                 opacity: seekable ? 1 : 0.4
                 onMoved: to => MonitorData.setNightlight(true, card.nl.min + to)
@@ -336,6 +403,9 @@ Rectangle {
                 icon: "textsize"
                 label: "System text size"
                 value: card.trimmed(MonitorData.textScale) + "×"
+                wheelStep: 0.05
+                onWheelStepped: steps =>
+                    MonitorData.setTextScale(MonitorData.textScale - steps * section.wheelStep, false)
             }
 
             // 1× on the left, 2× on the right.
@@ -348,6 +418,7 @@ Rectangle {
                     anchors { left: parent.left; right: parent.right; top: parent.top }
                     maximum: 1
                     value: MonitorData.textScale - 1
+                    wheelStep: 0.05
                     onMoved: to => MonitorData.setTextScale(1 + to, true)
                     onSeeked: to => MonitorData.setTextScale(1 + to, false)
                 }

@@ -51,6 +51,7 @@ Rectangle {
     // A temporary time preview driven by the home-row day-line handle. This
     // is never persisted and is cleared whenever the popup closes/reopens.
     property double previewTimestamp: 0
+    property real wheelRemainder: 0
     readonly property bool previewActive: card.previewTimestamp > 0
     readonly property var displayDate: new Date(
         card.previewActive ? card.previewTimestamp : card.today.getTime())
@@ -120,6 +121,7 @@ Rectangle {
     function reset() {
         card.editing = -1
         card.previewTimestamp = 0
+        card.wheelRemainder = 0
     }
 
     // Move the home-time marker to a requested point in the current local day.
@@ -135,6 +137,39 @@ Rectangle {
             local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate())
             - card.localOffset * 60000
         card.previewTimestamp = localDayStart + targetMinute * 60000
+    }
+
+    // Scroll anywhere in the World Clock list to move the shared preview.
+    // A standard wheel notch changes the preview by five minutes.
+    function stepHomeTimeMinutes(deltaMinutes) {
+        if (!Number.isFinite(deltaMinutes) || deltaMinutes === 0)
+            return
+        const base = card.previewActive ? card.previewTimestamp : card.today.getTime()
+        card.previewTimestamp = base + deltaMinutes * 60000
+    }
+
+    function handleWheel(wheel) {
+        if (!card.active || card.editing >= 0) {
+            wheel.accepted = false
+            return
+        }
+
+        const angle = wheel.angleDelta ? wheel.angleDelta.y : 0
+        const pixels = wheel.pixelDelta ? wheel.pixelDelta.y : 0
+        const rawDelta = angle !== 0 ? angle : pixels * 8
+        if (rawDelta === 0) {
+            wheel.accepted = false
+            return
+        }
+
+        card.wheelRemainder += rawDelta
+        const steps = Math.trunc(card.wheelRemainder / 120)
+        if (steps !== 0) {
+            card.wheelRemainder -= steps * 120
+            // Wheel-down advances every timezone row by five minutes.
+            card.stepHomeTimeMinutes(-steps * 5)
+        }
+        wheel.accepted = true
     }
 
     function choose(city) {
@@ -619,4 +654,18 @@ Rectangle {
             onCancelled: card.reset()
         }
     }
+
+    // A wheel-only input layer spans the whole visible card. It accepts no
+    // mouse buttons, so city-row clicks and the draggable home-time marker
+    // continue to receive normal press/move/release events underneath.
+    MouseArea {
+        anchors.fill: parent
+        z: 100
+        enabled: card.active && card.editing < 0
+        acceptedButtons: Qt.NoButton
+        hoverEnabled: false
+        scrollGestureEnabled: true
+        onWheel: wheel => card.handleWheel(wheel)
+    }
+
 }

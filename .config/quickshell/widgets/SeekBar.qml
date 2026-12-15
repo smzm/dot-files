@@ -11,6 +11,12 @@ Item {
     property bool seekable: true
     // A slimmer bar with a smaller knob, for the volume control.
     property bool compact: false
+    // Optional wheel adjustment. A value of zero keeps the slider unchanged.
+    // One wheel notch changes the value by this amount.
+    property real wheelStep: 0
+    property real wheelRemainder: 0
+    property real wheelTarget: 0
+    property bool wheelTargetValid: false
     // Chapter start times and titles, for labeled hover markers.
     property var chapters: []
     // Kept for the volume slider and older callers that only have times.
@@ -32,6 +38,46 @@ Item {
 
     function valueAt(x) {
         return Math.max(0, Math.min(1, x / width)) * maximum
+    }
+
+    function handleWheel(wheel) {
+        if (!root.seekable || root.maximum <= 0 || root.wheelStep <= 0) {
+            wheel.accepted = false
+            return
+        }
+
+        // Mouse wheels normally report 120-unit angle deltas. Touchpads often
+        // report smaller pixel deltas, so normalize those into the same scale.
+        const angle = wheel.angleDelta ? wheel.angleDelta.y : 0
+        const pixels = wheel.pixelDelta ? wheel.pixelDelta.y : 0
+        const rawDelta = angle !== 0 ? angle : pixels * 8
+        if (rawDelta === 0) {
+            wheel.accepted = false
+            return
+        }
+
+        root.wheelRemainder += rawDelta
+        const steps = Math.trunc(root.wheelRemainder / 120)
+        if (steps !== 0) {
+            root.wheelRemainder -= steps * 120
+            const base = root.wheelTargetValid ? root.wheelTarget : root.value
+            // Qt: wheel-up is positive, wheel-down is negative. Down increases.
+            const next = Math.max(0, Math.min(root.maximum,
+                base - steps * root.wheelStep))
+            root.wheelTarget = next
+            root.wheelTargetValid = true
+            if (Math.abs(next - base) > 0.000001)
+                root.seeked(next)
+            wheelTargetReset.restart()
+        }
+        wheel.accepted = true
+    }
+
+    Timer {
+        id: wheelTargetReset
+        interval: 250
+        repeat: false
+        onTriggered: root.wheelTargetValid = false
     }
 
     Rectangle {
@@ -145,6 +191,8 @@ Item {
 
     MouseArea {
         id: mouse
+        // Keep the original click/drag layer behind the chapter-marker
+        // hover targets. Wheel input is handled by the separate overlay below.
         z: -1
         anchors.fill: parent
         enabled: root.seekable && root.maximum > 0
@@ -161,6 +209,21 @@ Item {
                 root.moved(root.dragValue)
             }
         }
-        onReleased: m => root.seeked(root.valueAt(m.x))
+        onReleased: m => {
+            root.wheelTargetValid = false
+            root.seeked(root.valueAt(m.x))
+        }
+    }
+
+    // Wheel-only overlay: no accepted buttons and no hover handling, so the
+    // original drag target and chapter-marker HoverHandlers remain untouched.
+    MouseArea {
+        anchors.fill: parent
+        z: 3
+        acceptedButtons: Qt.NoButton
+        hoverEnabled: false
+        scrollGestureEnabled: true
+        enabled: root.seekable && root.maximum > 0 && root.wheelStep > 0
+        onWheel: wheel => root.handleWheel(wheel)
     }
 }

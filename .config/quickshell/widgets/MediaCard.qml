@@ -279,6 +279,7 @@ Rectangle {
                 chapters: MediaData.chapters
                 marks: MediaData.chapterStarts
                 seekable: MediaData.canSeek
+                wheelStep: 5
                 onSeeked: to => MediaData.seekTo(to)
             }
 
@@ -482,9 +483,36 @@ Rectangle {
                 anchors { right: parent.right; verticalCenter: parent.verticalCenter }
 
                 readonly property bool hovered: muteButton.hovered || volumeBar.hovered
+                property real wheelRemainder: 0
 
-                WheelHandler {
-                    onWheel: event => MediaData.changeVolume(event.angleDelta.y > 0 ? 0.05 : -0.05)
+                // Wheel-only overlay catches input over both the speaker and
+                // slider, but accepts no mouse buttons so clicks still reach
+                // the mute button and the slider underneath.
+                MouseArea {
+                    anchors.fill: parent
+                    z: 10
+                    acceptedButtons: Qt.NoButton
+                    hoverEnabled: false
+                    scrollGestureEnabled: true
+
+                    onWheel: wheel => {
+                        const angle = wheel.angleDelta ? wheel.angleDelta.y : 0
+                        const pixels = wheel.pixelDelta ? wheel.pixelDelta.y : 0
+                        const rawDelta = angle !== 0 ? angle : pixels * 8
+                        if (rawDelta === 0) {
+                            wheel.accepted = false
+                            return
+                        }
+
+                        volume.wheelRemainder += rawDelta
+                        const steps = Math.trunc(volume.wheelRemainder / 120)
+                        if (steps !== 0) {
+                            volume.wheelRemainder -= steps * 120
+                            // Qt reports wheel-down as negative; invert it to increase volume.
+                            MediaData.changeVolume(-steps * 0.05)
+                        }
+                        wheel.accepted = true
+                    }
                 }
 
                 IconButton {
