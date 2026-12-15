@@ -55,7 +55,9 @@ Singleton {
     readonly property var candidates: Mpris.players.values.filter(p =>
         // playerctld is a proxy for the active player, not a separate player.
         // Ignore it here to prevent duplicate selection alongside the real
-        // browser/player MPRIS object.
+        // browser/player MPRIS object. Note: this QML filter runs after
+        // Quickshell's MPRIS service has queried registered D-Bus players, so
+        // it cannot suppress playerctld's NoActivePlayer GetAll warning.
         !p.dbusName.startsWith("org.mpris.MediaPlayer2.playerctld")
         && (p.trackTitle !== "" || p.isPlaying)
         && (!root.browsersOnly || root.isBrowser(p)))

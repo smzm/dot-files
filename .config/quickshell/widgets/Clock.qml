@@ -16,6 +16,11 @@ Item {
     readonly property alias timeHovered: timeHover.hovered
     readonly property bool hovered: dateHovered || timeHovered
 
+    // Trigger centers in this component's coordinate space. Bar.qml adds
+    // the component's own X coordinate to get screen-relative anchors.
+    readonly property real dateCenterX: dateZone.x + dateZone.width / 2
+    readonly property real timeCenterX: timeZone.x + timeZone.width / 2
+
     readonly property int sidePadding: 8
 
     width: row.implicitWidth
@@ -26,13 +31,14 @@ Item {
         height: parent.height
 
         Item {
+            id: dateZone
             width: dateText.implicitWidth + root.sidePadding
             height: parent.height
 
             Text {
                 id: dateText
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
+                anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
+                verticalAlignment: Text.AlignVCenter
                 color: Theme.text
                 font.family: Theme.font
                 font.pixelSize: Theme.fontSize
@@ -43,13 +49,14 @@ Item {
         }
 
         Item {
+            id: timeZone
             width: timeText.implicitWidth + root.sidePadding
             height: parent.height
 
             Text {
                 id: timeText
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
+                anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+                verticalAlignment: Text.AlignVCenter
                 color: Theme.text
                 font.family: Theme.font
                 font.pixelSize: Theme.fontSize

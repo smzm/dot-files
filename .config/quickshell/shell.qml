@@ -17,6 +17,13 @@ ShellRoot {
         EqualizerOverlay {}
     }
 
+    // A reminder that has come due slides down under the bar, on every
+    // screen, until it is dismissed or snoozed.
+    Variants {
+        model: Quickshell.screens
+        ReminderToast {}
+    }
+
     // A selected monitor gets one fullscreen video surface. The popup player
     // remains alive behind it, but the media engine renders into this surface.
     Variants {

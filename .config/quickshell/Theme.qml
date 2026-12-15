@@ -19,6 +19,10 @@ Singleton {
     // Accent
     readonly property color accent: "#0A84FF"
 
+    // Thermal states: normal stays white, high is warm yellow, critical red.
+    readonly property color warning: "#FFD60A"
+    readonly property color critical: "#FF453A"
+
     // Holidays
     readonly property color holiday: "#FF6B6B"
 
@@ -28,5 +32,9 @@ Singleton {
     readonly property int fontSize: 13
 
     // Dimensions
-    readonly property int barHeight: 37
+    // Even on purpose: the 26 px pills and 24 px workspace cells then sit on
+    // whole pixels, so nothing is blurred half a pixel off-centre.
+    readonly property int barHeight: 38
 }
+
+

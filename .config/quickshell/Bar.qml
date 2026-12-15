@@ -47,6 +47,19 @@ PanelWindow {
         id: weather
         anchors {
             right: clock.left
+            rightMargin: 18
+            verticalCenter: parent.verticalCenter
+        }
+    }
+
+    // Fold-out tools, left of the weather pill: the "<" button slides out
+    // the reminder button and the notification switch. Hovering either shows
+    // its card in the shared popup below.
+    FoldTools {
+        id: foldTools
+        reminderActive: popup.target === "reminder"
+        anchors {
+            right: weather.left
             rightMargin: 14
             verticalCenter: parent.verticalCenter
         }
@@ -58,22 +71,31 @@ PanelWindow {
         screenName: modelData.name
         anchors {
             left: clock.right
-            leftMargin: 14
+            leftMargin: 18
             verticalCenter: parent.verticalCenter
         }
     }
 
     // One popup window for the weather, the calendar, the world clock, the
-    // media player, the monitor settings and Bluetooth.
+    // media player, the monitor settings, Bluetooth, the reminders and the
+    // notification switch.
     PopupHost {
         id: popup
         screen: modelData
         triggerHovered: media.hovered
 
-        // The monitor card opens under its icon, at the right of the bar:
-        // distance from the right screen edge to the middle of the icon.
-        monitorAnchor: bar.width - (monitorBtn.x + monitorBtn.width / 2)
-        bluetoothAnchor: bar.width - (bluetoothBtn.x + bluetoothBtn.width / 2)
+        // Every popup is centered under its own trigger. These are absolute
+        // X positions inside the screen-wide PopupHost surface.
+        weatherAnchorX: weather.x + weather.width / 2
+        calendarAnchorX: clock.x + clock.dateCenterX
+        clockAnchorX: clock.x + clock.timeCenterX
+        mediaAnchorX: media.x + media.width / 2
+        reminderAnchorX: foldTools.reminderCenterX
+        notificationAnchorX: foldTools.notifyCenterX
+        monitorAnchorX: monitorBtn.x + monitorBtn.width / 2
+        systemAnchorX: systemBtn.x + systemBtn.width / 2
+        bluetoothAnchorX: bluetoothBtn.x + bluetoothBtn.width / 2
+        powerAnchorX: powerBtn.x + powerBtn.width / 2
     }
 
     // Which trigger the cursor is on: the time opens the world clock, the
@@ -84,14 +106,20 @@ PanelWindow {
         : clock.timeHovered ? "clock"
         : clock.dateHovered ? "calendar"
         : weather.hovered ? "weather"
+        : foldTools.reminderHovered ? "reminder"
+        : foldTools.notifyHovered ? "notification"
         : monitorBtn.hovered ? "monitor"
+        : systemBtn.hovered ? "system"
         : bluetoothBtn.hovered ? "bluetooth"
+        : powerBtn.hovered ? "power"
         : media.hovered ? "media" : ""
 
     // A native Bluetooth context menu is outside the shared popup window's
-    // hover region, but it is still part of the popup interaction.
+    // hover region, but it is still part of the popup interaction. So is a
+    // reminder that is being typed.
     readonly property bool pointerInside:
         pointerTarget !== "" || popup.hovered || popup.bluetoothMenuOpen
+        || popup.holdOpen
 
     // Switching triggers swaps the content straight away; nothing is
     // ever shown twice.
@@ -102,29 +130,29 @@ PanelWindow {
         }
     }
 
-    // Leaving everything only closes after a short grace period, so the
-    // cursor can cross the gap between a trigger and the popup, or from
-    // one trigger to the other.
+    // Leaving everything closes after 500 ms, giving the cursor a brief
+    // grace period to cross the gap between the popup and any trigger.
     onPointerInsideChanged: {
         if (pointerInside) {
             hideTimer.stop()
         } else {
-            // Only approval of "Search for a similar upload" may extend
-            // this one hide cycle. All ordinary popup exits remain 300 ms.
+            // Leave a generous grace period so moving between the popup and
+            // nearby triggers never causes a premature close. The explicit
+            // similar-search flow keeps its longer, dedicated hold.
             const holdForSimilarSearch = MediaData.similarSearchPopupHoldPending
             MediaData.similarSearchPopupHoldPending = false
-            hideTimer.interval = holdForSimilarSearch ? 5000 : 300
+            hideTimer.interval = holdForSimilarSearch ? 5000 : 500
             hideTimer.restart()
         }
     }
 
     Timer {
         id: hideTimer
-        interval: 300
+        interval: 500
         onTriggered: {
             if (!MediaData.popupPinned)
                 popup.target = ""
-            interval = 300
+            interval = 500
         }
     }
 
@@ -133,7 +161,17 @@ PanelWindow {
             popup.target = "media"
     }
 
-    // Right side: Bluetooth, then the monitor settings, then the system tray
+    // Right side: system stats, Bluetooth, the monitor settings, the tray,
+    // then the power menu at the far edge.
+    SystemButton {
+        id: systemBtn
+        anchors {
+            right: bluetoothBtn.left
+            rightMargin: 8
+            verticalCenter: parent.verticalCenter
+        }
+    }
+
     BluetoothButton {
         id: bluetoothBtn
         anchors {
@@ -148,7 +186,7 @@ PanelWindow {
         screenName: modelData.name
         anchors {
             right: tray.left
-            rightMargin: 14
+            rightMargin: 26
             verticalCenter: parent.verticalCenter
         }
     }
@@ -156,10 +194,19 @@ PanelWindow {
     Tray {
         id: tray
         anchors {
-            right: parent.right
+            right: powerBtn.left
             rightMargin: 12
             verticalCenter: parent.verticalCenter
             verticalCenterOffset: tray.pixelAlignedCenterOffset
+        }
+    }
+
+    PowerButton {
+        id: powerBtn
+        anchors {
+            right: parent.right
+            rightMargin: 12
+            verticalCenter: parent.verticalCenter
         }
     }
 }

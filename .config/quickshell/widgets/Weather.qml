@@ -16,10 +16,12 @@ Rectangle {
     Row {
         id: row
         anchors.centerIn: parent
+        height: parent.height
         spacing: 7
 
         Text {
-            anchors.verticalCenter: parent.verticalCenter
+            height: parent.height
+            verticalAlignment: Text.AlignVCenter
             text: WeatherData.ready
                 ? WeatherData.glyph(WeatherData.current.code, WeatherData.current.isDay)
                 : String.fromCodePoint(0xF0590)
@@ -29,7 +31,8 @@ Rectangle {
         }
 
         Text {
-            anchors.verticalCenter: parent.verticalCenter
+            height: parent.height
+            verticalAlignment: Text.AlignVCenter
             text: WeatherData.ready ? Math.round(WeatherData.current.temp) + "°" : "--"
             color: Theme.text
             font.family: Theme.font

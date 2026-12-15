@@ -7,8 +7,8 @@
     ],
     "defaultsMigrated": true,
     "homeCity": "Europe/Warsaw|Warsaw",
-    "weatherCity": "Europe/Warsaw|Warsaw",
-    "showJalaliCalendar": false,
     "showGregorianHolidays": true,
-    "showJalaliHolidays": true
+    "showJalaliCalendar": false,
+    "showJalaliHolidays": true,
+    "weatherCity": "Europe/Warsaw|Warsaw"
 }

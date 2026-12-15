@@ -50,9 +50,19 @@ Item {
 
     Behavior on progress {
         NumberAnimation {
-            duration: 260
-            easing.type: Easing.OutCubic
+            duration: root.expanded ? 380 : 260
+            easing.type: root.expanded ? Easing.OutCubic : Easing.InOutCubic
         }
+    }
+
+    // Each hidden icon leaves the chevron a moment after the one before it
+    // (the nearest first) and returns in the opposite order.
+    readonly property real stagger: 0.16
+
+    // Progress of the hidden icon that is `order` places from the chevron.
+    function iconProgress(order) {
+        const total = 1 + stagger * Math.max(0, hiddenItems.length - 1)
+        return Math.max(0, Math.min(1, progress * total - stagger * order))
     }
 
     onExpandedChanged: hoveredItem = null
@@ -243,15 +253,28 @@ Item {
             }
         }
 
-        // Drawer holding the hidden icons. It opens from the "<" side.
+        // Gap between the bar icons and whatever comes next.
+        Item {
+            width: root.lead
+            height: root.iconSize
+        }
+
+        // Drawer holding the hidden icons. Its right edge is the chevron's
+        // left edge: the icons are clipped there and slide out of it, so they
+        // appear to come from underneath the "<" button.
         Item {
             id: drawer
 
+            // The icons plus the gap between them and the chevron.
             readonly property real contentWidth: root.hiddenItems.length > 0
-                ? root.lead + hiddenRow.implicitWidth
+                ? hiddenRow.implicitWidth + root.spacing
                 : 0
 
-            width: Math.round(contentWidth * root.progress)
+            // Whole pixels once settled; exact while moving, so the bar
+            // glides instead of stepping.
+            width: (root.progress <= 0 || root.progress >= 1)
+                ? Math.round(contentWidth * root.progress)
+                : contentWidth * root.progress
             height: root.iconSize
             visible: width > 0
             clip: true
@@ -260,12 +283,9 @@ Item {
                 id: hiddenRow
 
                 anchors.right: parent.right
+                anchors.rightMargin: root.spacing
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: root.spacing
-
-                // Icons fade in a little after the drawer starts opening,
-                // and fade out first when it closes.
-                opacity: Math.max(0, (root.progress - 0.15) / 0.85)
 
                 add: iconAdd
                 move: iconMove
@@ -281,7 +301,7 @@ Item {
         Item {
             id: chevronHolder
 
-            width: root.lead + root.iconSize
+            width: root.iconSize
             height: root.iconSize
 
             Item {
@@ -473,23 +493,54 @@ Item {
 
         readonly property bool isHidden: root.isHiddenId(modelData.id)
 
+        // Icons in the drawer slide out of the chevron. `order` is the
+        // distance from the chevron in icons (0 = nearest).
+        readonly property int order: isHidden
+            ? Math.max(0, root.hiddenItems.length - 1 - slotIndex) : 0
+        readonly property real reveal: isHidden ? root.iconProgress(order) : 1
+        // Where this icon sits relative to the drawer's right edge.
+        readonly property real travel: isHidden
+            ? hiddenRow.width - entry.x : 0
+
+        // Position in its list, looked up because the model is a plain array.
+        readonly property int slotIndex: {
+            const list = isHidden ? root.hiddenItems : root.visibleItems
+            for (let i = 0; i < list.length; i++) {
+                if (list[i] === modelData)
+                    return i
+            }
+            return 0
+        }
+
         implicitWidth: root.iconSize
         implicitHeight: root.iconSize
 
-        IconImage {
+        transform: Translate { x: entry.travel * (1 - entry.reveal) }
+
+        // The slide, fade and grow live on this wrapper so they never fight
+        // with the drag highlight on the icon itself.
+        Item {
+            id: fader
+
             anchors.fill: parent
-            implicitSize: root.iconSize
-            mipmap: false
-            // Ask the icon provider for enough pixels for this output's DPR.
-            // IconImage otherwise requests only its logical display size.
-            backer.sourceSize: Qt.size(root.iconSourceSize, root.iconSourceSize)
-            backer.smooth: true
-            source: root.trayIconSource(entry.modelData.icon)
+            opacity: entry.isHidden ? Math.min(1, entry.reveal * 1.6) : 1
+            scale: entry.isHidden ? 0.7 + 0.3 * entry.reveal : 1
 
-            opacity: root.dragActive && root.dragEntry === entry ? 0.35 : 1
+            IconImage {
+                anchors.fill: parent
+                implicitSize: root.iconSize
+                mipmap: false
+                // Ask the icon provider for enough pixels for this output's DPR.
+                // IconImage otherwise requests only its logical display size.
+                backer.sourceSize: Qt.size(root.iconSourceSize, root.iconSourceSize)
+                backer.smooth: true
+                source: root.trayIconSource(entry.modelData.icon)
 
-            Behavior on opacity {
-                NumberAnimation { duration: 120 }
+                opacity: root.dragActive && root.dragEntry === entry ? 0.35 : 1
+
+                Behavior on opacity {
+                    NumberAnimation { duration: 120 }
+                }
             }
         }
 
@@ -497,6 +548,8 @@ Item {
             id: entryMouse
 
             anchors.fill: parent
+            // A hidden icon only reacts once the drawer is really open.
+            enabled: !entry.isHidden || root.expanded
             acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
             cursorShape: Qt.PointingHandCursor
             hoverEnabled: true

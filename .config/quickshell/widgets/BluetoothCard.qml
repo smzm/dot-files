@@ -72,8 +72,18 @@ Rectangle {
         closeDeviceMenu()
     }
 
+    // The device list is at most 288 px tall and grows or shrinks smoothly. The
+    // card reports its FINAL height, so the popup frame can animate to it at
+    // the same pace; reporting the animated height made the frame chase a
+    // moving target (and resized the popup window on every frame).
+    readonly property real listTarget: Math.min(list.implicitHeight, 288)
+
     implicitWidth: 340
-    implicitHeight: body.implicitHeight + 36
+    implicitHeight: (powered ? body.implicitHeight - flick.height + listTarget
+                             : body.implicitHeight) + 36
+    // The popup window is sized once for the tallest this card can be, so it
+    // is never resized while switching to or from this card.
+    readonly property real windowHeight: 36 + 36 + 16 + 24 + 10 + 288 + 10 + 40
     radius: 18
     color: Theme.bg
     border.width: 1
@@ -648,7 +658,7 @@ Rectangle {
                 interactive: contentHeight > height
 
                 Behavior on height {
-                    NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+                    NumberAnimation { duration: 260; easing.type: Easing.OutCubic }
                 }
 
                 Column {

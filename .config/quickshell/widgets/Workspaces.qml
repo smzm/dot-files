@@ -65,7 +65,9 @@ Row {
 
             // Workspace number.
             Text {
-                anchors.centerIn: parent
+                anchors.fill: parent
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
                 text: modelData
 
                 color: {

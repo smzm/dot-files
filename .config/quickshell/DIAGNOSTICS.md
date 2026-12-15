@@ -32,12 +32,43 @@ your helper). Do not downgrade Qt to silence the warning.
 
 ## About the playerctld log message
 
-The filter above prevents the proxy from being selected by this media widget.
-Quickshell may still log a `NoActivePlayer` message while it discovers the
-MPRIS D-Bus service and queries the proxy. If you do not use `playerctld` for
-any other application, stopping/disabling that service is the system-level
-way to avoid querying an idle proxy. The warning by itself is not a failure
-of the media widget.
+The media widget already filters `org.mpris.MediaPlayer2.playerctld` out of
+its selectable players. That filter is intentionally retained: this widget
+selects real browser/player MPRIS services directly and does not need
+`playerctld`'s proxy.
+
+The warning occurs earlier, inside Quickshell's built-in MPRIS service. It
+discovers and introspects registered MPRIS D-Bus names before QML receives
+`Mpris.players.values`, so a QML `filter()` cannot catch the proxy's
+`NoActivePlayer` error. This is a known interaction between Quickshell's MPRIS
+property query and an idle `playerctld` proxy; it does not mean the media
+widget has failed.
+
+To stop the idle proxy, run the included helper from this folder:
+
+```bash
+./scripts/stop-playerctld-for-quickshell.sh
+```
+
+The helper first lists any detected user units/processes and asks before
+stopping or disabling them. Disabling `playerctld` can affect other
+applications or media-key bindings that rely on playerctl's most-recently
+active-player selection. Quickshell's own media widget will continue to work
+because it selects actual MPRIS players directly. If `playerctld` is started
+manually from a compositor/session startup file, remove the `playerctld
+daemon` line there as well.
+
+To inspect the source of the daemon, use:
+
+```bash
+pgrep -a playerctld
+systemctl --user list-units --all | grep -i playerctld
+rg -n 'playerctld daemon' ~/.config 2>/dev/null
+```
+
+Avoid globally disabling the entire `quickshell.dbus.properties` warning
+category just to hide this one message; doing so could conceal unrelated D-Bus
+property errors.
 
 These changes do not replace checking the installed Qt icon theme and
 `hicolor-icon-theme` package if other applications also have missing icons.
@@ -59,14 +90,16 @@ clock crosses the start or end time (and once when it starts), so turning it
 on or off by hand inside the window is respected until the next start/end. The
 schedule runs while Quickshell is running.
 
-## playerctld warning
+## Fold-out tools, reminders and notifications
 
-Quickshell logs the two `playerctld ... NoActivePlayer` lines itself while it
-lists MPRIS players on D-Bus; no QML can stop that query. Either stop the
-proxy (`playerctld shutdown`, and remove any `playerctld daemon` autostart in
-your Hyprland config) or hide the category:
-
-```bash
-QT_LOGGING_RULES="quickshell.dbus.properties.warning=false" qs
-# or: qs --log-rules "quickshell.dbus.properties.warning=false"
-```
+- The `<` button left of the weather pill slides out the reminder button and
+  the bell. Both tools, and the tray drawer's hidden icons, now slide out from
+  the edge of their `<` button (each one slightly after the one before it).
+- Hovering the reminder button or the bell shows its card in the shared popup
+  window, so it can never overlap the weather, calendar, clock or media cards.
+  The reminder card only takes the keyboard when you click into it; a
+  half-written reminder is kept if the popup closes. Clicking the bell still
+  switches notifications on or off.
+- If the bell looks dimmed, hover it: the card says why. To see the same
+  answer in a terminal run `python3 scripts/notify-ctl.py status` and read the
+  `reason` field. Only mako, dunst, swaync and hokum can be switched.
