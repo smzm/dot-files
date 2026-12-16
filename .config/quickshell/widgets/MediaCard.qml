@@ -219,7 +219,7 @@ Rectangle {
             }
 
             Column {
-                width: parent.width - cover.width - parent.spacing - 112
+                width: parent.width - cover.width - parent.spacing - 76
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 4
 
@@ -508,8 +508,8 @@ Rectangle {
                         const steps = Math.trunc(volume.wheelRemainder / 120)
                         if (steps !== 0) {
                             volume.wheelRemainder -= steps * 120
-                            // Qt reports wheel-down as negative; invert it to increase volume.
-                            MediaData.changeVolume(-steps * 0.05)
+                            // Wheel up (positive) raises the volume, wheel down lowers it.
+                            MediaData.changeVolume(steps * 0.05)
                         }
                         wheel.accepted = true
                     }
@@ -636,7 +636,6 @@ Rectangle {
                     : mpvFullscreenButton.hovered ? (MediaData.mpvFullscreen ? "Exit fullscreen" : "Fullscreen")
                     : saveButton.hovered ? "Download options"
                     : playLocalButton.hovered ? "Play the offline copy"
-                    : pinButton.hovered ? "Opacity " + MediaData.popupOpacity + "% · scroll to adjust; click to pin"
                     : MediaData.offline ? ""
                     : save.job ? MediaData.jobStatus(save.job)
                     : save.saved ? "Saved offline"
@@ -734,20 +733,12 @@ Rectangle {
         }
     }
 
-    // ---- popup pin control -----------------------------------------------
-    OpacityPinButton {
-        id: pinButton
-        visible: MediaData.hasPlayer && !card.inLibrary && !card.inQueue && !card.inQueueAdd && !card.sheetOpen
-        anchors { top: parent.top; right: parent.right; topMargin: 12; rightMargin: 48 }
-        size: 30
-    }
-
     // ---- current local playback queue ---------------------------------------
     IconButton {
         id: queueButton
         visible: MediaData.offline && MediaData.queue.length > 0
             && !card.inLibrary && !card.inQueue && !card.inQueueAdd && !card.sheetOpen
-        anchors { top: parent.top; right: parent.right; topMargin: 12; rightMargin: 84 }
+        anchors { top: parent.top; right: parent.right; topMargin: 12; rightMargin: 48 }
         size: 30
         iconSize: 16
         tonal: true

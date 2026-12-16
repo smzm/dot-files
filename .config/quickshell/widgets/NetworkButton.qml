@@ -7,6 +7,8 @@ Rectangle {
     id: root
 
     readonly property alias hovered: mouse.containsMouse
+    // A click pins the popup open (see PopupHost.pinClick).
+    signal clicked()
     readonly property var dev: NetworkData.primary
     readonly property int signalLevel: NetworkData.activeNetwork ? NetworkData.activeNetwork.signal : 100
     readonly property string glyph: !dev ? "wifioff"
@@ -96,5 +98,7 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
+        acceptedButtons: Qt.LeftButton
+        onClicked: root.clicked()
     }
 }

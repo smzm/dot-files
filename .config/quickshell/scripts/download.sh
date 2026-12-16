@@ -11,6 +11,9 @@
 # only searched for when <allow similar> is "yes". Otherwise the script prints
 # QSASK|<why> and exits with status 3, and the widget asks the person.
 #
+# X / Twitter post links (x.com, twitter.com and common mirrors) are handled
+# by yt-dlp's twitter extractor; see is_x_address below.
+#
 # usage: download.sh <page url or empty> <search query> <dest dir>
 #                    <audio|video> <format> <quality> <cookie browser or empty>
 #                    <job id> [off|manual|auto] [subtitle languages] [artwork URL or path]
@@ -57,6 +60,55 @@ is_spotify_address() {
     esac
     return 1
 }
+
+
+# X (formerly Twitter). yt-dlp's "twitter" extractor handles x.com and
+# twitter.com post links, but the player may report a mobile or third-party
+# mirror (fxtwitter, vxtwitter, ...), which yt-dlp does not know, so those are
+# rewritten to x.com first.
+is_x_address() {
+    case "${1,,}" in
+        http://x.com/*|https://x.com/*|http://www.x.com/*|https://www.x.com/*|\
+        http://mobile.x.com/*|https://mobile.x.com/*|\
+        http://twitter.com/*|https://twitter.com/*|http://www.twitter.com/*|https://www.twitter.com/*|\
+        http://mobile.twitter.com/*|https://mobile.twitter.com/*|\
+        http://fxtwitter.com/*|https://fxtwitter.com/*|http://vxtwitter.com/*|https://vxtwitter.com/*|\
+        http://fixupx.com/*|https://fixupx.com/*|http://fixvx.com/*|https://fixvx.com/*|\
+        http://nitter.net/*|https://nitter.net/*|http://twittpr.com/*|https://twittpr.com/*)
+            return 0 ;;
+    esac
+    return 1
+}
+
+normalize_x_address() {
+    python3 -I - "$1" <<'PY'
+import sys
+from urllib.parse import urlparse, urlunparse
+u = urlparse(sys.argv[1])
+print(urlunparse(("https", "x.com", u.path, "", u.query, "")) if u.path else sys.argv[1])
+PY
+}
+
+# True when the path names one post, broadcast or Space that yt-dlp can open.
+# The timeline, a profile or search have a video playing in them, but no
+# address that says which one.
+x_address_has_media() {
+    local path
+    path="$(python3 -I -c 'import sys; from urllib.parse import urlparse; print(urlparse(sys.argv[1]).path)' "$1")"
+    case "$path" in
+        */status/[0-9]*|*/statuses/[0-9]*|/i/status/*|/i/web/status/*|/i/broadcasts/*|/i/spaces/*|/i/videos/*|/i/bookmarks/*)
+            return 0 ;;
+    esac
+    return 1
+}
+
+x_source="no"
+if is_x_address "$url"; then
+    x_source="yes"
+    url="$(normalize_x_address "$url")"
+elif is_x_address "$site"; then
+    x_source="yes"
+fi
 
 if ! command -v yt-dlp >/dev/null 2>&1; then
     echo "ERROR: yt-dlp is not installed" >&2
@@ -162,6 +214,14 @@ args=(--no-playlist --newline --no-warnings --no-quiet --embed-metadata
 args+=(--embed-chapters --convert-thumbnails jpg)
 [ "$kind" = "video" ] && args+=(--write-thumbnail)
 
+# A post can hold several videos (a playlist for yt-dlp, which --no-playlist
+# does not cover). The player cannot say which one is playing, so take the
+# first; a /video/N link already selects its own. Titles of posts are the
+# text of the post, so keep the file name short.
+if [ "$x_source" = yes ]; then
+    args+=(--playlist-items 1 --trim-filenames 150)
+fi
+
 # Log in with the browser's cookies (age limits, private or members-only media)
 cookie_args=()
 [ -n "$browser" ] && cookie_args=(--cookies-from-browser "$browser")
@@ -186,7 +246,7 @@ fi
 run() {
     : > "$tmp"; : > "$meta"; : > "$pageurl"
     # In the background and waited for, so a cancel is handled at once
-    yt-dlp "${args[@]}" "$@" &
+    yt-dlp "${args[@]}" "$@" 2> >(tee "$stage/ytdlp.err" >&2) &
     pid=$!
     wait "$pid"
     local rc=$?
@@ -303,21 +363,62 @@ if [ "$spotify_source" = yes ] || is_spotify_address "$url" || is_spotify_addres
     # Spotify's official platform provides metadata/playback integrations, not
     # downloadable audio files. Do not send Spotify URLs to a generic extractor.
     resolve_error="Spotify does not provide a third-party audio-file download endpoint; offline listening is handled inside the official Spotify app."
+elif [ "$x_source" = yes ] && ! x_address_has_media "$url"; then
+    # e.g. the home timeline: a video is playing, but the address does not
+    # say which post it belongs to.
+    resolve_error="X reports only the page you are on, not the post that is playing. Open the post itself (click its time stamp or the post) and download from there."
 elif resolve_direct; then
     ok=0
 elif ! started; then
     # 2. yt-dlp's extractor for the page itself
     case "$url" in
         http://*|https://*)
-            echo "QSPHASE|Connecting to the original page"
+            if [ "$x_source" = yes ]; then
+                echo "QSPHASE|Connecting to the post on X"
+            else
+                echo "QSPHASE|Connecting to the original page"
+            fi
             run "$url" && ok=0
             ;;
     esac
+    if [ "$ok" -ne 0 ] && [ "$x_source" = yes ] && ! started; then
+        sleep 0.3
+        real="$(sed -n 's/^ERROR: //p' "$stage/ytdlp.err" 2>/dev/null | tail -n 1 | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-200)"
+        shopt -s nocasematch
+        if [[ "$real" == *"unsupported browser"* || "$real" == *"cookies database"* || "$real" == *"keyring"* || "$real" == *"could not copy"* ]]; then
+            resolve_error="X did not give up this video: yt-dlp could not read the browser's login ($real). Close the browser or use Firefox, then try again."
+        elif [[ "$real" == *"age"* || "$real" == *"nsfw"* || "$real" == *"sensitive"* || "$real" == *"adult"* || "$real" == *"protected"* || "$real" == *"log in"* || "$real" == *"login"* || "$real" == *"authorized"* || "$real" == *"cookies"* ]]; then
+            if [ -z "$browser" ]; then
+                resolve_error="X did not give up this video: it needs a logged-in account. Turn on \"Use browser login\" in the download sheet (and be logged in to X in that browser), then try again. yt-dlp said: $real"
+            else
+                resolve_error="X did not give up this video even with the $browser login. Check you are logged in to X in $browser and that your X account allows sensitive media (Settings > Privacy and safety > Content you see). yt-dlp said: $real"
+            fi
+        elif [[ "$real" == *"no video could be found"* ]]; then
+            # yt-dlp finds no video attached to this exact post. Usually the
+            # video sits in a quoted or replied-to post, the post only has an
+            # image or link card, or X hides the media from logged-out visitors.
+            if [ -z "$browser" ]; then
+                resolve_error="X did not give up a video for this post. It may have no video (only an image or link), the video may belong to a quoted or replied-to post (open that one and download from there), or X may hide it from visitors who are not logged in: turn on \"Use browser login\" in the download sheet and try again. yt-dlp said: $real"
+            else
+                resolve_error="X did not give up a video for this post even with the $browser login. It may have no video, or the video may belong to a quoted or replied-to post (open that one and download from there). If it should have one, update yt-dlp (yt-dlp -U, or your package manager). yt-dlp said: $real"
+            fi
+        elif [ -n "$real" ]; then
+            resolve_error="X did not give up this video. yt-dlp said: $real"
+        else
+            resolve_error="X did not give up this video. yt-dlp may be out of date (run: yt-dlp -U, or update the package)."
+        fi
+        shopt -u nocasematch
+    fi
 fi
 
 # 3. A similar upload elsewhere is another file than the one that was chosen
 #    (a live cut, a remix, a re-upload), so it is only searched for when the
 #    person said yes. Until then the widget is asked, and nothing is tried.
+if [ "$ok" -ne 0 ] && [ "$x_source" = yes ] && ! started; then
+    # The text of a post is not a title worth searching YouTube for.
+    echo "ERROR: ${resolve_error:-X did not give up this video.}" >&2
+    exit 1
+fi
 if [ "$ok" -ne 0 ] && [ -n "$query" ] && ! started; then
     if [ "$allow_similar" = yes ]; then
         echo "QSPHASE|Searching for a matching audio or video upload"

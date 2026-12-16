@@ -1478,6 +1478,8 @@ Singleton {
             return "yt-dlp is missing. Install it, then resume the download."
         if (/429|too many requests|rate.?limit/.test(lower))
             return "The website is temporarily limiting requests. Wait a little, then resume."
+        if (/^x (reports|did not give up)/.test(lower))
+            return raw
         if (/private|members.only|sign in|login required|authentication|cookies/.test(lower))
             return "This media needs an account or browser login. Enable browser login and try again."
         if (/unavailable|not available|removed|has been deleted|video is private/.test(lower))

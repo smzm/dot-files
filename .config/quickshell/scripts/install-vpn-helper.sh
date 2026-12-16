@@ -1,0 +1,71 @@
+#!/bin/sh
+# Installs the root helper behind the VPN card's kill switch and split tunnel.
+#
+#   sh install-vpn-helper.sh              install (asks for sudo once)
+#   sh install-vpn-helper.sh --uninstall  remove everything it installed
+#
+# What it does:
+#   * copies vpn-fw.py to /usr/local/lib/quickshell/vpn-fw (owned by root, so
+#     only root can change it)
+#   * lets YOUR user run exactly that one program with sudo and no password
+#   * adds a systemd service that loads the "Always" kill switch rules at
+#     boot, before the network comes up
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo -- sh "$here/$(basename "$0")" "$@"
+fi
+
+who=${SUDO_USER:-}
+[ -n "$who" ] && [ "$who" != root ] || { echo "Run this as your normal user, not as root." >&2; exit 1; }
+
+dest=/usr/local/lib/quickshell/vpn-fw
+rule=/etc/sudoers.d/quickshell-vpn
+unit=/etc/systemd/system/quickshell-vpn-killswitch.service
+
+if [ "${1:-}" = "--uninstall" ]; then
+    systemctl disable --now quickshell-vpn-killswitch.service 2>/dev/null || true
+    "$dest" clear 2>/dev/null || true
+    rm -f "$unit" "$rule" "$dest"
+    rmdir /usr/local/lib/quickshell 2>/dev/null || true
+    rm -rf /var/lib/quickshell-vpn
+    systemctl daemon-reload
+    echo "Removed."
+    exit 0
+fi
+
+command -v nft >/dev/null 2>&1 || echo "Warning: nftables (nft) is not installed. Install it for the kill switch." >&2
+command -v ip  >/dev/null 2>&1 || { echo "iproute2 (ip) is required." >&2; exit 1; }
+
+install -d -m 755 -o root -g root /usr/local/lib/quickshell
+install -m 755 -o root -g root "$here/vpn-fw.py" "$dest"
+
+tmp=$(mktemp)
+printf '%s ALL=(root) NOPASSWD: %s\n' "$who" "$dest" > "$tmp"
+visudo -c -q -f "$tmp"
+install -m 440 -o root -g root "$tmp" "$rule"
+rm -f "$tmp"
+
+cat > "$unit" <<UNIT
+[Unit]
+Description=Quickshell VPN kill switch (rules for the Always mode)
+Before=network-pre.target
+Wants=network-pre.target
+After=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$dest boot
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable quickshell-vpn-killswitch.service >/dev/null
+
+echo "Installed for user $who."
+echo "  helper:  $dest"
+echo "  sudo:    $rule"
+echo "  boot:    quickshell-vpn-killswitch.service (enabled)"

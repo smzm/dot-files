@@ -1,6 +1,6 @@
 {
     "cities": [
-        "Europe/London|London",
+        "Asia/Tehran|Mashhad",
         "America/New_York|New York",
         "Asia/Dubai|Dubai",
         "Asia/Tokyo|Tokyo"
@@ -8,7 +8,7 @@
     "defaultsMigrated": true,
     "homeCity": "Europe/Warsaw|Warsaw",
     "showGregorianHolidays": true,
-    "showJalaliCalendar": false,
+    "showJalaliCalendar": true,
     "showJalaliHolidays": true,
     "weatherCity": "Asia/Tehran|Mashhad"
 }

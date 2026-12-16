@@ -40,11 +40,14 @@ PanelWindow {
     Clock {
         id: clock
         anchors.centerIn: parent
+        onDateClicked: popup.pinClick("calendar")
+        onTimeClicked: popup.pinClick("clock")
     }
 
     // Weather pill, left of the clock
     Weather {
         id: weather
+        onClicked: popup.pinClick("weather")
         anchors {
             right: clock.left
             rightMargin: 18
@@ -58,6 +61,8 @@ PanelWindow {
     FoldTools {
         id: foldTools
         reminderActive: popup.target === "reminder"
+        onReminderClicked: popup.pinClick("reminder")
+        onNotifyClicked: popup.pinClick("notification")
         anchors {
             right: weather.left
             rightMargin: 14
@@ -69,9 +74,22 @@ PanelWindow {
     MediaPill {
         id: media
         screenName: modelData.name
+        onClicked: popup.pinClick("media")
         anchors {
             left: clock.right
             leftMargin: 18
+            verticalCenter: parent.verticalCenter
+        }
+    }
+
+    // Scheduler, immediately right of the media pill: hover previews the daily
+    // timeline and slides into its projects board.
+    SchedulerButton {
+        id: schedulerBtn
+        onClicked: popup.pinClick("scheduler")
+        anchors {
+            left: media.right
+            leftMargin: 8
             verticalCenter: parent.verticalCenter
         }
     }
@@ -82,7 +100,6 @@ PanelWindow {
     PopupHost {
         id: popup
         screen: modelData
-        triggerHovered: media.hovered
 
         // Every popup is centered under its own trigger. These are absolute
         // X positions inside the screen-wide PopupHost surface.
@@ -97,23 +114,28 @@ PanelWindow {
         bluetoothAnchorX: bluetoothBtn.x + bluetoothBtn.width / 2
         powerAnchorX: powerBtn.x + powerBtn.width / 2
         networkAnchorX: networkBtn.x + networkBtn.width / 2
+        vpnAnchorX: vpnBtn.x + vpnBtn.width / 2
+        schedulerAnchorX: schedulerBtn.x + schedulerBtn.width / 2
     }
 
     // Which trigger the cursor is on: the time opens the world clock, the
     // date the calendar, the weather pill the weather, the music icon the
     // player. If several ever report hover, the first match wins, so there
     // is always one answer.
-    readonly property string pointerTarget: MediaData.popupPinned ? "media"
-        : clock.timeHovered ? "clock"
+    // A pinned card is not in this list: it comes back by itself when the
+    // pointer has left everything (see hideTimer).
+    readonly property string pointerTarget: clock.timeHovered ? "clock"
         : clock.dateHovered ? "calendar"
         : weather.hovered ? "weather"
         : foldTools.reminderHovered ? "reminder"
         : foldTools.notifyHovered ? "notification"
         : networkBtn.hovered ? "network"
+        : vpnBtn.hovered ? "vpn"
         : monitorBtn.hovered ? "monitor"
         : systemBtn.hovered ? "system"
         : bluetoothBtn.hovered ? "bluetooth"
         : powerBtn.hovered ? "power"
+        : schedulerBtn.hovered ? "scheduler"
         : media.hovered ? "media" : ""
 
     // A native Bluetooth context menu is outside the shared popup window's
@@ -152,20 +174,20 @@ PanelWindow {
         id: hideTimer
         interval: 500
         onTriggered: {
-            if (!MediaData.popupPinned)
-                popup.target = ""
+            popup.target = popup.pinned
             interval = 500
         }
     }
 
     Component.onCompleted: {
-        if (MediaData.popupPinned)
-            popup.target = "media"
+        if (popup.pinned !== "")
+            popup.target = popup.pinned
     }
 
     // Internet group: network manager and VPN, set apart from the system group.
     NetworkButton {
         id: networkBtn
+        onClicked: popup.pinClick("network")
         anchors {
             right: vpnBtn.left
             rightMargin: 8
@@ -175,6 +197,8 @@ PanelWindow {
 
     VpnButton {
         id: vpnBtn
+        pinned: popup.isPinned("vpn")
+        onClicked: popup.pinClick("vpn")
         anchors {
             right: systemBtn.left
             rightMargin: 26
@@ -186,6 +210,7 @@ PanelWindow {
     // then the power menu at the far edge.
     SystemButton {
         id: systemBtn
+        onClicked: popup.pinClick("system")
         anchors {
             right: bluetoothBtn.left
             rightMargin: 8
@@ -195,6 +220,7 @@ PanelWindow {
 
     BluetoothButton {
         id: bluetoothBtn
+        onClicked: popup.pinClick("bluetooth")
         anchors {
             right: monitorBtn.left
             rightMargin: 8
@@ -204,6 +230,7 @@ PanelWindow {
 
     MonitorButton {
         id: monitorBtn
+        onClicked: popup.pinClick("monitor")
         screenName: modelData.name
         anchors {
             right: tray.left
@@ -224,10 +251,68 @@ PanelWindow {
 
     PowerButton {
         id: powerBtn
+        onClicked: popup.pinClick("power")
         anchors {
             right: parent.right
             rightMargin: 12
             verticalCenter: parent.verticalCenter
         }
+    }
+
+    // ---- pin badges ----------------------------------------------------------
+    // Every card is pinned open by clicking its icon. A small pin on the icon
+    // shows which one is, and clicking the pin lets go. The VPN button draws
+    // its own.
+    component TriggerPin: PinBadge {
+        required property string name
+        required property Item trigger
+
+        shown: popup.isPinned(name)
+        onClicked: popup.togglePin(name)
+        anchors {
+            right: trigger.right
+            top: trigger.top
+            rightMargin: -2
+            topMargin: -2
+        }
+    }
+
+    TriggerPin { name: "weather"; trigger: weather }
+    TriggerPin { name: "media"; trigger: media }
+    TriggerPin { name: "scheduler"; trigger: schedulerBtn }
+    TriggerPin { name: "network"; trigger: networkBtn }
+    TriggerPin { name: "system"; trigger: systemBtn }
+    TriggerPin { name: "bluetooth"; trigger: bluetoothBtn }
+    TriggerPin { name: "monitor"; trigger: monitorBtn }
+    TriggerPin { name: "power"; trigger: powerBtn }
+
+    // The two halves of the clock and the two fold-out tools have no box of
+    // their own, so their pins sit at the corner of what they show.
+    PinBadge {
+        shown: popup.isPinned("calendar")
+        onClicked: popup.togglePin("calendar")
+        x: clock.x + clock.dateTextRight - 4
+        y: clock.y + 5
+    }
+
+    PinBadge {
+        shown: popup.isPinned("clock")
+        onClicked: popup.togglePin("clock")
+        x: clock.x + clock.timeTextRight - 4
+        y: clock.y + 5
+    }
+
+    PinBadge {
+        shown: popup.isPinned("reminder") && foldTools.progress > 0.6
+        onClicked: popup.togglePin("reminder")
+        x: foldTools.reminderCenterX + 13 - width + 2
+        y: foldTools.y - 2
+    }
+
+    PinBadge {
+        shown: popup.isPinned("notification") && foldTools.progress > 0.6
+        onClicked: popup.togglePin("notification")
+        x: foldTools.notifyCenterX + 13 - width + 2
+        y: foldTools.y - 2
     }
 }

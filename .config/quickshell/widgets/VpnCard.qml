@@ -1,0 +1,1820 @@
+import Quickshell
+import Quickshell.Io
+import QtQuick
+import QtQuick.Shapes
+import "../"
+
+// VPN manager: connection and its health, servers (OpenVPN and WireGuard),
+// the kill switch and split tunnelling.
+//
+// Like the network card, nothing here changes size or position when data
+// arrives. Every text sits in a box of fixed width, rows and panels slide to
+// their new places, and opacity and colour do the talking.
+Rectangle {
+    id: card
+
+    property bool active: false
+    property string tab: "status"
+    property string splitTab: "networks"
+    property string authUuid: ""          // server asking for a user name and password
+    property string removeUuid: ""        // server waiting for the remove confirmation
+    property bool importOpen: false
+    property int editingCount: 0
+    property real now: Date.now() / 1000
+
+    readonly property bool typing: active && (editingCount > 0 || browseProc.running)
+    readonly property var tabs: ["status", "servers", "shield", "split"]
+    readonly property int tabOrder: tabs.indexOf(tab)
+    readonly property int splitOrder: splitTab === "networks" ? 0 : 1
+    readonly property int level: VpnData.health
+    readonly property bool off: !VpnData.connected && !VpnData.connecting
+        && !VpnData.blocking && !VpnData.dropped
+    readonly property var d: VpnData.data
+    readonly property var geo: VpnData.geo
+    readonly property bool helperWanted: VpnData.settings.killswitch !== "off"
+        || VpnData.rules.length > 0 || VpnData.domains.length > 0 || VpnData.apps.length > 0
+    signal closeRequested()
+
+    implicitWidth: 400
+    // The error panel opens under the card and the popup grows with it.
+    readonly property real errorExtra: errorPanel.open ? errorPanel.height + 8 : 0
+    implicitHeight: 540 + errorExtra
+    radius: 18
+    color: Theme.bg
+
+    // Ping statistics over the samples that answered.
+    readonly property var answered: VpnData.history.filter(v => v !== null)
+    readonly property real avgPing: answered.length ? answered.reduce((a, b) => a + b, 0) / answered.length : 0
+    readonly property real jitter: {
+        if (answered.length < 2) return 0
+        let sum = 0
+        for (let i = 1; i < answered.length; i++)
+            sum += Math.abs(answered[i] - answered[i - 1])
+        return sum / (answered.length - 1)
+    }
+
+    function reset() {
+        tab = "status"
+        splitTab = "networks"
+        authUuid = ""
+        removeUuid = ""
+        importOpen = false
+    }
+    function pingLevel(ms) {
+        return ms === null || ms === undefined ? 2 : ms > 200 ? 1 : 0
+    }
+    function ms(v) {
+        return v === null || v === undefined ? "lost" : Math.round(v) + " ms"
+    }
+    function two(n) { return (n < 10 ? "0" : "") + n }
+    function uptime(since) {
+        if (!since) return "-"
+        const t = Math.max(0, Math.floor(now - since))
+        return Math.floor(t / 3600) + "h " + two(Math.floor(t % 3600 / 60)) + "m " + two(t % 60) + "s"
+    }
+    function validCidr(s) {
+        const m = /^([^\/]+)(?:\/(\d{1,3}))?$/.exec(s)
+        if (!m) return false
+        const p = m[2] === undefined ? -1 : Number(m[2])
+        const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(m[1])
+        if (v4)
+            return v4.slice(1).every(o => Number(o) <= 255) && p <= 32 && p !== 0
+        return /^[0-9a-fA-F:]+$/.test(m[1]) && m[1].indexOf(":") >= 0 && p <= 128 && p !== 0
+    }
+    // A site name such as example.com or https://www.example.com/page.
+    function validSite(s) {
+        return /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:\*\.)?(?:[a-z0-9_-]+\.)+[a-z0-9-]{2,}(?::\d+)?(?:[\/?#].*)?$/i.test(s)
+            && !/^[\d.\/:]+$/.test(s)
+    }
+    function protocol(p) { return p.type === "wireguard" ? "WireGuard" : "OpenVPN" }
+
+    readonly property string statusLine: {
+        if (VpnData.error !== "") return VpnData.errorTitle
+        if (VpnData.busy !== "") return VpnData.busy + "..."
+        if (VpnData.connected)
+            return (VpnData.verified ? "Protected" : "Checking the tunnel") + (geo.country ? "  " + geo.country : "")
+        if (VpnData.connecting) return "Connecting..."
+        if (VpnData.blocking) return "Kill switch is holding traffic"
+        if (VpnData.dropped) return d.reconnecting ? "Connection lost, retrying" : "Connection lost"
+        return "Not protected"
+    }
+
+    onActiveChanged: {
+        VpnData.active = active
+        UsageData.active = active
+        if (!active) {
+            authUuid = ""
+            removeUuid = ""
+        }
+    }
+    Timer {
+        interval: 1000
+        repeat: true
+        running: card.active && VpnData.connected && card.tab === "status"
+        triggeredOnStart: true
+        onTriggered: card.now = Date.now() / 1000
+    }
+
+    Keys.onEscapePressed: closeRequested()
+
+    Process {
+        id: browseProc
+        command: ["sh", "-c", "zenity --file-selection --title='Choose a VPN config' 2>/dev/null"
+            + " || kdialog --getopenfilename \"$HOME\" '*.ovpn *.conf' 2>/dev/null"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const p = text.trim()
+                if (p !== "")
+                    importField.text = p
+            }
+        }
+    }
+
+    component Label: Text {
+        color: Theme.textMuted
+        font.family: Theme.font
+        font.pixelSize: 11
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+    }
+
+    // Pages slide a little in the direction of travel while they cross-fade.
+    component Page: Item {
+        required property string name
+        required property int order
+        readonly property bool on: card.tab === name
+        width: parent.width
+        height: parent.height
+        x: on ? 0 : order < card.tabOrder ? -16 : 16
+        opacity: on ? 1 : 0
+        visible: opacity > 0.01
+        enabled: on
+        Behavior on x { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 240 } }
+    }
+
+    // The same, for the two halves of the split page.
+    component SubPage: Item {
+        required property string name
+        required property int order
+        readonly property bool on: card.splitTab === name
+        x: on ? 0 : order < card.splitOrder ? -16 : 16
+        y: 40
+        width: parent.width
+        height: parent.height - 40
+        opacity: on ? 1 : 0
+        visible: opacity > 0.01
+        enabled: on
+        Behavior on x { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 240 } }
+    }
+
+    // A one line text field.
+    component Field: Rectangle {
+        id: field
+        property string hint
+        property alias text: input.text
+        property bool secret: false
+        property bool bad: false
+        readonly property string value: input.text.trim()
+        readonly property bool editing: input.activeFocus
+        signal accepted()
+        function release() { input.focus = false }
+        function grab() { input.forceActiveFocus() }
+        // The popup is a layer-shell surface, where Qt's own clipboard
+        // paste often gets nothing. wl-paste reads it directly instead.
+        function paste() { if (!pasteProc.running) pasteProc.running = true }
+        function insertText(t) {
+            const clean = t.replace(/[\r\n]+/g, "")
+            if (clean === "")
+                return
+            if (input.selectedText !== "")
+                input.remove(input.selectionStart, input.selectionEnd)
+            input.insert(input.cursorPosition, clean)
+        }
+        width: parent.width
+        height: 36
+        radius: 10
+        color: Theme.surface
+        border.width: 1
+        border.color: bad ? Theme.alpha(Theme.tint(2, 0.3), 0.8) : "transparent"
+        Behavior on border.color { ColorAnimation { duration: 200 } }
+        onEditingChanged: card.editingCount = Math.max(0, card.editingCount + (editing ? 1 : -1))
+        Component.onDestruction: if (editing) card.editingCount = Math.max(0, card.editingCount - 1)
+        TextInput {
+            id: input
+            anchors { fill: parent; leftMargin: 12; rightMargin: 12 }
+            verticalAlignment: TextInput.AlignVCenter
+            echoMode: field.secret ? TextInput.Password : TextInput.Normal
+            color: Theme.text
+            font.family: Theme.font
+            font.pixelSize: 12
+            clip: true
+            selectByMouse: true
+            onAccepted: field.accepted()
+            Keys.onEscapePressed: field.release()
+            Keys.onPressed: event => {
+                const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+                // 55 is the physical V key, so Ctrl+V also works on a
+                // keyboard layout that has no Latin V.
+                if (event.matches(StandardKey.Paste) || (ctrl && (event.key === Qt.Key_V || event.nativeScanCode === 55))
+                        || (event.key === Qt.Key_Insert && (event.modifiers & Qt.ShiftModifier))) {
+                    event.accepted = true
+                    field.paste()
+                }
+            }
+        }
+        Process {
+            id: pasteProc
+            command: ["wl-paste", "--no-newline"]
+            stdout: StdioCollector {
+                onStreamFinished: field.insertText(text)
+            }
+            // Nothing from wl-paste: let Qt try its own paste.
+            onExited: code => { if (code !== 0) input.paste() }
+        }
+        Label {
+            x: 12
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - 24
+            visible: field.value === "" && !input.activeFocus
+            text: field.hint
+        }
+    }
+
+    // A small tinted capsule with text.
+    component Tag: Rectangle {
+        property alias text: tagText.text
+        property color ink: Theme.textMuted
+        property bool lit: true
+        implicitWidth: tagText.implicitWidth + 10
+        implicitHeight: 14
+        radius: 5
+        color: "#14FFFFFF"
+        opacity: lit ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 260 } }
+        Text {
+            id: tagText
+            anchors.centerIn: parent
+            color: parent.ink
+            font.family: Theme.font
+            font.pixelSize: 9
+            textFormat: Text.PlainText
+        }
+    }
+
+    // A link in the path: dots flow along it while the tunnel carries traffic.
+    component Hop: Item {
+        id: hop
+        property bool up: false
+        property string text: ""
+        property color tintColor: up ? Theme.tint(VpnData.health, 0.3) : Theme.textMuted
+        height: 56
+
+        Rectangle {
+            y: 17
+            width: parent.width
+            height: 2
+            radius: 1
+            opacity: 0.45
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0; color: hop.up ? Theme.tint(VpnData.health, 0) : Theme.textMuted }
+                GradientStop { position: 1; color: hop.up ? Theme.tint(VpnData.health, 1) : Theme.textMuted }
+            }
+        }
+        Item {
+            id: flow
+            y: 15
+            width: parent.width
+            height: 6
+            clip: true
+            opacity: hop.up ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 300 } }
+            property real phase: 0
+            NumberAnimation on phase {
+                from: 0; to: 1; loops: Animation.Infinite
+                duration: 1500
+                running: card.active && card.tab === "status" && hop.up
+            }
+            Repeater {
+                model: 5
+                Rectangle {
+                    required property int index
+                    x: (index - 1 + flow.phase) * flow.width / 4
+                    y: 1
+                    width: 4; height: 4; radius: 2
+                    color: Theme.tint(VpnData.health, Math.max(0, Math.min(1, x / Math.max(1, flow.width))))
+                }
+            }
+        }
+        Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 28
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: hop.up ? hop.text : "off"
+            color: hop.tintColor
+            Behavior on color { ColorAnimation { duration: 300 } }
+        }
+    }
+
+    // A stop on the path; a soft ring travels out of lit nodes.
+    component Node: Item {
+        id: node
+        property string icon
+        property string cc: ""
+        property string label
+        property bool lit: false
+        property int delay: 0
+        width: 56
+        height: 60
+
+        Rectangle {
+            id: wave
+            property real t: 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 18 - height / 2
+            width: 36 + t * 18
+            height: width
+            radius: width / 2
+            color: "transparent"
+            border.width: 1.5
+            border.color: Theme.alpha(Theme.tint(VpnData.health, 1), 0.45 * (1 - t))
+            visible: node.lit
+            SequentialAnimation on t {
+                running: node.lit && card.active && card.tab === "status"
+                loops: Animation.Infinite
+                PauseAnimation { duration: node.delay }
+                NumberAnimation { from: 0; to: 1; duration: 1800; easing.type: Easing.OutQuad }
+                PauseAnimation { duration: 1600 - node.delay }
+            }
+        }
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 36; height: 36; radius: 13
+            antialiasing: true
+            color: Theme.surface
+            Rectangle {
+                anchors.fill: parent
+                radius: parent.radius
+                opacity: node.lit ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 400 } }
+                gradient: Gradient {
+                    GradientStop { position: 0; color: Theme.tint(VpnData.health, 0) }
+                    GradientStop { position: 1; color: Theme.tint(VpnData.health, 1) }
+                }
+            }
+            Icon {
+                anchors.centerIn: parent
+                name: node.icon
+                size: 18
+                visible: node.cc === ""
+                color: node.lit ? "#FFFFFF" : Theme.textMuted
+                Behavior on color { ColorAnimation { duration: 300 } }
+            }
+            Flag {
+                anchors.centerIn: parent
+                visible: node.cc !== ""
+                size: 28
+                disc: false
+                cc: node.cc
+            }
+        }
+        Label {
+            y: 42
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: node.label
+            color: node.lit ? Theme.text : Theme.textMuted
+            Behavior on color { ColorAnimation { duration: 300 } }
+        }
+    }
+
+    // ------------------------------------------------------------- Errors
+    // Waits to be read: it closes by itself 14 seconds after the card is
+    // open and the pointer is not on it, or with the close button.
+    Timer {
+        id: errorTimer
+        interval: 14000
+        running: card.active && errorPanel.open && !errorHover.hovered
+        onTriggered: VpnData.dismissError()
+    }
+    Connections {
+        target: VpnData
+        function onErrorChanged() { if (errorTimer.running) errorTimer.restart(); errorPanel.capture() }
+        function onErrorTitleChanged() { errorPanel.capture() }
+        function onErrorDetailChanged() { errorPanel.capture() }
+    }
+
+    Rectangle {
+        id: errorPanel
+        readonly property bool open: VpnData.error !== ""
+        // The last error stays in the panel while it folds away.
+        property string title: ""
+        property string message: ""
+        property string detail: ""
+        readonly property color ink: Theme.tint(2, 0.3)
+        function capture() {
+            if (VpnData.error === "")
+                return
+            title = VpnData.errorTitle
+            message = VpnData.error
+            detail = VpnData.errorDetail
+        }
+        Component.onCompleted: capture()
+
+        x: 18
+        y: 534
+        width: card.width - 36
+        height: 12 + 20 + 6 + errorMessage.contentHeight
+            + (detail !== "" ? 8 + errorDetail.contentHeight : 0) + 12
+        radius: 14
+        color: Theme.alpha(ink, 0.12)
+        border.width: 1
+        border.color: Theme.alpha(ink, 0.35)
+        opacity: open ? 1 : 0
+        visible: opacity > 0.01
+        Behavior on opacity { NumberAnimation { duration: 220 } }
+
+        HoverHandler { id: errorHover }
+
+        Icon { x: 12; y: 12; name: "shieldalert"; size: 14; color: errorPanel.ink }
+        Label {
+            x: 34; y: 12
+            width: parent.width - 34 - 68
+            height: 14
+            text: errorPanel.title
+            color: errorPanel.ink
+            font.pixelSize: 12
+            font.weight: Font.DemiBold
+        }
+        IconButton {
+            x: parent.width - 62; y: 7
+            size: 24; iconSize: 12
+            icon: "copy"
+            onClicked: Quickshell.execDetached(["wl-copy", "--",
+                errorPanel.title + "\n" + errorPanel.message + (errorPanel.detail !== "" ? "\n\n" + errorPanel.detail : "")])
+        }
+        IconButton {
+            x: parent.width - 34; y: 7
+            size: 24; iconSize: 12
+            icon: "close"
+            onClicked: VpnData.dismissError()
+        }
+        Text {
+            id: errorMessage
+            x: 12; y: 38
+            width: parent.width - 24
+            text: errorPanel.message
+            color: Theme.text
+            font.family: Theme.font
+            font.pixelSize: 11
+            wrapMode: Text.Wrap
+            maximumLineCount: 4
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+        }
+        Text {
+            id: errorDetail
+            x: 12; y: 38 + errorMessage.contentHeight + 8
+            width: parent.width - 24
+            visible: errorPanel.detail !== ""
+            text: errorPanel.detail
+            color: Theme.textMuted
+            font.family: "monospace"
+            font.pixelSize: 10
+            wrapMode: Text.WrapAnywhere
+            maximumLineCount: 8
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+        }
+    }
+
+    // ------------------------------------------------------------- Header
+    StatusOrb {
+        x: 18; y: 14
+        icons: VpnData.glyphs
+        icon: VpnData.glyph
+        level: card.level
+        off: card.off
+        busy: VpnData.busy !== "" || VpnData.connecting
+        running: card.active
+    }
+    Text {
+        x: 66; y: 12
+        text: "VPN"
+        color: Theme.text
+        font.family: Theme.font
+        font.pixelSize: 15
+        font.weight: Font.DemiBold
+    }
+    Label {
+        x: 66; y: 33
+        width: parent.width - 66 - 120
+        text: card.statusLine
+        color: VpnData.error !== "" ? Theme.tint(2, 0.3) : Theme.textMuted
+        Behavior on color { ColorAnimation { duration: 250 } }
+    }
+    Column {
+        anchors { right: parent.right; rightMargin: 18 }
+        y: 13
+        spacing: 3
+        Repeater {
+            model: 2
+            Row {
+                required property int index
+                spacing: 6
+                layoutDirection: Qt.RightToLeft
+                CountText {
+                    width: 70
+                    horizontalAlignment: Text.AlignRight
+                    value: VpnData.connected ? (index ? VpnData.txRate : VpnData.rxRate) : 0
+                    format: UsageData.rate
+                    duration: 500
+                    font.pixelSize: 11
+                    color: Theme.text
+                }
+                Icon {
+                    y: 2
+                    name: "download"
+                    size: 12
+                    strokeWidth: 2.4
+                    rotation: index ? 180 : 0
+                    color: index ? Theme.upFrom : Theme.tint(0, 0)
+                }
+            }
+        }
+    }
+
+    Segmented {
+        x: 18; y: 60
+        width: parent.width - 36
+        model: [{ id: "status", label: "Status", icon: "pulse" }, { id: "servers", label: "Servers", icon: "server" },
+                { id: "shield", label: "Shield", icon: "shield" }, { id: "split", label: "Split", icon: "split" }]
+        current: card.tab
+        onPicked: id => card.tab = id
+    }
+
+    Item {
+        x: 18; y: 106
+        width: parent.width - 36
+        height: 420
+
+        // ------------------------------------------------------------ Status
+        Page {
+            name: "status"
+            order: 0
+
+            // The country and the connection, with a flag inside an orbit.
+            Rectangle {
+                id: hero
+                width: parent.width
+                height: 100
+                radius: 16
+                color: Theme.surface
+                clip: true
+                // How much of the right side the flag takes; the text leaves it free.
+                property real flagRoom: backdrop.item ? backdrop.item.room : 0
+                Behavior on flagRoom { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
+
+                // The exit country's flag behind the box's content, while
+                // connected. First child, so everything else is drawn on top.
+                Loader {
+                    id: backdrop
+                    anchors.fill: parent
+                    source: "VpnBackdrop.qml"
+                    onLoaded: item.cornerRadius = hero.radius
+                }
+                // The backdrop's slow drift only runs while it can be seen.
+                Binding {
+                    target: backdrop.item
+                    property: "animate"
+                    value: card.active && card.tab === "status"
+                    when: backdrop.item !== null
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    opacity: VpnData.connected ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: 500 } }
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: Theme.alpha(Theme.tint(card.level, 0), 0.20) }
+                        GradientStop { position: 0.8; color: Theme.alpha(Theme.tint(card.level, 1), 0) }
+                    }
+                }
+                // A light sweeps across while the tunnel is being made.
+                Rectangle {
+                    id: sheen
+                    width: 140
+                    height: parent.height
+                    opacity: VpnData.connecting ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: 300 } }
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: "#00FFFFFF" }
+                        GradientStop { position: 0.5; color: "#18FFFFFF" }
+                        GradientStop { position: 1; color: "#00FFFFFF" }
+                    }
+                    NumberAnimation on x {
+                        from: -140; to: hero.width
+                        duration: 1300
+                        loops: Animation.Infinite
+                        running: VpnData.connecting && card.active && card.tab === "status"
+                    }
+                }
+
+                Item {
+                    id: stage
+                    x: 14; y: 14
+                    width: 72; height: 72
+
+                    Repeater {
+                        model: 2
+                        Rectangle {
+                            required property int index
+                            property real t: index * 0.5
+                            anchors.centerIn: parent
+                            width: 56 + t * 16
+                            height: width
+                            radius: width / 2
+                            color: "transparent"
+                            border.width: 1.5
+                            border.color: Theme.alpha(Theme.tint(card.level, 1), 0.45 * (1 - t))
+                            visible: VpnData.connected
+                            NumberAnimation on t {
+                                from: 0; to: 1; loops: Animation.Infinite
+                                duration: 2800
+                                running: VpnData.connected && card.active && card.tab === "status"
+                                easing.type: Easing.OutQuad
+                            }
+                        }
+                    }
+                    // A dotted orbit that turns slowly, faster while connecting.
+                    Shape {
+                        id: orbit
+                        anchors.fill: parent
+                        preferredRendererType: Shape.CurveRenderer
+                        opacity: card.off ? 0.35 : 1
+                        Behavior on opacity { NumberAnimation { duration: 400 } }
+                        ShapePath {
+                            strokeColor: card.off ? Theme.textMuted : Theme.tint(card.level, 0.5)
+                            strokeWidth: 2
+                            fillColor: "transparent"
+                            capStyle: ShapePath.RoundCap
+                            strokeStyle: ShapePath.DashLine
+                            dashPattern: [0.1, 3.6]
+                            PathAngleArc {
+                                centerX: 36; centerY: 36
+                                radiusX: 34; radiusY: 34
+                                startAngle: 0; sweepAngle: 359.9
+                            }
+                        }
+                        RotationAnimation on rotation {
+                            from: 0; to: 360
+                            duration: VpnData.connecting ? 4000 : 24000
+                            loops: Animation.Infinite
+                            running: !card.off && card.active && card.tab === "status"
+                        }
+                    }
+                    // The disc the flag sits on.
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 52; height: 52; radius: 26
+                        antialiasing: true
+                        color: "#26262A"
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: parent.radius
+                            opacity: VpnData.connected ? 0.9 : 0
+                            Behavior on opacity { NumberAnimation { duration: 500 } }
+                            gradient: Gradient {
+                                GradientStop { position: 0; color: Theme.tint(card.level, 0) }
+                                GradientStop { position: 1; color: Theme.tint(card.level, 1) }
+                            }
+                        }
+                        Flag {
+                            anchors.centerIn: parent
+                            size: 44
+                            disc: false
+                            cc: VpnData.connected ? (geo.cc || "") : ""
+                            dim: !VpnData.connected
+                        }
+                    }
+                }
+
+                Label {
+                    x: 98; y: 14
+                    width: parent.width - 98 - 14 - hero.flagRoom
+                    color: Theme.text
+                    font.pixelSize: 15
+                    font.weight: Font.DemiBold
+                    text: VpnData.connected ? (geo.country || (VpnData.activeProfile ? VpnData.activeProfile.name : "Connected"))
+                        : VpnData.connecting ? "Connecting"
+                        : VpnData.blocking ? "Traffic blocked"
+                        : VpnData.dropped ? "Connection lost" : "Not connected"
+                }
+                Label {
+                    x: 98; y: 38
+                    width: parent.width - 98 - 14 - hero.flagRoom
+                    text: VpnData.connected ? ((geo.city ? geo.city : "") + (geo.city && geo.isp ? "  " : "") + (geo.isp || ""))
+                        : VpnData.target ? "Ready: " + VpnData.target.name : "Add a server to begin"
+                }
+                Row {
+                    x: 98; y: 66
+                    spacing: 5
+                    Tag {
+                        text: VpnData.activeProfile ? card.protocol(VpnData.activeProfile)
+                            : VpnData.target ? card.protocol(VpnData.target) : "VPN"
+                        ink: Theme.text
+                    }
+                    Tag { text: "Kill switch"; lit: VpnData.settings.killswitch !== "off" && d.killArmed === true; ink: Theme.tint(0, 0.2) }
+                    Tag { text: "Split"; lit: d.settings && (VpnData.rules.length > 0 || VpnData.domains.length > 0) && VpnData.settings.split !== "off"; ink: Theme.upFrom }
+                }
+            }
+
+            // Where the traffic goes: this PC, the tunnel, the internet.
+            Item {
+                y: 108
+                width: parent.width
+                height: 62
+                Node { id: pc; icon: "monitor"; label: "This PC"; lit: VpnData.connected; delay: 0 }
+                Node {
+                    id: tunnel
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    icon: "shield"; label: "Tunnel"
+                    cc: VpnData.connected ? (geo.cc || "") : ""
+                    lit: VpnData.connected
+                    delay: 450
+                }
+                Node {
+                    id: web
+                    anchors.right: parent.right
+                    icon: "globe"; label: "Internet"
+                    lit: VpnData.connected && VpnData.internetPing !== null
+                    delay: 900
+                }
+                Hop { anchors { left: pc.right; right: tunnel.left } up: VpnData.connected; text: "encrypted" }
+                Hop {
+                    anchors { left: tunnel.right; right: web.left }
+                    up: VpnData.connected
+                    text: VpnData.history.length ? card.ms(VpnData.internetPing) : "..."
+                }
+            }
+
+            // Latency through the tunnel: the number, three meters, a graph.
+            Rectangle {
+                id: pingPanel
+                y: 178
+                width: parent.width
+                height: 108
+                radius: 14
+                color: Theme.surface
+
+                readonly property bool hovering: graph.hoverIndex >= 0
+                readonly property var shownPing: hovering ? graph.hoverValue : VpnData.internetPing
+
+                Item {
+                    x: 14; y: 8
+                    width: 120; height: 34
+                    CountText {
+                        id: pingNumber
+                        width: 70
+                        opacity: !VpnData.history.length || pingPanel.shownPing === null ? 0 : 1
+                        value: pingPanel.shownPing || 0
+                        font.pixelSize: 24
+                        font.weight: Font.DemiBold
+                        Behavior on opacity { NumberAnimation { duration: 200 } }
+                    }
+                    Text {
+                        x: pingNumber.contentWidth + 6; y: 12
+                        opacity: !VpnData.history.length || pingPanel.shownPing === null ? 0 : 1
+                        text: "ms"
+                        color: Theme.textMuted
+                        font.family: Theme.font
+                        font.pixelSize: 11
+                        Behavior on opacity { NumberAnimation { duration: 200 } }
+                    }
+                    Text {
+                        y: 3
+                        opacity: VpnData.history.length && pingPanel.shownPing === null ? 1 : 0
+                        text: "lost"
+                        color: Theme.tint(2, 0.2)
+                        font.family: Theme.font
+                        font.pixelSize: 24
+                        font.weight: Font.DemiBold
+                        Behavior on opacity { NumberAnimation { duration: 200 } }
+                    }
+                    Text {
+                        y: 3
+                        opacity: VpnData.history.length ? 0 : 1
+                        text: VpnData.connected ? "..." : "-"
+                        color: Theme.textMuted
+                        font.family: Theme.font
+                        font.pixelSize: 24
+                        Behavior on opacity { NumberAnimation { duration: 200 } }
+                    }
+                }
+                Label {
+                    x: 14; y: 40
+                    width: 130
+                    font.pixelSize: 10
+                    text: pingPanel.hovering ? ((VpnData.history.length - 1 - graph.hoverIndex) * 2) + " s ago" : "Tunnel latency"
+                }
+
+                Row {
+                    anchors { right: parent.right; rightMargin: 14 }
+                    y: 9
+                    spacing: 12
+                    Repeater {
+                        model: [
+                            { title: "Avg", value: card.avgPing, full: 250, unit: " ms", level: card.pingLevel(card.avgPing) },
+                            { title: "Jitter", value: card.jitter, full: 60, unit: " ms", level: card.jitter > 40 ? 1 : 0 },
+                            { title: "Loss", value: VpnData.loss, full: 100, unit: "%", level: VpnData.loss > 5 ? (VpnData.loss >= 20 ? 2 : 1) : 0 }
+                        ]
+                        Item {
+                            id: stat
+                            required property var modelData
+                            width: 52; height: 42
+                            Label { text: stat.modelData.title; font.pixelSize: 10 }
+                            CountText {
+                                y: 14
+                                width: parent.width
+                                value: stat.modelData.value
+                                format: v => Math.round(v) + stat.modelData.unit
+                                font.pixelSize: 12
+                                color: stat.modelData.level ? Theme.tint(stat.modelData.level, 0.3) : Theme.text
+                                Behavior on color { ColorAnimation { duration: 300 } }
+                            }
+                            Rectangle {
+                                y: 34
+                                width: parent.width; height: 3; radius: 1.5
+                                color: "#1AFFFFFF"
+                                Rectangle {
+                                    height: parent.height; radius: 1.5
+                                    width: Math.max(3, parent.width * Math.min(1, stat.modelData.value / stat.modelData.full))
+                                    gradient: Gradient {
+                                        orientation: Gradient.Horizontal
+                                        GradientStop { position: 0; color: Theme.tint(stat.modelData.level, 0) }
+                                        GradientStop { position: 1; color: Theme.tint(stat.modelData.level, 1) }
+                                    }
+                                    Behavior on width { NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Sparkline {
+                    id: graph
+                    x: 10; y: 58
+                    width: parent.width - 20
+                    height: 46
+                    values: VpnData.history
+                    capacity: VpnData.historyLength
+                    minPeak: 50
+                    from: Theme.tint(card.level, 0)
+                    to: Theme.tint(card.level, 1)
+                    running: card.active && card.tab === "status"
+                }
+            }
+
+            // Public address and how long the tunnel has been up.
+            Row {
+                y: 294
+                width: parent.width
+                spacing: 8
+                Repeater {
+                    model: 2
+                    Rectangle {
+                        id: tile
+                        required property int index
+                        property bool copied: false
+                        readonly property string title: index ? "Connected for" : "Public IP"
+                        readonly property string value: !VpnData.connected ? "-"
+                            : index ? card.uptime(d.since) : (geo.ip || d.ip || "-")
+                        width: (parent.width - 8) / 2
+                        height: 44
+                        radius: 12
+                        color: tap.containsMouse && index === 0 ? Theme.surfaceHover : Theme.surface
+                        Behavior on color { ColorAnimation { duration: 140 } }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: parent.radius
+                            opacity: tile.copied ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: tile.copied ? 80 : 700 } }
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: Theme.alpha(Theme.tint(0, 0), 0.30) }
+                                GradientStop { position: 1; color: Theme.alpha(Theme.tint(0, 1), 0.12) }
+                            }
+                        }
+                        Timer { id: copiedTimer; interval: 1100; onTriggered: tile.copied = false }
+
+                        Rectangle {
+                            x: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 28; height: 28; radius: 9
+                            color: "#12FFFFFF"
+                            Icon {
+                                anchors.centerIn: parent
+                                name: tile.index ? "clock" : "network"
+                                size: 14
+                                color: Theme.textMuted
+                                opacity: tile.copied ? 0 : 1
+                                scale: tile.copied ? 0.5 : 1
+                                Behavior on opacity { NumberAnimation { duration: 140 } }
+                                Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutBack } }
+                            }
+                            Icon {
+                                anchors.centerIn: parent
+                                name: "check"
+                                size: 14
+                                color: Theme.tint(0, 0.2)
+                                opacity: tile.copied ? 1 : 0
+                                scale: tile.copied ? 1 : 0.4
+                                Behavior on opacity { NumberAnimation { duration: 140 } }
+                                Behavior on scale { NumberAnimation { duration: 260; easing.type: Easing.OutBack } }
+                            }
+                        }
+                        Label { x: 44; y: 6; font.pixelSize: 10; width: parent.width - 52; text: tile.copied ? "Copied" : tile.title }
+                        Label { x: 44; y: 22; width: parent.width - 52; color: Theme.text; text: tile.value }
+                        MouseArea {
+                            id: tap
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: tile.index === 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: {
+                                if (tile.index !== 0 || tile.value === "-")
+                                    return
+                                Quickshell.execDetached(["wl-copy", tile.value])
+                                tile.copied = true
+                                copiedTimer.restart()
+                            }
+                        }
+                    }
+                }
+            }
+
+            GradientButton {
+                y: 350
+                width: parent.width
+                tone: VpnData.connected || VpnData.connecting ? 2 : 0
+                icon: VpnData.connected || VpnData.connecting ? "close" : "shieldcheck"
+                busy: VpnData.busy !== ""
+                enabled: VpnData.busy === "" && (VpnData.connected || VpnData.connecting || VpnData.target !== null)
+                label: VpnData.connected || VpnData.connecting ? "Disconnect"
+                    : VpnData.target ? "Connect to " + VpnData.target.name : "Add a server first"
+                onClicked: {
+                    if (VpnData.connected || VpnData.connecting)
+                        VpnData.disconnectAll()
+                    else if (VpnData.target && VpnData.target.needsAuth) {
+                        card.authUuid = VpnData.target.uuid
+                        card.tab = "servers"
+                    } else if (VpnData.target)
+                        VpnData.connectTo(VpnData.target.uuid, "", "")
+                }
+            }
+        }
+
+        // ----------------------------------------------------------- Servers
+        Page {
+            name: "servers"
+            order: 1
+
+            Label {
+                y: 8
+                text: VpnData.profiles.length === 0 ? "No servers yet"
+                    : VpnData.profiles.length + (VpnData.profiles.length === 1 ? " server" : " servers")
+            }
+            IconButton {
+                anchors.right: parent.right
+                size: 28; iconSize: 14
+                tonal: true
+                icon: card.importOpen ? "close" : "plus"
+                onClicked: card.importOpen = !card.importOpen
+            }
+
+            // Import panel: slides open, everything below slides with it.
+            Item {
+                id: importPanel
+                y: 36
+                width: parent.width
+                height: card.importOpen ? 84 : 0
+                clip: true
+                Behavior on height { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+                opacity: card.importOpen ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 220 } }
+
+                Field {
+                    id: importField
+                    width: parent.width - 44
+                    hint: "Path to a .ovpn or WireGuard .conf file"
+                    onAccepted: importButton.clicked()
+                }
+                IconButton {
+                    anchors.right: parent.right
+                    y: 2
+                    size: 32; iconSize: 16
+                    tonal: true
+                    icon: "folder"
+                    onClicked: browseProc.running = true
+                }
+                GradientButton {
+                    id: importButton
+                    y: 44
+                    width: parent.width
+                    height: 34
+                    icon: "download"
+                    label: "Import"
+                    enabled: importField.value !== "" && VpnData.busy === ""
+                    onClicked: {
+                        VpnData.act("Importing", ["import", importField.value])
+                        importField.text = ""
+                        card.importOpen = false
+                    }
+                }
+            }
+
+            ListView {
+                id: serverList
+                y: 40 + importPanel.height + (card.importOpen ? 4 : 0)
+                width: parent.width
+                height: parent.height - y
+                clip: true
+                spacing: 4
+                boundsBehavior: Flickable.StopAtBounds
+                model: ScriptModel { values: VpnData.profiles.map(p => p.uuid) }
+                add: Transition {
+                    ParallelAnimation {
+                        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 260 }
+                        NumberAnimation { property: "scale"; from: 0.94; to: 1; duration: 320; easing.type: Easing.OutCubic }
+                    }
+                }
+                remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 180 } }
+                move: Transition { NumberAnimation { property: "y"; duration: 340; easing.type: Easing.OutCubic } }
+                displaced: Transition { NumberAnimation { property: "y"; duration: 340; easing.type: Easing.OutCubic } }
+
+                delegate: Rectangle {
+                    id: row
+                    required property string modelData
+                    readonly property var p: VpnData.profiles.find(x => x.uuid === modelData)
+                        || ({ uuid: modelData, name: "", type: "openvpn", needsAuth: false, cc: "", country: "", endpoint: "" })
+                    readonly property bool isActive: d.active === p.uuid && VpnData.connected
+                    readonly property bool joining: (d.active === p.uuid && VpnData.stateName === "connecting")
+                        || (VpnData.busy === "Connecting" && VpnData.target !== null && VpnData.target.uuid === p.uuid)
+                    readonly property bool asking: card.authUuid === p.uuid
+                    function start(user, pass) {
+                        card.authUuid = ""
+                        VpnData.connectTo(p.uuid, user, pass)
+                    }
+                    function toggle() {
+                        if (isActive || joining)
+                            VpnData.disconnectAll()
+                        else if (p.needsAuth)
+                            card.authUuid = asking ? "" : p.uuid
+                        else
+                            start("", "")
+                    }
+                    width: ListView.view.width
+                    height: asking ? 144 : 52
+                    radius: 13
+                    clip: true
+                    color: hover.hovered ? Theme.surfaceHover : Theme.surface
+                    Behavior on height { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+                    Behavior on color { ColorAnimation { duration: 160 } }
+                    HoverHandler { id: hover }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        opacity: row.isActive ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: 300 } }
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0; color: Theme.alpha(Theme.tint(0, 0), 0.16) }
+                            GradientStop { position: 0.7; color: Theme.alpha(Theme.tint(0, 1), 0) }
+                        }
+                    }
+                    Rectangle {
+                        y: row.isActive ? 12 : 26
+                        width: 3
+                        height: row.isActive ? 28 : 0
+                        radius: 1.5
+                        gradient: Gradient {
+                            GradientStop { position: 0; color: Theme.tint(0, 0) }
+                            GradientStop { position: 1; color: Theme.tint(0, 1) }
+                        }
+                        Behavior on y { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+                        Behavior on height { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+                    }
+                    Rectangle {
+                        id: shimmer
+                        width: 110
+                        height: 52
+                        opacity: row.joining ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: 200 } }
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0; color: "#00FFFFFF" }
+                            GradientStop { position: 0.5; color: "#1CFFFFFF" }
+                            GradientStop { position: 1; color: "#00FFFFFF" }
+                        }
+                        NumberAnimation on x {
+                            from: -110; to: row.width
+                            duration: 1000
+                            loops: Animation.Infinite
+                            running: row.joining && card.active
+                        }
+                    }
+
+                    MouseArea {
+                        width: parent.width
+                        height: 52
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: row.toggle()
+                    }
+
+                    Rectangle {
+                        x: 12; y: 9
+                        width: 34; height: 34; radius: 11
+                        color: "#14FFFFFF"
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: parent.radius
+                            opacity: row.isActive ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: 400 } }
+                            gradient: Gradient {
+                                GradientStop { position: 0; color: Theme.tint(0, 0) }
+                                GradientStop { position: 1; color: Theme.tint(0, 1) }
+                            }
+                        }
+                        Icon {
+                            anchors.centerIn: parent
+                            name: row.isActive ? "shieldcheck" : "shield"
+                            size: 17
+                            color: row.isActive ? "#FFFFFF" : Theme.textMuted
+                            Behavior on color { ColorAnimation { duration: 300 } }
+                        }
+                        // The country this server was last seen in.
+                        Flag {
+                            x: parent.width - 12; y: parent.height - 12
+                            size: 16
+                            cc: row.p.cc
+                            opacity: row.p.cc !== "" ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: 300 } }
+                        }
+                    }
+                    Label {
+                        x: 56; y: 9
+                        width: parent.width - 56 - 112
+                        color: Theme.text
+                        font.pixelSize: 13
+                        text: row.p.name
+                    }
+                    Row {
+                        x: 56; y: 29
+                        spacing: 6
+                        Tag { text: card.protocol(row.p); ink: row.p.type === "wireguard" ? Theme.tint(0, 0.2) : Theme.upFrom }
+                        Label {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 120
+                            font.pixelSize: 10
+                            color: row.isActive ? Theme.tint(0, 0.25) : Theme.textMuted
+                            text: row.joining ? "Connecting..." : row.isActive ? "Connected"
+                                : row.p.country || row.p.endpoint
+                        }
+                    }
+                    IconButton {
+                        anchors { right: parent.right; rightMargin: 58 }
+                        y: 12
+                        size: 28; iconSize: 14
+                        icon: "trash"
+                        opacity: hover.hovered ? 1 : 0
+                        visible: opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 160 } }
+                        onClicked: card.removeUuid = row.p.uuid
+                    }
+                    Toggle {
+                        anchors { right: parent.right; rightMargin: 12 }
+                        y: 15
+                        on: row.isActive || row.joining
+                        enabled: VpnData.busy === "" || row.joining
+                        onToggled: row.toggle()
+                    }
+
+                    // User name and password for servers that ask for them.
+                    Item {
+                        x: 12; y: 58
+                        width: parent.width - 24
+                        height: 80
+                        opacity: row.asking ? 1 : 0
+                        visible: opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 220 } }
+                        Field {
+                            id: userField
+                            hint: "User name"
+                            height: 34
+                            KeyNavigation.tab: passField
+                            onAccepted: passField.grab()
+                        }
+                        Field {
+                            id: passField
+                            y: 40
+                            height: 34
+                            hint: "Password, then Enter"
+                            secret: true
+                            onAccepted: if (userField.value !== "" && text !== "") row.start(userField.value, text)
+                        }
+                    }
+                    onAskingChanged: {
+                        userField.text = ""
+                        passField.text = ""
+                        if (asking) userField.grab()
+                        else { userField.release(); passField.release() }
+                    }
+                }
+            }
+
+            // Nothing added yet.
+            Column {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 130
+                spacing: 10
+                opacity: VpnData.profiles.length === 0 && !card.importOpen ? 1 : 0
+                visible: opacity > 0.01
+                Behavior on opacity { NumberAnimation { duration: 300 } }
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 56; height: 56; radius: 28
+                    color: Theme.surface
+                    Icon { anchors.centerIn: parent; name: "shield"; size: 26; color: Theme.textMuted }
+                }
+                Label {
+                    width: 260
+                    horizontalAlignment: Text.AlignHCenter
+                    color: Theme.text
+                    text: "Add your first server"
+                }
+                Label {
+                    width: 260
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    elide: Text.ElideNone
+                    text: VpnData.data.plugins && !VpnData.data.plugins.openvpn
+                        ? "Press + and choose a WireGuard .conf file. For OpenVPN, install networkmanager-openvpn first."
+                        : "Press + and choose an OpenVPN .ovpn or a WireGuard .conf file."
+                }
+            }
+        }
+
+        // ------------------------------------------------------------ Shield
+        Page {
+            name: "shield"
+            order: 2
+
+            // The shield: green-blue when armed, coral while it holds traffic.
+            Rectangle {
+                id: shieldBox
+                width: parent.width
+                height: 90
+                radius: 16
+                color: Theme.surface
+                clip: true
+                readonly property bool armed: d.killArmed === true
+                readonly property int tone: VpnData.blocking ? 2 : 0
+
+                Rectangle {
+                    anchors.fill: parent
+                    opacity: shieldBox.armed ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: 500 } }
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: Theme.alpha(Theme.tint(shieldBox.tone, 0), 0.22) }
+                        GradientStop { position: 0.8; color: Theme.alpha(Theme.tint(shieldBox.tone, 1), 0) }
+                    }
+                }
+                Rectangle {
+                    id: shieldWave
+                    property real t: 0
+                    x: 16 + 27 - width / 2; y: 45 - height / 2
+                    width: 54 + t * 24
+                    height: width
+                    radius: width / 2
+                    color: "transparent"
+                    border.width: 1.5
+                    border.color: Theme.alpha(Theme.tint(shieldBox.tone, 1), 0.5 * (1 - t))
+                    visible: shieldBox.armed
+                    NumberAnimation on t {
+                        from: 0; to: 1; loops: Animation.Infinite
+                        duration: VpnData.blocking ? 1400 : 2800
+                        running: shieldBox.armed && card.active && card.tab === "shield"
+                        easing.type: Easing.OutQuad
+                    }
+                }
+                Rectangle {
+                    x: 16; y: 18
+                    width: 54; height: 54; radius: 27
+                    antialiasing: true
+                    color: "#26262A"
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: parent.radius
+                        opacity: shieldBox.armed ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: 500 } }
+                        gradient: Gradient {
+                            GradientStop { position: 0; color: Theme.tint(shieldBox.tone, 0) }
+                            GradientStop { position: 1; color: Theme.tint(shieldBox.tone, 1) }
+                        }
+                    }
+                    Icon {
+                        anchors.centerIn: parent
+                        name: shieldBox.armed ? "shieldlock" : "shieldoff"
+                        size: 26
+                        strokeWidth: 2.1
+                        color: shieldBox.armed ? "#FFFFFF" : Theme.textMuted
+                        Behavior on color { ColorAnimation { duration: 300 } }
+                    }
+                }
+                Label {
+                    x: 86; y: 20
+                    width: parent.width - 86 - 14
+                    color: Theme.text
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                    text: "Kill switch"
+                }
+                Label {
+                    x: 86; y: 44
+                    width: parent.width - 86 - 14
+                    text: VpnData.blocking ? "Holding all traffic until the VPN is back"
+                        : shieldBox.armed ? "Armed, nothing leaves outside the tunnel"
+                        : VpnData.settings.killswitch === "off" ? "Off" : "Waiting for you to connect"
+                }
+            }
+
+            Segmented {
+                y: 98
+                width: parent.width
+                model: [{ id: "off", label: "Off" }, { id: "auto", label: "Auto" }, { id: "always", label: "Always" }]
+                current: VpnData.settings.killswitch
+                onPicked: id => VpnData.setOption("killswitch", id)
+            }
+            // One sentence per mode, cross-faded in a box of fixed height.
+            Item {
+                y: 138
+                width: parent.width
+                height: 30
+                Repeater {
+                    model: [{ id: "off", text: "No firewall rules. If the VPN drops, traffic uses your normal connection." },
+                            { id: "auto", text: "Blocks everything outside the tunnel from connecting until you disconnect yourself." },
+                            { id: "always", text: "Blocks everything outside the VPN at all times, even at startup. Connect to get online." }]
+                    Label {
+                        required property var modelData
+                        width: parent.width
+                        height: 30
+                        wrapMode: Text.WordWrap
+                        elide: Text.ElideNone
+                        font.pixelSize: 10
+                        text: modelData.text
+                        opacity: VpnData.settings.killswitch === modelData.id ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: 240 } }
+                    }
+                }
+            }
+
+            Column {
+                y: 174
+                width: parent.width
+                spacing: 4
+                Repeater {
+                    model: [{ key: "lan", title: "Allow local network", sub: "Printers, NAS and other devices at home", glyph: "router" },
+                            { key: "dns", title: "Block DNS leaks", sub: "No DNS queries outside the tunnel", glyph: "globe" },
+                            { key: "reconnect", title: "Auto-reconnect", sub: "Bring the tunnel back when it drops", glyph: "retry" },
+                            { key: "autoconnect", title: "Connect at login", sub: "Reconnect the last server", glyph: "power" }]
+                    Rectangle {
+                        id: opt
+                        required property var modelData
+                        width: parent.width
+                        height: 44
+                        radius: 12
+                        color: Theme.surface
+                        Rectangle {
+                            x: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 28; height: 28; radius: 9
+                            color: "#12FFFFFF"
+                            Icon { anchors.centerIn: parent; name: opt.modelData.glyph; size: 14; color: Theme.textMuted }
+                        }
+                        Label { x: 44; y: 6; width: parent.width - 44 - 64; color: Theme.text; text: opt.modelData.title }
+                        Label { x: 44; y: 23; width: parent.width - 44 - 64; font.pixelSize: 10; text: opt.modelData.sub }
+                        Toggle {
+                            anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                            on: VpnData.settings[opt.modelData.key] === true
+                            enabled: VpnData.busy === ""
+                            onToggled: value => VpnData.setOption(opt.modelData.key, value ? "yes" : "no")
+                        }
+                    }
+                }
+            }
+
+            HelperNote { y: 366; width: parent.width; wanted: card.helperWanted }
+        }
+
+        // ------------------------------------------------------------- Split
+        Page {
+            name: "split"
+            order: 3
+
+            Segmented {
+                width: parent.width
+                height: 30
+                model: [{ id: "networks", label: "Networks", icon: "network" }, { id: "apps", label: "Apps", icon: "apps" }]
+                current: card.splitTab
+                onPicked: id => card.splitTab = id
+            }
+
+            // Networks that skip the VPN, or the only ones that use it.
+            SubPage {
+                name: "networks"
+                order: 0
+
+                Segmented {
+                    width: parent.width
+                    height: 30
+                    model: [{ id: "off", label: "Off" }, { id: "exclude", label: "Skip the VPN" }, { id: "include", label: "Only the VPN" }]
+                    current: VpnData.settings.split
+                    onPicked: id => VpnData.act("Saving", ["split", "mode", id])
+                }
+                Item {
+                    y: 36
+                    width: parent.width
+                    height: 28
+                    Repeater {
+                        model: [{ id: "off", text: "Everything goes through the VPN." },
+                                { id: "exclude", text: "Everything goes through the VPN except the networks and sites below." },
+                                { id: "include", text: "Only the networks and sites below use the VPN. The rest uses your normal connection." }]
+                        Label {
+                            required property var modelData
+                            width: parent.width
+                            height: 28
+                            wrapMode: Text.WordWrap
+                            elide: Text.ElideNone
+                            font.pixelSize: 10
+                            text: modelData.text
+                            opacity: VpnData.settings.split === modelData.id ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: 240 } }
+                        }
+                    }
+                }
+
+                ListView {
+                    id: ruleList
+                    y: 68
+                    width: parent.width
+                    height: 150
+                    clip: true
+                    spacing: 4
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: ScriptModel { values: VpnData.rules.concat(VpnData.domains.map(x => x.name)) }
+                    add: Transition {
+                        ParallelAnimation {
+                            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 260 }
+                            NumberAnimation { property: "scale"; from: 0.94; to: 1; duration: 320; easing.type: Easing.OutCubic }
+                        }
+                    }
+                    remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 180 } }
+                    displaced: Transition { NumberAnimation { property: "y"; duration: 300; easing.type: Easing.OutCubic } }
+                    delegate: Rectangle {
+                        id: rule
+                        required property string modelData
+                        // Set when this row is a site and not a network.
+                        readonly property var site: VpnData.domains.find(x => x.name === modelData) || null
+                        width: ListView.view.width
+                        height: 38
+                        radius: 11
+                        color: ruleHover.hovered ? Theme.surfaceHover : Theme.surface
+                        Behavior on color { ColorAnimation { duration: 160 } }
+                        HoverHandler { id: ruleHover }
+                        Rectangle {
+                            x: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 24; height: 24; radius: 8
+                            color: "#12FFFFFF"
+                            Icon { anchors.centerIn: parent; name: rule.site ? "globe" : "network"; size: 13; color: Theme.textMuted }
+                        }
+                        Label { x: 42; width: parent.width - 42 - 74; anchors.verticalCenter: parent.verticalCenter; color: Theme.text; text: rule.modelData }
+                        // How many addresses the site has now; the bin takes its place on hover.
+                        Label {
+                            anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
+                            horizontalAlignment: Text.AlignRight
+                            width: 60
+                            font.pixelSize: 10
+                            visible: rule.site !== null
+                            opacity: ruleHover.hovered ? 0 : 1
+                            Behavior on opacity { NumberAnimation { duration: 160 } }
+                            text: rule.site ? rule.site.ips + (rule.site.ips === 1 ? " address" : " addresses") : ""
+                        }
+                        IconButton {
+                            anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                            size: 28; iconSize: 14
+                            icon: "trash"
+                            opacity: ruleHover.hovered ? 1 : 0
+                            visible: opacity > 0.01
+                            Behavior on opacity { NumberAnimation { duration: 160 } }
+                            onClicked: VpnData.act("Saving", ["split", "del", rule.modelData])
+                        }
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        opacity: VpnData.rules.length === 0 ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: 240 } }
+                        text: "No networks or sites added"
+                    }
+                }
+
+                Item {
+                    y: 226
+                    width: parent.width
+                    height: 36
+                    Field {
+                        id: ruleField
+                        width: parent.width - 44 - 82
+                        hint: "192.168.1.0/24 or example.com"
+                        bad: value !== "" && !card.validCidr(value) && !card.validSite(value)
+                        onAccepted: addRule.clicked()
+                    }
+                    Chip {
+                        x: ruleField.width + 6
+                        y: 4
+                        label: "LAN"
+                        onClicked: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"].forEach(c => VpnData.act("Saving", ["split", "add", c]))
+                    }
+                    IconButton {
+                        id: addRule
+                        anchors.right: parent.right
+                        y: 2
+                        size: 32; iconSize: 16
+                        tonal: true
+                        icon: "plus"
+                        enabled: ruleField.value !== "" && !ruleField.bad && VpnData.busy === ""
+                        onClicked: {
+                            VpnData.act("Saving", ["split", "add", ruleField.value])
+                            ruleField.text = ""
+                        }
+                    }
+                }
+
+                // Routing the default way needs a fresh tunnel.
+                Rectangle {
+                    y: 272
+                    width: parent.width
+                    height: 40
+                    radius: 12
+                    color: Theme.surface
+                    opacity: d.reconnectNeeded === true ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: 260 } }
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: parent.radius
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0; color: Theme.alpha(Theme.tint(1, 0), 0.22) }
+                            GradientStop { position: 1; color: Theme.alpha(Theme.tint(1, 1), 0.04) }
+                        }
+                    }
+                    Label { x: 12; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 24 - 90; color: Theme.text; text: "Reconnect to apply" }
+                    Button {
+                        anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                        height: 28
+                        label: "Reconnect"
+                        enabled: d.reconnectNeeded === true && VpnData.busy === ""
+                        onClicked: VpnData.act("Reconnecting", ["connect", d.active])
+                    }
+                }
+                HelperNote { y: 318; width: parent.width; wanted: card.helperWanted }
+            }
+
+            // Apps that always bypass the VPN.
+            SubPage {
+                name: "apps"
+                order: 1
+
+                Label {
+                    width: parent.width
+                    height: 28
+                    wrapMode: Text.WordWrap
+                    elide: Text.ElideNone
+                    font.pixelSize: 10
+                    text: "Apps started here skip the VPN. Start them with the play button."
+                }
+                ListView {
+                    y: 32
+                    width: parent.width
+                    height: 186
+                    clip: true
+                    spacing: 4
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: ScriptModel { values: VpnData.apps.map(a => a.id) }
+                    add: Transition {
+                        ParallelAnimation {
+                            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 260 }
+                            NumberAnimation { property: "scale"; from: 0.94; to: 1; duration: 320; easing.type: Easing.OutCubic }
+                        }
+                    }
+                    remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 180 } }
+                    displaced: Transition { NumberAnimation { property: "y"; duration: 300; easing.type: Easing.OutCubic } }
+                    delegate: Rectangle {
+                        id: app
+                        required property string modelData
+                        readonly property var a: VpnData.apps.find(x => x.id === modelData) || ({ id: modelData, name: "", cmd: "" })
+                        width: ListView.view.width
+                        height: 46
+                        radius: 12
+                        color: appHover.hovered ? Theme.surfaceHover : Theme.surface
+                        Behavior on color { ColorAnimation { duration: 160 } }
+                        HoverHandler { id: appHover }
+                        Rectangle {
+                            x: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 30; height: 30; radius: 10
+                            color: "#12FFFFFF"
+                            Icon { anchors.centerIn: parent; name: "apps"; size: 15; color: Theme.textMuted }
+                        }
+                        Label { x: 48; y: 7; width: parent.width - 48 - 76; color: Theme.text; font.pixelSize: 12; text: app.a.name }
+                        Label { x: 48; y: 25; width: parent.width - 48 - 76; font.pixelSize: 10; text: app.a.cmd }
+                        IconButton {
+                            anchors { right: parent.right; rightMargin: 40; verticalCenter: parent.verticalCenter }
+                            size: 28; iconSize: 14
+                            icon: "play"
+                            tonal: true
+                            onClicked: Quickshell.execDetached(["systemd-run", "--user", "--scope", "--quiet",
+                                "--slice=qsvpn-bypass.slice", "--collect", "--", "sh", "-c", app.a.cmd])
+                        }
+                        IconButton {
+                            anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                            size: 28; iconSize: 14
+                            icon: "trash"
+                            opacity: appHover.hovered ? 1 : 0
+                            visible: opacity > 0.01
+                            Behavior on opacity { NumberAnimation { duration: 160 } }
+                            onClicked: VpnData.act("Saving", ["app", "del", app.a.id])
+                        }
+                    }
+                    Label {
+                        anchors.centerIn: parent
+                        opacity: VpnData.apps.length === 0 ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: 240 } }
+                        text: "No apps added"
+                    }
+                }
+                Item {
+                    y: 226
+                    width: parent.width
+                    height: 36
+                    Field {
+                        id: appField
+                        width: parent.width - 44
+                        hint: "Command, for example firefox"
+                        onAccepted: addApp.clicked()
+                    }
+                    IconButton {
+                        id: addApp
+                        anchors.right: parent.right
+                        y: 2
+                        size: 32; iconSize: 16
+                        tonal: true
+                        icon: "plus"
+                        enabled: appField.value !== "" && VpnData.busy === ""
+                        onClicked: {
+                            const cmd = appField.value
+                            const name = cmd.split(" ")[0].split("/").pop()
+                            VpnData.act("Saving", ["app", "add", name, cmd])
+                            appField.text = ""
+                        }
+                    }
+                }
+                HelperNote { y: 272; width: parent.width; wanted: card.helperWanted }
+            }
+        }
+    }
+
+    // A note that appears when the firewall helper is missing but needed.
+    component HelperNote: Rectangle {
+        id: note
+        property bool wanted: false
+        readonly property bool shown: wanted && (!VpnData.data.helper || VpnData.data.fwError !== "")
+        readonly property string command: "sh " + Quickshell.shellPath("scripts/install-vpn-helper.sh")
+        height: 44
+        radius: 12
+        color: Theme.surface
+        opacity: shown ? 1 : 0
+        visible: opacity > 0.01
+        Behavior on opacity { NumberAnimation { duration: 260 } }
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0; color: Theme.alpha(Theme.tint(1, 0), 0.22) }
+                GradientStop { position: 1; color: Theme.alpha(Theme.tint(1, 1), 0.04) }
+            }
+        }
+        Label {
+            x: 12; y: 6
+            width: parent.width - 12 - 46
+            color: Theme.text
+            text: !VpnData.data.helper ? "Firewall helper not installed" : "Firewall helper needs attention"
+        }
+        Label {
+            x: 12; y: 23
+            width: parent.width - 12 - 46
+            font.pixelSize: 10
+            text: !VpnData.data.helper ? "Press copy, then run it in a terminal" : VpnData.data.fwError
+        }
+        IconButton {
+            anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
+            size: 28; iconSize: 14
+            tonal: true
+            icon: "copy"
+            onClicked: Quickshell.execDetached(["wl-copy", note.command])
+        }
+    }
+
+    // Remove confirmation: the card dims and a sheet rises from the bottom.
+    Rectangle {
+        anchors.fill: parent
+        radius: card.radius
+        color: "#B0000000"
+        opacity: card.removeUuid !== "" ? 1 : 0
+        visible: opacity > 0.01
+        Behavior on opacity { NumberAnimation { duration: 240 } }
+        MouseArea { anchors.fill: parent; hoverEnabled: true; onClicked: card.removeUuid = "" }
+    }
+    Rectangle {
+        id: sheet
+        readonly property var p: VpnData.profiles.find(x => x.uuid === card.removeUuid) || null
+        property string shownName: ""
+        onPChanged: if (p) shownName = p.name
+        width: card.width
+        height: 184
+        y: card.removeUuid !== "" ? card.height - height : card.height + 4
+        visible: y < card.height
+        radius: 18
+        color: "#28282C"
+        border.width: 1
+        border.color: Theme.border
+        Behavior on y { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
+        MouseArea { anchors.fill: parent }
+
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 16
+            width: 44; height: 44; radius: 22
+            gradient: Gradient {
+                GradientStop { position: 0; color: Theme.tint(2, 0) }
+                GradientStop { position: 1; color: Theme.tint(2, 1) }
+            }
+            Icon {
+                anchors.centerIn: parent
+                name: "trash"
+                size: 20
+                color: "#FFFFFF"
+                rotation: card.removeUuid !== "" ? 0 : -25
+                Behavior on rotation { NumberAnimation { duration: 500; easing.type: Easing.OutBack } }
+            }
+        }
+        Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 72
+            width: parent.width - 40
+            horizontalAlignment: Text.AlignHCenter
+            color: Theme.text
+            font.pixelSize: 13
+            font.weight: Font.DemiBold
+            text: "Remove " + sheet.shownName + "?"
+        }
+        Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 96
+            text: "The server is deleted from NetworkManager"
+        }
+        Button {
+            x: 12; y: 134
+            width: (parent.width - 32) / 2
+            label: "Cancel"
+            onClicked: card.removeUuid = ""
+        }
+        GradientButton {
+            x: parent.width / 2 + 4; y: 134
+            width: (parent.width - 32) / 2
+            tone: 2
+            label: "Remove"
+            onClicked: {
+                VpnData.act("Removing", ["remove", card.removeUuid])
+                card.removeUuid = ""
+            }
+        }
+    }
+}

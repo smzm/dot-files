@@ -9,6 +9,8 @@ Item {
     id: root
 
     property string icon: "wifi"
+    // The glyphs this orb can morph between; the card lists its own.
+    property var icons: ["ethernet", "wifi", "wifi2", "wifi1", "wifioff"]
     property int level: 0
     property bool off: false
     property bool busy: false
@@ -70,7 +72,7 @@ Item {
     }
 
     Repeater {
-        model: ["ethernet", "wifi", "wifi2", "wifi1", "wifioff"]
+        model: root.icons
         delegate: Icon {
             required property string modelData
             readonly property bool on: root.icon === modelData

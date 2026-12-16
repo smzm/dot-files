@@ -23,6 +23,9 @@ Item {
     // Hover state of each tool; the bar turns these into popups.
     readonly property bool reminderHovered: reminderBtn.hovered
     readonly property bool notifyHovered: notifyBtn.hovered
+    // Left clicks on the two tools (they pin their popups).
+    signal reminderClicked()
+    signal notifyClicked()
 
     // Each tool gets its own anchor, including its current slide position
     // while the fold-out strip is animating.
@@ -76,7 +79,9 @@ Item {
         property bool interactive: true
 
         readonly property bool hovered: toolMouse.containsMouse
+        // Left click pins the tool's popup; right click is the tool's own action.
         signal clicked()
+        signal secondaryClicked()
 
         width: 26
         height: 26
@@ -117,7 +122,15 @@ Item {
             hoverEnabled: true
             // Not usable still shows the hand: the hover card explains why.
             cursorShape: Qt.PointingHandCursor
-            onClicked: if (tool.usable) tool.clicked()
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            onClicked: mouse => {
+                if (mouse.button === Qt.RightButton) {
+                    if (tool.usable)
+                        tool.secondaryClicked()
+                } else {
+                    tool.clicked()
+                }
+            }
         }
     }
 
@@ -177,6 +190,7 @@ Item {
                     lit: root.reminderActive
                     badge: ReminderData.upcoming.length > 0 || ReminderData.fired.length > 0
                     iconColor: root.reminderActive ? Theme.accent : Theme.text
+                    onClicked: root.reminderClicked()
                 }
             }
 
@@ -193,7 +207,9 @@ Item {
                     litColor: "#33FFD60A"
                     iconColor: NotifyData.silent ? Theme.warning : Theme.text
                     usable: NotifyData.available
-                    onClicked: NotifyData.toggle()
+                    // Right click flips Do not disturb; the card has the switch too.
+                    onClicked: root.notifyClicked()
+                    onSecondaryClicked: NotifyData.toggle()
                 }
             }
         }

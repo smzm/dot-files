@@ -1,0 +1,1183 @@
+import QtQuick
+import QtQuick.Shapes
+import ".."
+import "SchedulerUtils.js" as SchedulerUtils
+
+// Project and module detail. The same page renders either a project's direct
+// modules/tasks or one module's submodules/tasks; the controller slides in a
+// new page for every module so the hierarchy stays navigable.
+Item {
+    id: root
+    clip: true
+
+    property var controller
+    property var pageData: ({})
+
+    // Set by the card so only the page actually on screen drives transient
+    // notices (old pages stay loaded while they slide away).
+    property bool pageActive: false
+
+    readonly property string projectId: pageData && pageData.projectId ? pageData.projectId : ""
+    readonly property string moduleId: pageData && pageData.moduleId ? pageData.moduleId : ""
+    readonly property bool isModule: moduleId !== ""
+    readonly property var project: SchedulerUtils.findProject(SchedulerData.projects, projectId)
+    readonly property var moduleMatch: isModule && project ? SchedulerUtils.findModule(project, moduleId) : null
+    readonly property var module: moduleMatch ? moduleMatch.module : null
+    readonly property var chain: moduleMatch ? moduleMatch.chain : []
+    readonly property bool ready: project !== null && (!isModule || module !== null)
+    readonly property bool frozen: project ? !!project.frozen : false
+    readonly property color tint: isModule
+        ? SchedulerUtils.moduleColor(chain, project)
+        : (project ? (project.color || SchedulerUtils.COLORS[0]) : Theme.accent)
+    readonly property var submodules: isModule
+        ? (module ? SchedulerUtils.validList(module.modules) : [])
+        : (project ? SchedulerUtils.validList(project.modules) : [])
+    readonly property var tasks: isModule
+        ? (module ? SchedulerUtils.validList(module.tasks) : [])
+        : (project ? SchedulerUtils.validList(project.tasks) : [])
+    readonly property bool hasContent: submodules.length > 0 || tasks.length > 0
+    readonly property var summary: isModule
+        ? SchedulerUtils.moduleSummary(project, module)
+        : SchedulerUtils.projectSummary(project || ({}))
+    readonly property string targetName: isModule
+        ? (module ? module.name : "") : (project ? project.name : "")
+    readonly property string dayKey: controller ? controller.selectedDayKey : SchedulerUtils.keyForOffset(0)
+
+    property string composerMode: ""
+    property int composerDuration: 60
+    property bool composerSubmitting: false
+    readonly property bool composerOpen: composerMode !== ""
+    readonly property bool composerTyping: composerOpen && composerName.activeFocus
+
+    readonly property var durationChoices: [
+        { value: 30, label: "30m" },
+        { value: 60, label: "1h" },
+        { value: 90, label: "1.5h" },
+        { value: 120, label: "2h" }
+    ]
+
+    function resetView() {
+        flick.contentY = 0
+        composerMode = ""
+        composerSubmitting = false
+        syncTyping()
+    }
+
+    function syncTyping() {
+        if (controller)
+            controller.inputFocused = composerTyping
+    }
+
+    function openComposer(mode) {
+        SchedulerData.actionError = ""
+        if (composerMode === mode) {
+            closeComposer()
+            return
+        }
+        composerMode = mode
+        composerDuration = 60
+        composerName.text = ""
+        composerSubmitting = false
+        composerFocusTimer.restart()
+    }
+
+    function closeComposer() {
+        composerMode = ""
+        composerSubmitting = false
+        composerName.focus = false
+        SchedulerData.actionError = ""
+        if (controller)
+            controller.inputFocused = false
+    }
+
+    function submitComposer() {
+        const name = composerName.text.trim()
+        if (name === "" || composerSubmitting || !ready || frozen)
+            return
+        composerSubmitting = true
+        if (composerMode === "task") {
+            SchedulerData.addTask(projectId, moduleId, name, "", composerDuration, function (id) {
+                root.composerSubmitting = false
+                if (id !== "") {
+                    composerName.text = ""
+                    root.closeComposer()
+                    root.scrollToEnd()
+                }
+            })
+        } else if (composerMode === "module") {
+            SchedulerData.addModule(projectId, moduleId, name, "", "", function (id) {
+                root.composerSubmitting = false
+                if (id !== "") {
+                    composerName.text = ""
+                    root.closeComposer()
+                    root.scrollToEnd()
+                }
+            })
+        }
+    }
+
+    function scrollToEnd() {
+        Qt.callLater(() => {
+            const maxY = Math.max(0, flick.contentHeight - flick.height)
+            scrollEndAnim.stop()
+            scrollEndAnim.from = flick.contentY
+            scrollEndAnim.to = maxY
+            scrollEndAnim.start()
+        })
+    }
+
+    onPageDataChanged: resetView()
+    onReadyChanged: if (!ready) resetView()
+    Component.onCompleted: syncTyping()
+    Component.onDestruction: if (controller && controller.inputFocused) controller.inputFocused = false
+
+    Timer {
+        id: composerFocusTimer
+        interval: 120
+        onTriggered: {
+            if (root.composerOpen) {
+                composerName.forceActiveFocus()
+                root.syncTyping()
+            }
+        }
+    }
+
+    NumberAnimation {
+        id: scrollEndAnim
+        target: flick
+        property: "contentY"
+        duration: 320
+        easing.type: Easing.OutCubic
+    }
+
+    // ---- inline row components ----
+
+    component SectionHeader: Item {
+        id: section
+        property string label: ""
+        property int count: 0
+        implicitHeight: 24
+
+        Row {
+            anchors { left: parent.left; leftMargin: 3; verticalCenter: parent.verticalCenter }
+            spacing: 7
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: section.label
+                color: Theme.textMuted
+                font.family: Theme.font
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                font.letterSpacing: 1.0
+            }
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: section.count > 0
+                width: sectionCount.implicitWidth + 12
+                height: 17
+                radius: 8.5
+                color: Theme.alpha(Theme.text, 0.075)
+                Text {
+                    id: sectionCount
+                    anchors.centerIn: parent
+                    text: section.count
+                    color: Theme.textMuted
+                    font.family: Theme.font
+                    font.pixelSize: 9
+                    font.weight: Font.DemiBold
+                }
+            }
+        }
+    }
+
+    component PriorityBars: Row {
+        id: bars
+        property int pri: 0
+        visible: pri > 0
+        spacing: 2
+        width: 4 * 2.4 + 3 * 2
+        height: 12
+
+        Repeater {
+            model: 4
+            delegate: Rectangle {
+                required property int index
+                width: 2.4
+                height: 4 + index * 2.3
+                radius: 1.2
+                y: 12 - height
+                color: index < bars.pri
+                    ? (bars.pri >= 4 ? Theme.critical
+                        : bars.pri === 3 ? "#FF9F0A"
+                        : bars.pri === 2 ? Theme.warning : Theme.textMuted)
+                    : Theme.alpha(Theme.text, 0.16)
+            }
+        }
+    }
+
+    component ModuleCard: Rectangle {
+        id: modCard
+        property var moduleData: null
+        property var projectData: null
+
+        readonly property var stats: SchedulerUtils.moduleSummary(modCard.projectData, modCard.moduleData)
+        readonly property var modChain: {
+            if (!modCard.projectData || !modCard.moduleData)
+                return []
+            const hit = SchedulerUtils.findModule(modCard.projectData, modCard.moduleData.id)
+            return hit ? hit.chain : []
+        }
+        readonly property color modColor: SchedulerUtils.moduleColor(modCard.modChain, modCard.projectData)
+        readonly property bool hovered: modHover.hovered
+        readonly property bool scheduled: SchedulerUtils.isScheduled(
+            SchedulerData.sched, root.dayKey, "module", modCard.moduleData.id) !== null
+        readonly property bool complete: stats.total > 0 && stats.done === stats.total
+
+        width: parent ? parent.width : 0
+        height: 72
+        radius: 13
+        color: hovered ? Theme.surfaceHover : Theme.surface
+        border.width: 1
+        border.color: hovered ? SchedulerUtils.colorAlpha(modColor, 0.45) : Theme.alpha(Theme.text, 0.06)
+
+        Behavior on color { ColorAnimation { duration: 130 } }
+        Behavior on border.color { ColorAnimation { duration: 150 } }
+
+        // Scheduled highlight rail.
+        Rectangle {
+            anchors { left: parent.left; leftMargin: 1; verticalCenter: parent.verticalCenter }
+            width: 2
+            height: parent.height - 28
+            radius: 1
+            color: Theme.accent
+            opacity: modCard.scheduled ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 180 } }
+        }
+
+        Rectangle {
+            id: modIcon
+            x: 11
+            anchors.verticalCenter: parent.verticalCenter
+            width: 36; height: 36; radius: 11
+            color: SchedulerUtils.colorAlpha(modCard.modColor, modCard.complete ? 0.28 : 0.15)
+            border.width: 1
+            border.color: SchedulerUtils.colorAlpha(modCard.modColor, 0.28)
+            Icon {
+                anchors.centerIn: parent
+                name: modCard.complete ? "check" : "folder"
+                size: 16
+                strokeWidth: 2
+                color: SchedulerUtils.lighten(modCard.modColor, 0.24)
+            }
+        }
+
+        Item {
+            anchors {
+                left: modIcon.right; leftMargin: 10
+                right: modArrow.left; rightMargin: 8
+                top: parent.top; bottom: parent.bottom
+            }
+
+            Row {
+                id: modTitleRow
+                anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 11 }
+                spacing: 6
+                Text {
+                    width: parent.width - (modScheduledDot.visible ? modScheduledDot.width + 6 : 0)
+                    text: modCard.moduleData.name || "Untitled module"
+                    color: Theme.text
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                }
+                Rectangle {
+                    id: modScheduledDot
+                    visible: modCard.scheduled
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 6; height: 6; radius: 3
+                    color: Theme.accent
+                }
+            }
+
+            Text {
+                anchors { left: parent.left; right: parent.right; top: modTitleRow.bottom; topMargin: 4 }
+                text: String(modCard.moduleData.desc || "").trim() !== ""
+                    ? modCard.moduleData.desc
+                    : modCard.stats.submodules + (modCard.stats.submodules === 1 ? " submodule" : " submodules")
+                        + "  ·  " + modCard.stats.total + (modCard.stats.total === 1 ? " task" : " tasks")
+                color: Theme.textMuted
+                font.family: Theme.font
+                font.pixelSize: 10
+                elide: Text.ElideRight
+            }
+
+            Rectangle {
+                id: modProgressTrack
+                anchors { left: parent.left; right: modCount.left; rightMargin: 8; bottom: parent.bottom; bottomMargin: 12 }
+                height: 3
+                radius: 1.5
+                color: Theme.alpha(Theme.text, 0.085)
+
+                Rectangle {
+                    height: parent.height
+                    radius: 1.5
+                    width: parent.width * modCard.stats.pct / 100
+                    color: modCard.modColor
+                    Behavior on width { NumberAnimation { duration: 380; easing.type: Easing.OutCubic } }
+                }
+            }
+            Text {
+                id: modCount
+                anchors { right: parent.right; bottom: parent.bottom; bottomMargin: 7 }
+                width: 46
+                horizontalAlignment: Text.AlignRight
+                text: modCard.stats.done + "/" + modCard.stats.total
+                color: Theme.textMuted
+                font.family: Theme.font
+                font.pixelSize: 9
+            }
+        }
+
+        Icon {
+            id: modArrow
+            anchors.verticalCenter: parent.verticalCenter
+            name: "chevronright"
+            size: 13
+            strokeWidth: 2.2
+            color: modCard.hovered ? Theme.text : Theme.alpha(Theme.text, 0.28)
+            x: parent.width - width - 11 + (modCard.hovered ? 2 : 0)
+            Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            Behavior on color { ColorAnimation { duration: 140 } }
+        }
+
+        HoverHandler { id: modHover }
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            cursorShape: Qt.PointingHandCursor
+            onClicked: mouse => {
+                if (!modCard.moduleData)
+                    return
+                if (mouse.button === Qt.RightButton) {
+                    SchedulerData.removeModule(root.projectId, modCard.moduleData.id)
+                } else if (root.controller) {
+                    root.controller.openModule(root.projectId, modCard.moduleData.id)
+                }
+            }
+        }
+    }
+
+    component TaskCard: Rectangle {
+        id: taskCard
+        property var taskData: null
+
+        readonly property bool hovered: taskHover.hovered
+        readonly property bool done: taskData && taskData.status === "done"
+        readonly property bool doing: taskData && taskData.status === "doing"
+        readonly property var due: SchedulerUtils.taskDueLabel(taskData || ({}))
+        readonly property int pri: taskData && isFinite(Number(taskData.pri)) ? Number(taskData.pri) : 0
+        readonly property bool scheduled: taskData
+            ? SchedulerUtils.isScheduled(SchedulerData.sched, root.dayKey, "task", taskData.id) !== null
+            : false
+
+        width: parent ? parent.width : 0
+        height: 62
+        radius: 13
+        color: hovered ? Theme.surfaceHover : Theme.surface
+        border.width: 1
+        border.color: hovered ? SchedulerUtils.colorAlpha(root.tint, 0.4) : Theme.alpha(Theme.text, 0.06)
+        opacity: done ? 0.82 : 1
+
+        Behavior on color { ColorAnimation { duration: 130 } }
+        Behavior on border.color { ColorAnimation { duration: 150 } }
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+
+        // Right-click removes the task. Kept underneath the status circle so
+        // left clicks still advance the task status as before.
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.RightButton
+            onClicked: if (taskCard.taskData) SchedulerData.removeTask(taskCard.taskData.id)
+        }
+
+        Rectangle {
+            anchors { left: parent.left; leftMargin: 1; verticalCenter: parent.verticalCenter }
+            width: 2
+            height: parent.height - 26
+            radius: 1
+            color: Theme.accent
+            opacity: taskCard.scheduled ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 180 } }
+        }
+
+        // Status circle: click to advance todo -> doing -> done.
+        Rectangle {
+            id: statusButton
+            x: 12
+            anchors.verticalCenter: parent.verticalCenter
+            width: 22; height: 22; radius: 11
+            color: taskCard.done ? root.tint
+                : taskCard.doing ? Theme.alpha(Theme.warning, 0.16) : "transparent"
+            border.width: taskCard.done ? 0 : 1.5
+            border.color: taskCard.doing ? Theme.warning : Theme.alpha(Theme.text, 0.32)
+            scale: statusMouse.pressed ? 0.88 : statusHover.hovered && !root.frozen ? 1.08 : 1
+            opacity: root.frozen ? 0.55 : 1
+
+            Behavior on color { ColorAnimation { duration: 160 } }
+            Behavior on border.color { ColorAnimation { duration: 160 } }
+            Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+
+            Icon {
+                anchors.centerIn: parent
+                visible: taskCard.done
+                name: "check"
+                size: 12
+                strokeWidth: 2.6
+                color: "#FFFFFF"
+            }
+            Rectangle {
+                anchors.centerIn: parent
+                visible: taskCard.doing
+                width: 7; height: 7; radius: 3.5
+                color: Theme.warning
+            }
+
+            HoverHandler { id: statusHover }
+            MouseArea {
+                id: statusMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                enabled: !root.frozen
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (taskCard.taskData) SchedulerData.cycleTask(taskCard.taskData.id)
+            }
+        }
+
+        Item {
+            anchors {
+                left: statusButton.right; leftMargin: 10
+                right: parent.right; rightMargin: 11
+                top: parent.top; bottom: parent.bottom
+            }
+
+            Row {
+                id: taskTopRow
+                anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 10 }
+                spacing: 6
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width
+                        - (taskDue.visible ? taskDue.width + 6 : 0)
+                        - (taskPrio.visible ? taskPrio.width + 6 : 0)
+                    text: taskCard.taskData ? (taskCard.taskData.name || "Untitled task") : ""
+                    color: Theme.text
+                    font.family: Theme.font
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                    font.strikeout: taskCard.done
+                }
+
+                Rectangle {
+                    id: taskDue
+                    visible: taskCard.due.label !== ""
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: visible ? dueLabel.implicitWidth + 10 : 0
+                    height: 17
+                    radius: 6
+                    color: taskCard.due.overdue
+                        ? Theme.alpha(Theme.critical, 0.18)
+                        : Theme.alpha(Theme.text, 0.075)
+                    Text {
+                        id: dueLabel
+                        anchors.centerIn: parent
+                        text: taskCard.due.label
+                        color: taskCard.due.overdue ? Theme.critical : Theme.textMuted
+                        font.family: Theme.font
+                        font.pixelSize: 9
+                        font.weight: Font.DemiBold
+                    }
+                }
+
+                PriorityBars {
+                    id: taskPrio
+                    anchors.verticalCenter: parent.verticalCenter
+                    pri: taskCard.pri
+                }
+            }
+
+            Text {
+                anchors { left: parent.left; right: parent.right; top: taskTopRow.bottom; topMargin: 4 }
+                text: {
+                    if (!taskCard.taskData)
+                        return ""
+                    let s = (taskCard.scheduled ? "Scheduled  ·  " : "")
+                        + SchedulerUtils.statusLabel(taskCard.taskData)
+                        + "  ·  " + SchedulerUtils.durationLabel(taskCard.taskData.duration)
+                    const d = String(taskCard.taskData.desc || "").trim()
+                    if (d !== "")
+                        s += "  ·  " + d
+                    return s
+                }
+                color: Theme.textMuted
+                font.family: Theme.font
+                font.pixelSize: 10
+                elide: Text.ElideRight
+            }
+        }
+
+        HoverHandler { id: taskHover }
+    }
+
+    // ---- fixed top summary ----
+
+    Item {
+        id: topArea
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: 154
+
+        Rectangle {
+            id: summaryCard
+            x: 14
+            y: 10
+            width: parent.width - 28
+            height: 96
+            radius: 16
+            border.width: 1
+            border.color: SchedulerUtils.colorAlpha(root.tint, 0.38)
+            gradient: Gradient {
+                GradientStop { position: 0; color: SchedulerUtils.colorAlpha(root.tint, 0.24) }
+                GradientStop { position: 1; color: SchedulerUtils.colorAlpha(root.tint, 0.07) }
+            }
+
+            Text {
+                id: summaryDesc
+                anchors { left: parent.left; right: pctBlock.left; top: parent.top; leftMargin: 14; rightMargin: 10; topMargin: 12 }
+                text: root.ready
+                    ? (root.isModule
+                        ? (String(root.module.desc || "").trim() !== "" ? root.module.desc : root.project.name + "  ·  " + (root.chain.length > 1 ? root.chain[root.chain.length - 2].name : root.project.name))
+                        : (String(root.project.desc || "").trim() !== "" ? root.project.desc : "No description"))
+                    : ""
+                color: Theme.alpha(Theme.text, 0.9)
+                font.family: Theme.font
+                font.pixelSize: 10
+                wrapMode: Text.WordWrap
+                elide: Text.ElideRight
+                maximumLineCount: 2
+                lineHeight: 1.15
+            }
+
+            Text {
+                id: summaryMeta
+                anchors { left: parent.left; right: pctBlock.left; bottom: progressTrack.top; bottomMargin: 15; leftMargin: 14; rightMargin: 10 }
+                text: {
+                    if (!root.ready)
+                        return ""
+                    const s = root.summary
+                    return s.done + " of " + s.total + (s.total === 1 ? " task" : " tasks") + " complete"
+                        + (root.frozen ? "  ·  Frozen (read-only)" : "")
+                }
+                color: Theme.alpha(Theme.text, 0.7)
+                font.family: Theme.font
+                font.pixelSize: 10
+                elide: Text.ElideRight
+            }
+
+            Item {
+                id: pctBlock
+                anchors { right: parent.right; top: parent.top; rightMargin: 15; topMargin: 13 }
+                width: 70
+                height: 50
+
+                Text {
+                    anchors { right: parent.right; top: parent.top }
+                    text: root.ready ? root.summary.pct + "%" : "—"
+                    color: SchedulerUtils.lighten(root.tint, 0.38)
+                    font.family: Theme.font
+                    font.pixelSize: 22
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    anchors { right: parent.right; bottom: parent.bottom }
+                    text: "complete"
+                    color: Theme.alpha(Theme.text, 0.62)
+                    font.family: Theme.font
+                    font.pixelSize: 9
+                }
+            }
+
+            Rectangle {
+                id: progressTrack
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 14; rightMargin: 14; bottomMargin: 13 }
+                height: 4
+                radius: 2
+                color: Theme.alpha(Theme.text, 0.13)
+
+                Rectangle {
+                    height: parent.height
+                    radius: 2
+                    width: parent.width * (root.ready ? root.summary.pct / 100 : 0)
+                    color: SchedulerUtils.lighten(root.tint, 0.08)
+                    Behavior on width { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
+                }
+            }
+        }
+
+        // Composer triggers / frozen notice.
+        Row {
+            id: actionRow
+            anchors {
+                left: parent.left; right: parent.right; top: summaryCard.bottom
+                leftMargin: 14; rightMargin: 14; topMargin: 9
+            }
+            spacing: 8
+
+            Rectangle {
+                id: addTaskButton
+                visible: root.ready && !root.frozen
+                width: 96; height: 30; radius: 10
+                color: root.composerMode === "task"
+                    ? Theme.alpha(Theme.accent, 0.26)
+                    : addTaskMouse.containsMouse ? Theme.surfaceHover : Theme.surface
+                border.width: 1
+                border.color: root.composerMode === "task"
+                    ? Theme.alpha(Theme.accent, 0.55) : Theme.alpha(Theme.text, 0.07)
+                scale: addTaskMouse.pressed ? 0.96 : 1
+                Behavior on color { ColorAnimation { duration: 120 } }
+                Behavior on border.color { ColorAnimation { duration: 130 } }
+                Behavior on scale { NumberAnimation { duration: 90 } }
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "plus"
+                        size: 12
+                        strokeWidth: 2.2
+                        color: root.composerMode === "task" ? Theme.accent : Theme.textMuted
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Add task"
+                        color: root.composerMode === "task" ? Theme.text : Theme.alpha(Theme.text, 0.86)
+                        font.family: Theme.font
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                    }
+                }
+                MouseArea {
+                    id: addTaskMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.openComposer("task")
+                }
+            }
+
+            Rectangle {
+                id: addModuleButton
+                visible: root.ready && !root.frozen
+                width: root.isModule ? 112 : 106
+                height: 30; radius: 10
+                color: root.composerMode === "module"
+                    ? Theme.alpha(Theme.accent, 0.26)
+                    : addModuleMouse.containsMouse ? Theme.surfaceHover : Theme.surface
+                border.width: 1
+                border.color: root.composerMode === "module"
+                    ? Theme.alpha(Theme.accent, 0.55) : Theme.alpha(Theme.text, 0.07)
+                scale: addModuleMouse.pressed ? 0.96 : 1
+                Behavior on color { ColorAnimation { duration: 120 } }
+                Behavior on border.color { ColorAnimation { duration: 130 } }
+                Behavior on scale { NumberAnimation { duration: 90 } }
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "plus"
+                        size: 12
+                        strokeWidth: 2.2
+                        color: root.composerMode === "module" ? Theme.accent : Theme.textMuted
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: root.isModule ? "Add submodule" : "Add module"
+                        color: root.composerMode === "module" ? Theme.text : Theme.alpha(Theme.text, 0.86)
+                        font.family: Theme.font
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                    }
+                }
+                MouseArea {
+                    id: addModuleMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.openComposer("module")
+                }
+            }
+
+            Text {
+                visible: root.ready && !root.frozen && root.hasContent
+                width: parent.width - addTaskButton.width - addModuleButton.width - 16
+                anchors.verticalCenter: parent.verticalCenter
+                horizontalAlignment: Text.AlignRight
+                text: "Right-click to remove"
+                color: Theme.alpha(Theme.textMuted, 0.78)
+                font.family: Theme.font
+                font.pixelSize: 9
+                elide: Text.ElideRight
+            }
+
+            Row {
+                visible: root.ready && root.frozen
+                spacing: 6
+                anchors.verticalCenter: parent.verticalCenter
+                Icon { anchors.verticalCenter: parent.verticalCenter; name: "lock"; size: 13; color: Theme.textMuted }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Frozen project  ·  read-only"
+                    color: Theme.textMuted
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                }
+            }
+        }
+    }
+
+    // ---- scrollable modules + tasks ----
+
+    Flickable {
+        id: flick
+        anchors {
+            left: parent.left; right: parent.right
+            top: topArea.bottom; bottom: parent.bottom
+        }
+        clip: true
+        contentWidth: width
+        contentHeight: listColumn.height
+        flickableDirection: Flickable.VerticalFlick
+        boundsBehavior: Flickable.StopAtBounds
+
+        Column {
+            id: listColumn
+            x: 14
+            y: 4
+            width: flick.width - 28
+            spacing: 7
+
+            Item {
+                visible: root.ready && root.submodules.length > 0
+                width: listColumn.width
+                height: visible ? 24 : 0
+                SectionHeader {
+                    anchors.fill: parent
+                    label: root.isModule ? "SUBMODULES" : "MODULES"
+                    count: root.submodules.length
+                }
+            }
+
+            Repeater {
+                model: root.ready ? root.submodules : []
+                delegate: ModuleCard {
+                    moduleData: modelData
+                    projectData: root.project
+                }
+            }
+
+            Item {
+                visible: root.ready && root.tasks.length > 0
+                width: listColumn.width
+                height: visible ? (root.submodules.length > 0 ? 34 : 24) : 0
+                SectionHeader {
+                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom; bottomMargin: 4 }
+                    label: "TASKS"
+                    count: root.tasks.length
+                }
+            }
+
+            Repeater {
+                model: root.ready ? root.tasks : []
+                delegate: TaskCard {
+                    taskData: modelData
+                }
+            }
+
+            Item {
+                width: 1
+                height: !root.ready ? 0 : root.composerOpen ? 150 : 18
+                Behavior on height { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+            }
+        }
+    }
+
+    // ---- empty project / module state ----
+
+    Rectangle {
+        id: emptyState
+        visible: opacity > 0.01
+        opacity: root.ready && !root.hasContent && !root.composerOpen ? 1 : 0
+        scale: opacity > 0.01 ? 1 : 0.96
+        x: (parent.width - width) / 2
+        y: topArea.height + Math.max(0, (parent.height - topArea.height - height) / 2) - 10
+        width: 284
+        height: 176
+        radius: 18
+        color: Theme.alpha(Theme.text, 0.045)
+        border.width: 1
+        border.color: Theme.alpha(Theme.text, 0.09)
+
+        Behavior on opacity { NumberAnimation { duration: 220 } }
+        Behavior on scale { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+
+        Rectangle {
+            id: emptyTile
+            anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 20 }
+            width: 42; height: 42; radius: 13
+            color: SchedulerUtils.colorAlpha(root.tint, 0.16)
+            Icon { anchors.centerIn: parent; name: "list"; size: 20; color: SchedulerUtils.lighten(root.tint, 0.2) }
+        }
+        Text {
+            anchors { left: parent.left; right: parent.right; top: emptyTile.bottom; topMargin: 11 }
+            horizontalAlignment: Text.AlignHCenter
+            text: root.isModule ? "This module is empty" : "This project is empty"
+            color: Theme.text
+            font.family: Theme.font
+            font.pixelSize: 12
+            font.weight: Font.DemiBold
+        }
+        Text {
+            anchors { left: parent.left; right: parent.right; top: emptyTile.bottom; topMargin: 30; leftMargin: 24; rightMargin: 24 }
+            horizontalAlignment: Text.AlignHCenter
+            text: root.frozen
+                ? "Frozen projects are read-only."
+                : root.isModule ? "Add a task or a submodule inside it." : "Add a task or a module to get started."
+            color: Theme.textMuted
+            font.family: Theme.font
+            font.pixelSize: 10
+            wrapMode: Text.WordWrap
+        }
+        Rectangle {
+            visible: root.ready && !root.frozen
+            anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 16 }
+            width: 112; height: 30; radius: 10
+            color: emptyAddMouse.containsMouse ? "#2A93FF" : Theme.accent
+            scale: emptyAddMouse.pressed ? 0.96 : 1
+            Behavior on color { ColorAnimation { duration: 120 } }
+            Behavior on scale { NumberAnimation { duration: 90 } }
+            Row {
+                anchors.centerIn: parent
+                spacing: 5
+                Icon { anchors.verticalCenter: parent.verticalCenter; name: "plus"; size: 12; color: "#FFFFFF" }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Add task"
+                    color: "#FFFFFF"
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                }
+            }
+            MouseArea {
+                id: emptyAddMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.openComposer("task")
+            }
+        }
+    }
+
+    // ---- loading / missing project state ----
+
+    Item {
+        visible: opacity > 0.01
+        opacity: root.ready ? 0 : 1
+        anchors.fill: parent
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+
+        Icon {
+            id: loadingIcon
+            anchors { horizontalCenter: parent.horizontalCenter; verticalCenter: parent.verticalCenter; verticalCenterOffset: -16 }
+            name: SchedulerData.loaded && !root.project ? "note" : "spinner"
+            size: 24
+            color: Theme.textMuted
+            RotationAnimator on rotation {
+                from: 0; to: 360
+                duration: 900
+                loops: Animation.Infinite
+                running: loadingIcon.name === "spinner" && parent.visible
+            }
+        }
+        Text {
+            anchors { left: parent.left; right: parent.right; top: loadingIcon.bottom; topMargin: 12 }
+            horizontalAlignment: Text.AlignHCenter
+            text: SchedulerData.loaded && !root.project ? "Project not found" : "Opening project…"
+            color: Theme.textMuted
+            font.family: Theme.font
+            font.pixelSize: 11
+        }
+    }
+
+    // ---- transient action error (e.g. right-click remove on a frozen project) ----
+
+    Rectangle {
+        id: actionToast
+        z: 26
+        visible: opacity > 0.01
+        opacity: root.pageActive && SchedulerData.actionError !== "" && !root.composerOpen ? 1 : 0
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 14 }
+        width: toastRow.implicitWidth + 28
+        height: 32
+        radius: 10
+        color: "#F22C2C2E"
+        border.width: 1
+        border.color: Theme.alpha(Theme.critical, 0.5)
+
+        Behavior on opacity { NumberAnimation { duration: 160 } }
+
+        Row {
+            id: toastRow
+            anchors.centerIn: parent
+            spacing: 7
+            Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                name: "close"
+                size: 9
+                strokeWidth: 2.4
+                color: Theme.critical
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: SchedulerData.actionError
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+            }
+        }
+    }
+
+    Timer {
+        id: actionToastTimer
+        interval: 2800
+        onTriggered: if (!root.composerOpen) SchedulerData.actionError = ""
+    }
+
+    Connections {
+        target: SchedulerData
+        function onActionErrorChanged() {
+            if (root.pageActive && SchedulerData.actionError !== "" && !root.composerOpen)
+                actionToastTimer.restart()
+        }
+    }
+
+    // ---- inline composer sheet, slides up over the list ----
+
+    Rectangle {
+        id: composer
+        z: 30
+        x: 12
+        width: parent.width - 24
+        height: 132
+        radius: 16
+        color: "#FF1C1C1E"
+        border.width: 1
+        border.color: root.composerOpen
+            ? SchedulerUtils.colorAlpha(root.tint, 0.6)
+            : Theme.alpha(Theme.text, 0.1)
+        opacity: root.composerOpen ? 1 : 0
+        visible: opacity > 0.005
+        y: parent.height - height - 12 + (root.composerOpen ? 0 : height + 24)
+
+        Behavior on y { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Behavior on border.color { ColorAnimation { duration: 150 } }
+
+        // header
+        Row {
+            anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 14; rightMargin: 10; topMargin: 11 }
+            height: 22
+            spacing: 6
+
+            Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                name: root.composerMode === "module" ? "folder" : "plus"
+                size: 13
+                strokeWidth: 2.1
+                color: SchedulerUtils.lighten(root.tint, 0.25)
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - 38
+                text: (root.composerMode === "module"
+                    ? (root.isModule ? "New submodule in  " : "New module in  ")
+                    : "New task in  ") + root.targetName
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+            }
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 24; height: 24; radius: 8
+                color: closeComposerMouse.containsMouse ? Theme.surfaceHover : "transparent"
+                Behavior on color { ColorAnimation { duration: 110 } }
+                Icon {
+                    anchors.centerIn: parent
+                    name: "close"
+                    size: 12
+                    strokeWidth: 2.2
+                    color: Theme.textMuted
+                }
+                MouseArea {
+                    id: closeComposerMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.closeComposer()
+                }
+            }
+        }
+
+        // name field
+        Rectangle {
+            id: composerField
+            anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 14; rightMargin: 14; topMargin: 42 }
+            height: 36
+            radius: 10
+            color: Theme.surface
+            border.width: 1
+            border.color: SchedulerData.actionError !== "" ? Theme.critical
+                : composerName.activeFocus ? SchedulerUtils.lighten(root.tint, 0.1) : Theme.alpha(Theme.text, 0.1)
+            Behavior on border.color { ColorAnimation { duration: 120 } }
+
+            TextInput {
+                id: composerName
+                anchors { fill: parent; leftMargin: 11; rightMargin: 11 }
+                verticalAlignment: TextInput.AlignVCenter
+                color: Theme.text
+                selectionColor: Theme.accent
+                selectedTextColor: Theme.text
+                font.family: Theme.font
+                font.pixelSize: 12
+                maximumLength: 160
+                selectByMouse: true
+                clip: true
+                onActiveFocusChanged: root.syncTyping()
+
+                Keys.onReturnPressed: root.submitComposer()
+                Keys.onEnterPressed: root.submitComposer()
+                Keys.onEscapePressed: root.closeComposer()
+            }
+            Text {
+                anchors { left: parent.left; leftMargin: 11; verticalCenter: parent.verticalCenter }
+                visible: composerName.text === "" && composerName.preeditText === ""
+                text: root.composerMode === "module" ? "Module name…" : "Task name…"
+                color: Theme.alpha(Theme.textMuted, 0.7)
+                font.family: Theme.font
+                font.pixelSize: 12
+            }
+        }
+
+        // footer: task duration chips + submit
+        Item {
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 14; rightMargin: 14; bottomMargin: 12 }
+            height: 30
+
+            Row {
+                visible: root.composerMode === "task" && SchedulerData.actionError === ""
+                anchors { left: parent.left; verticalCenter: parent.verticalCenter }
+                spacing: 4
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Duration"
+                    color: Theme.textMuted
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                }
+                Item { width: 3; height: 1 }
+                Repeater {
+                    model: root.durationChoices
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool selected: root.composerDuration === modelData.value
+                        width: 35; height: 25; radius: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: selected ? Theme.alpha(Theme.accent, 0.24)
+                            : chipMouse.containsMouse ? Theme.surfaceHover : Theme.surface
+                        border.width: 1
+                        border.color: selected ? Theme.alpha(Theme.accent, 0.55) : Theme.alpha(Theme.text, 0.07)
+                        Behavior on color { ColorAnimation { duration: 110 } }
+                        Text {
+                            anchors.centerIn: parent
+                            text: modelData.label
+                            color: selected ? Theme.text : Theme.textMuted
+                            font.family: Theme.font
+                            font.pixelSize: 9
+                            font.weight: selected ? Font.DemiBold : Font.Normal
+                        }
+                        MouseArea {
+                            id: chipMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.composerDuration = modelData.value
+                        }
+                    }
+                }
+            }
+
+            // A failed write keeps the composer open, with the reason in
+            // place of the duration chips so it can't be missed.
+            Text {
+                visible: SchedulerData.actionError !== ""
+                anchors { left: parent.left; right: composerSubmit.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
+                text: SchedulerData.actionError
+                color: Theme.critical
+                font.family: Theme.font
+                font.pixelSize: 10
+                elide: Text.ElideRight
+            }
+
+            Rectangle {
+                id: composerSubmit
+                anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                width: 78; height: 30; radius: 10
+                enabled: composerName.text.trim() !== "" && !root.composerSubmitting
+                opacity: enabled ? 1 : 0.42
+                color: submitMouse.containsMouse && enabled ? "#2A93FF" : Theme.accent
+                scale: submitMouse.pressed ? 0.96 : 1
+                Behavior on color { ColorAnimation { duration: 120 } }
+                Behavior on opacity { NumberAnimation { duration: 160 } }
+                Behavior on scale { NumberAnimation { duration: 90 } }
+
+                Text {
+                    anchors.centerIn: parent
+                    text: root.composerSubmitting ? "Adding…"
+                        : root.composerMode === "module" ? "Add" : "Add task"
+                    color: "#FFFFFF"
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                }
+                MouseArea {
+                    id: submitMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: composerSubmit.enabled
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.submitComposer()
+                }
+            }
+        }
+    }
+}

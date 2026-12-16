@@ -175,10 +175,6 @@ Item {
             spacing: 6
             visible: !root.queueSelectMode
 
-            OpacityPinButton {
-                size: 32
-            }
-
             // Only shown while a saved file is playing
             IconButton {
                 visible: MediaData.localPlaying

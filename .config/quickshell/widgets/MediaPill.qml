@@ -19,6 +19,8 @@ Rectangle {
     property bool volumePulse: false
     property int direction: 1
     property real wheelRemainder: 0
+    // Left click pins the player's popup open (see PopupHost.pinClick).
+    signal clicked()
     // Set by the bar so the overlay on the same screen can find this pill.
     property string screenName: ""
 
@@ -108,7 +110,7 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+        acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
 
         onWheel: wheel => {
             const rawDelta = wheel.angleDelta.y !== 0
@@ -117,7 +119,7 @@ Rectangle {
             const steps = Math.trunc(root.wheelRemainder / 120)
             if (steps !== 0) {
                 root.wheelRemainder -= steps * 120
-                MediaData.changeVolume(-steps * 0.05)
+                MediaData.changeVolume(steps * 0.05)
             }
             wheel.accepted = true
         }
@@ -125,8 +127,10 @@ Rectangle {
         onClicked: mouse => {
             if (mouse.button === Qt.MiddleButton)
                 MediaData.next()
-            else
+            else if (mouse.button === Qt.RightButton)
                 MediaData.toggle()
+            else
+                root.clicked()
         }
     }
 }

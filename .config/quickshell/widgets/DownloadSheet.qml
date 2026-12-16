@@ -1,3 +1,4 @@
+import Quickshell
 import QtQuick
 import ".."
 
@@ -56,7 +57,7 @@ Rectangle {
         height: 36
 
         Column {
-            anchors { left: parent.left; right: pin.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
+            anchors { left: parent.left; right: close.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
             spacing: 3
 
             Text {
@@ -72,12 +73,6 @@ Rectangle {
                 text: MediaData.title
                 font.family: MediaData.fontFor(text)
             }
-        }
-
-        OpacityPinButton {
-            id: pin
-            anchors { right: close.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
-            size: 32
         }
 
         IconButton {
@@ -351,9 +346,36 @@ Rectangle {
                 wrapMode: Text.Wrap
             }
 
-            // Read-only text remains selectable; use Ctrl+C or the context menu to copy.
+            // Read-only text is selectable, and whatever gets highlighted is copied
+            // to the clipboard automatically. The popup is a layer-shell surface
+            // that may not hold keyboard focus, so wl-copy is used instead of
+            // TextEdit.copy().
             TextEdit {
                 id: statusDescription
+
+                property string lastCopied: ""
+
+                // Wait until the drag settles so one selection means one copy.
+                Timer {
+                    id: copyTimer
+                    interval: 200
+                    onTriggered: {
+                        const picked = statusDescription.selectedText
+                        if (picked !== "" && picked !== statusDescription.lastCopied) {
+                            statusDescription.lastCopied = picked
+                            Quickshell.execDetached(["wl-copy", "--", picked])
+                        }
+                    }
+                }
+
+                onSelectedTextChanged: {
+                    if (selectedText !== "")
+                        copyTimer.restart()
+                    else
+                        // Allow the same words to be copied again after deselecting.
+                        lastCopied = ""
+                }
+
                 width: parent.width
                 height: Math.max(14, contentHeight)
                 text: MediaData.downloadStatusText(root.job)

@@ -25,28 +25,84 @@ PanelWindow {
     property string shown: "weather"
 
     readonly property bool open: target !== ""
-    readonly property alias hovered: hover.hovered
+    // The pointer is on the card.
+    readonly property bool hovered: hover.hovered
     // The reminder card is being typed into: keep the popup open even if the
     // pointer has left it.
     readonly property bool holdOpen: open && (shown === "reminder" && reminderCard.typing
-        || shown === "network" && networkCard.typing)
+        || shown === "network" && networkCard.typing
+        || shown === "scheduler" && schedulerCard.typing
+        || shown === "vpn" && vpnCard.typing)
     // Bluetooth's device context menu is a separate native PopupWindow, so
     // hovering it does not count as hovering this window. Keep the shared
     // popup alive for as long as that menu is open.
     readonly property bool bluetoothMenuOpen:
         shown === "bluetooth" && bluetoothCard.contextDevice !== null
-    // The pinned player stays on screen after the pointer leaves. It dims
-    // rather than closing, and becomes fully visible again on hover.
-    property bool triggerHovered: false
-    readonly property bool playerHighlighted: hovered || triggerHovered
+    // Every card is pinned the same way: click its icon in the bar (click
+    // again to let go). A small pin on the icon shows which card is pinned.
+    // A pinned card stays open when the pointer leaves, and comes back after
+    // a visit to another icon. Only one card fits the shared surface, so
+    // pinning another lets go of the first. The player's pin is the saved one;
+    // every other pin lasts until the shell restarts.
+    property string pinnedOther: ""
+    readonly property string pinned: MediaData.popupPinned ? "media" : pinnedOther
+
+    function isPinned(name) {
+        return name !== "" && pinned === name
+    }
+
+    function unpinAll() {
+        pinnedOther = ""
+        if (MediaData.popupPinned)
+            MediaData.togglePopupPinned()
+    }
+
+    function togglePin(name) {
+        if (name === "")
+            return
+        const was = isPinned(name)
+        unpinAll()
+        if (was)
+            return
+        if (name === "media")
+            MediaData.togglePopupPinned()
+        else
+            pinnedOther = name
+    }
+
+    // A click on a trigger in the bar: pin its card (or let go if it is the
+    // pinned one), and show it right away.
+    function pinClick(name) {
+        togglePin(name)
+        if (isPinned(name))
+            target = name
+    }
+
+    // Close the card for good: Escape, Cancel, the close buttons.
+    function dismiss() {
+        if (isPinned(shown))
+            unpinAll()
+        target = ""
+    }
+
+    // Pinning the player (from the bar) replaces any other pin.
+    Connections {
+        target: MediaData
+        function onPopupPinnedChanged() {
+            if (MediaData.popupPinned)
+                root.pinnedOther = ""
+        }
+    }
 
     readonly property int cardWidth: 448
     readonly property int networkWidth: 400
+    readonly property int vpnWidth: 400
     readonly property int monitorWidth: 340
     readonly property int systemWidth: 360
     readonly property int bluetoothWidth: 340
     readonly property int powerWidth: 392
     readonly property int utilityWidth: 340
+    readonly property int schedulerWidth: 424
 
     // Every popup has its own horizontal anchor, expressed as an X coordinate
     // in the screen-sized host window. Anchors are supplied by Bar.qml from
@@ -63,21 +119,26 @@ PanelWindow {
     property real bluetoothAnchorX: 0
     property real powerAnchorX: 0
     property real networkAnchorX: 0
+    property real vpnAnchorX: 0
+    property real schedulerAnchorX: 0
 
     readonly property int frameWidth: widthOf(shown)
 
     function widthOf(name) {
         return name === "network" ? networkWidth
+            : name === "vpn" ? vpnWidth
             : name === "monitor" ? monitorWidth
             : name === "system" ? systemWidth
             : name === "bluetooth" ? bluetoothWidth
             : name === "power" ? powerWidth
+            : name === "scheduler" ? schedulerWidth
             : name === "reminder" || name === "notification" ? utilityWidth
             : cardWidth
     }
 
     function anchorXOf(name) {
         return name === "network" ? networkAnchorX
+            : name === "vpn" ? vpnAnchorX
             : name === "weather" ? weatherAnchorX
             : name === "calendar" ? calendarAnchorX
             : name === "clock" ? clockAnchorX
@@ -88,6 +149,7 @@ PanelWindow {
             : name === "system" ? systemAnchorX
             : name === "bluetooth" ? bluetoothAnchorX
             : name === "power" ? powerAnchorX
+            : name === "scheduler" ? schedulerAnchorX
             : weatherAnchorX
     }
 
@@ -98,6 +160,7 @@ PanelWindow {
 
     readonly property real frameHeight: Math.ceil(
         shown === "network" ? networkCard.implicitHeight
+        : shown === "vpn" ? vpnCard.implicitHeight
         : shown === "calendar" ? calendar.implicitHeight
         : shown === "clock" ? worldClock.implicitHeight
         : shown === "media" ? media.implicitHeight
@@ -107,6 +170,7 @@ PanelWindow {
         : shown === "power" ? powerCard.implicitHeight
         : shown === "reminder" ? reminderCard.implicitHeight
         : shown === "notification" ? notificationCard.implicitHeight
+        : shown === "scheduler" ? schedulerCard.implicitHeight
         : weather.implicitHeight)
 
     // A single shared frame handles every transition. Updating `shown`
@@ -125,6 +189,8 @@ PanelWindow {
         // world clock on its list of cities.
         if (name === "network")
             networkCard.reset()
+        else if (name === "vpn")
+            vpnCard.reset()
         else if (name === "calendar")
             calendar.resetMonth()
         // The world clock resets through activeChanged. Its active state is
@@ -146,6 +212,8 @@ PanelWindow {
             reminderCard.reset()
         else if (name === "notification")
             notificationCard.reset()
+        else if (name === "scheduler")
+            schedulerCard.reset()
 
         shown = name
     }
@@ -167,7 +235,8 @@ PanelWindow {
         media.implicitHeight, monitorCard.windowHeight,
         systemCard.implicitHeight, bluetoothCard.windowHeight,
         powerCard.windowHeight, reminderCard.windowHeight,
-        notificationCard.implicitHeight, networkCard.implicitHeight))
+        notificationCard.implicitHeight, networkCard.implicitHeight,
+        schedulerCard.implicitHeight, vpnCard.implicitHeight)) + 10
 
     color: "transparent"
 
@@ -185,7 +254,8 @@ PanelWindow {
     // never on hover.
     // The reminder card needs it for its text boxes too, again only on click.
     WlrLayershell.keyboardFocus: open && (worldClock.editing >= 0 || weather.choosing || media.searching
-        || powerCard.editing || shown === "reminder" || shown === "network")
+        || powerCard.editing || shown === "reminder" || shown === "network"
+        || shown === "scheduler" || shown === "vpn")
         ? WlrKeyboardFocus.OnDemand
         : WlrKeyboardFocus.None
 
@@ -220,10 +290,7 @@ PanelWindow {
             NumberAnimation { duration: 320; easing.type: Easing.OutCubic }
         }
 
-        opacity: root.open
-            ? (MediaData.popupPinned && !root.playerHighlighted
-                ? MediaData.popupOpacity / 100 : 1)
-            : 0
+        opacity: root.open ? 1 : 0
 
         Behavior on opacity {
             NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
@@ -406,7 +473,7 @@ PanelWindow {
             }
 
             // Escape, Cancel, the close button and adding a reminder.
-            onCloseRequested: root.target = ""
+            onCloseRequested: root.dismiss()
         }
 
         NotificationCard {
@@ -441,7 +508,42 @@ PanelWindow {
                 NumberAnimation { duration: 220; easing.type: Easing.InOutQuad }
             }
 
-            onCloseRequested: root.target = ""
+            onCloseRequested: root.dismiss()
+        }
+
+        SchedulerCard {
+            id: schedulerCard
+            z: root.shown === "scheduler" ? 2 : 0
+            width: root.schedulerWidth
+            height: implicitHeight
+
+            active: root.open && root.shown === "scheduler"
+            opacity: root.shown === "scheduler" ? 1 : 0
+            visible: opacity > 0.01
+
+            Behavior on opacity {
+                NumberAnimation { duration: 220; easing.type: Easing.InOutQuad }
+            }
+
+            onCloseRequested: root.dismiss()
+        }
+
+        VpnCard {
+            id: vpnCard
+            z: root.shown === "vpn" ? 2 : 0
+            width: root.vpnWidth
+            height: implicitHeight
+            color: "transparent"
+
+            active: root.open && root.shown === "vpn"
+            opacity: root.shown === "vpn" ? 1 : 0
+            visible: opacity > 0.01
+
+            Behavior on opacity {
+                NumberAnimation { duration: 220; easing.type: Easing.InOutQuad }
+            }
+
+            onCloseRequested: root.dismiss()
         }
 
         // Border on top, so content never covers it.

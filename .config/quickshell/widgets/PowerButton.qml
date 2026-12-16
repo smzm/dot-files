@@ -8,6 +8,8 @@ Rectangle {
     id: root
 
     readonly property alias hovered: mouse.containsMouse
+    // A click pins the popup open (see PopupHost.pinClick).
+    signal clicked()
 
     implicitWidth: 30
     implicitHeight: 26
@@ -33,5 +35,7 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
+        acceptedButtons: Qt.LeftButton
+        onClicked: root.clicked()
     }
 }
