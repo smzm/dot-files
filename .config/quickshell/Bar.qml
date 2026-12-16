@@ -96,6 +96,7 @@ PanelWindow {
         systemAnchorX: systemBtn.x + systemBtn.width / 2
         bluetoothAnchorX: bluetoothBtn.x + bluetoothBtn.width / 2
         powerAnchorX: powerBtn.x + powerBtn.width / 2
+        networkAnchorX: networkBtn.x + networkBtn.width / 2
     }
 
     // Which trigger the cursor is on: the time opens the world clock, the
@@ -108,6 +109,7 @@ PanelWindow {
         : weather.hovered ? "weather"
         : foldTools.reminderHovered ? "reminder"
         : foldTools.notifyHovered ? "notification"
+        : networkBtn.hovered ? "network"
         : monitorBtn.hovered ? "monitor"
         : systemBtn.hovered ? "system"
         : bluetoothBtn.hovered ? "bluetooth"
@@ -159,6 +161,25 @@ PanelWindow {
     Component.onCompleted: {
         if (MediaData.popupPinned)
             popup.target = "media"
+    }
+
+    // Internet group: network manager and VPN, set apart from the system group.
+    NetworkButton {
+        id: networkBtn
+        anchors {
+            right: vpnBtn.left
+            rightMargin: 8
+            verticalCenter: parent.verticalCenter
+        }
+    }
+
+    VpnButton {
+        id: vpnBtn
+        anchors {
+            right: systemBtn.left
+            rightMargin: 26
+            verticalCenter: parent.verticalCenter
+        }
     }
 
     // Right side: system stats, Bluetooth, the monitor settings, the tray,

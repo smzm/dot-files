@@ -8,6 +8,8 @@ Rectangle {
 
     property var model: []
     property string current: ""
+    // How long the highlight takes to slide to the picked segment.
+    property int slideDuration: 200
     signal picked(string id)
 
     readonly property int index: Math.max(0, model.findIndex(m => m.id === current))
@@ -26,7 +28,7 @@ Rectangle {
         antialiasing: true
         color: "#2EFFFFFF"
 
-        Behavior on x { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+        Behavior on x { NumberAnimation { duration: root.slideDuration; easing.type: Easing.OutCubic } }
     }
 
     Row {

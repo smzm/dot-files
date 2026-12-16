@@ -10,7 +10,12 @@ import "widgets/Cities.js" as Cities
 Singleton {
     id: root
 
-    readonly property int count: 4
+    // The world clock shows the home city plus the saved cities, at most
+    // `maxCities` rows in all. Saved cities can be added and removed freely
+    // between none and `maxZones`.
+    readonly property int maxCities: 6
+    readonly property int maxZones: maxCities - 1
+    // First-run cities, used only until the file says otherwise.
     readonly property var defaults: [
         "Europe/London|London", "America/New_York|New York",
         "Asia/Dubai|Dubai", "Asia/Tokyo|Tokyo"
@@ -21,14 +26,16 @@ Singleton {
     property string systemZoneId: ""
     property bool settingsReady: false
 
-    // Always exactly `count` saved cities, whatever the file holds.
+    // The saved cities, in order: empty and repeated entries are dropped and
+    // the list is cut at `maxZones`. It may be empty.
     readonly property var zones: {
         const saved = adapter.cities
         const out = []
 
-        for (let i = 0; i < root.count; i++) {
-            const spec = saved && i < saved.length ? ("" + saved[i]).trim() : ""
-            out.push(spec !== "" ? spec : root.defaults[i])
+        for (let i = 0; saved && i < saved.length && out.length < root.maxZones; i++) {
+            const spec = ("" + saved[i]).trim()
+            if (spec !== "" && out.indexOf(spec) < 0)
+                out.push(spec)
         }
 
         return out
@@ -49,8 +56,26 @@ Singleton {
                 ? Cities.specOf(Cities.find(root.systemZoneId)) : "")
 
     function setZone(index, spec) {
+        if (index < 0 || index >= root.zones.length)
+            return
         const next = root.zones.slice()
         next[index] = spec
+        adapter.cities = next
+    }
+
+    // Add a city at the end. Ignored when the list is full or already has it.
+    function addZone(spec) {
+        if (root.zones.length >= root.maxZones || root.zones.indexOf(spec) >= 0)
+            return
+        adapter.cities = root.zones.concat([spec])
+    }
+
+    // Remove the city at `index` (0 = the first saved city, not the home row).
+    function removeZone(index) {
+        if (index < 0 || index >= root.zones.length)
+            return
+        const next = root.zones.slice()
+        next.splice(index, 1)
         adapter.cities = next
     }
 

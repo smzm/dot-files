@@ -89,7 +89,7 @@ Item {
         property string glyph: ""
         signal step()
 
-        implicitWidth: 18
+        implicitWidth: 16
         implicitHeight: 28
 
         Text {
@@ -143,7 +143,7 @@ Item {
         signal typed(int number)
         signal stepped(int minutes)
 
-        implicitWidth: 74
+        implicitWidth: 66
         implicitHeight: 30
         radius: 9
         color: Theme.bg
@@ -164,7 +164,7 @@ Item {
             TextInput {
                 id: input
 
-                width: 22
+                width: 20
                 height: 28
                 horizontalAlignment: TextInput.AlignHCenter
                 verticalAlignment: TextInput.AlignVCenter
@@ -226,7 +226,7 @@ Item {
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter
-                width: 10
+                width: 9
                 text: box.unit
                 color: Theme.textMuted
                 font.family: Theme.font
@@ -254,7 +254,7 @@ Item {
         id: layout
 
         anchors.fill: parent
-        spacing: 6
+        spacing: 5
 
         NumberBox {
             id: hoursBox

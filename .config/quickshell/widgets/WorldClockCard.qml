@@ -9,7 +9,9 @@ import "Sun.js" as Sun
 //
 // The first row is the user's home timezone. It is initialized from the
 // operating-system timezone on first run and can be changed by clicking it.
-// Below it are four cities the user can swap by clicking them. Each row has
+// Below it are up to five more cities (six rows in all): click one to swap it,
+// press its x to remove it, and use the + button in the header to add another.
+// Each row has
 // a day line: the daylight hours of that city, with a handle
 // at its current time, so the difference between the time zones can be seen
 // at a glance. Metrics, colors and type scale match CalendarCard and
@@ -29,13 +31,19 @@ Rectangle {
     readonly property int headerHeight: 60
     readonly property int rowHeight: 80
     readonly property int rowGap: 8
-    // The clock always displays the home timezone plus four saved cities.
-    // Keep this fixed instead of routing the five rows through a Repeater.
-    readonly property int rowCount: 5
+    // Rows shown: the home timezone plus the saved cities (at most
+    // CityStore.maxCities). The rows themselves are a fixed set of six
+    // instances, of which the first `rowCount` are visible, instead of a
+    // Repeater.
+    readonly property int rowCount: 1 + card.zones.length
+    readonly property bool canAdd: card.zones.length < CityStore.maxZones
     readonly property int rowsHeight: rowCount * rowHeight + (rowCount - 1) * rowGap
-    // List and picker fill the same space, so the popup keeps one height
-    // while switching between them.
-    readonly property int viewHeight: headerHeight + sectionGap + rowsHeight
+    readonly property int listHeight: headerHeight + sectionGap + rowsHeight
+    // The picker needs room for its search box and a scrolling list, so it is
+    // never shorter than a five-row list.
+    readonly property int pickerHeight: headerHeight + sectionGap + 5 * rowHeight + 4 * rowGap
+    readonly property int viewHeight: card.editing >= 0
+        ? Math.max(card.listHeight, card.pickerHeight) : card.listHeight
 
     implicitWidth: 448
     implicitHeight: viewHeight + 2 * padding
@@ -45,7 +53,11 @@ Rectangle {
     border.color: Theme.border
 
     // ---- state ----
-    // Slot being replaced (0-3), or -1 while showing the list.
+    // What the picker is for: the saved city being replaced (0 and up), the
+    // home timezone (homeSlot), a new city (addSlot), or -1 while showing the
+    // list.
+    readonly property int homeSlot: 1000
+    readonly property int addSlot: 1001
     property int editing: -1
 
     // A temporary time preview driven by the home-row day-line handle. This
@@ -57,7 +69,7 @@ Rectangle {
         card.previewActive ? card.previewTimestamp : card.today.getTime())
 
     // Zone id -> { offset: minutes from UTC, abbr: "CET" }. The first
-    // entry is the editable home timezone; the rest are the four world cities.
+    // entry is the editable home timezone; the rest are the saved cities.
     property var offsets: ({})
     property bool refreshPending: false
 
@@ -173,8 +185,10 @@ Rectangle {
     }
 
     function choose(city) {
-        if (card.editing === 4)
+        if (card.editing === card.homeSlot)
             CityStore.setHomeCity(Cities.specOf(city))
+        else if (card.editing === card.addSlot)
+            CityStore.addZone(Cities.specOf(city))
         else if (card.editing >= 0)
             CityStore.setZone(card.editing, Cities.specOf(city))
 
@@ -452,6 +466,20 @@ Rectangle {
             ColorAnimation { duration: 100 }
         }
 
+        // A row that appears (a city was added) fades in.
+        onVisibleChanged: if (visible) appear.restart()
+
+        NumberAnimation {
+            id: appear
+
+            target: row
+            property: "opacity"
+            from: 0
+            to: 1
+            duration: 320
+            easing.type: Easing.OutCubic
+        }
+
         Column {
             anchors {
                 left: parent.left
@@ -500,9 +528,11 @@ Rectangle {
         Column {
             id: timeColumn
 
+            // The right edge keeps a column free for the remove button (or the
+            // home mark), so the times line up on every row.
             anchors {
                 right: parent.right
-                rightMargin: 16
+                rightMargin: 16 + 30
                 top: parent.top
                 topMargin: 9
             }
@@ -535,14 +565,63 @@ Rectangle {
             onTimeRequested: fraction => card.setHomeTimeFraction(fraction)
         }
 
-        // Every row is clickable: the first edits the home timezone.
+        // Every row is clickable: the first edits the home timezone, the
+        // others swap their city.
         MouseArea {
             id: rowArea
 
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: card.editing = row.info.isLocal ? 4 : row.rowIndex - 1
+            onClicked: card.editing = row.info.isLocal ? card.homeSlot : row.rowIndex - 1
+        }
+
+        // Home mark: the first row is always there and cannot be removed.
+        Icon {
+            visible: row.info.isLocal
+            anchors { right: parent.right; rightMargin: 19; top: parent.top; topMargin: 18 }
+            name: "pin"
+            size: 14
+            strokeWidth: 2
+            color: Theme.textMuted
+            opacity: 0.55
+        }
+
+        // Remove this city. Quiet until the row is hovered.
+        Rectangle {
+            id: removeButton
+
+            visible: !row.info.isLocal
+            z: 3
+            anchors { right: parent.right; rightMargin: 12; top: parent.top; topMargin: 12 }
+            width: 26
+            height: 26
+            radius: 13
+            color: removeArea.pressed ? Qt.rgba(1, 0.27, 0.23, 0.3)
+                : removeArea.containsMouse ? Qt.rgba(1, 0.27, 0.23, 0.18) : "transparent"
+            opacity: (rowArea.containsMouse || removeArea.containsMouse) ? 1 : 0.4
+
+            Behavior on color { ColorAnimation { duration: 140 } }
+            Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+
+            Icon {
+                anchors.centerIn: parent
+                name: "close"
+                size: 12
+                strokeWidth: 2.2
+                color: removeArea.containsMouse ? Theme.critical : Theme.textMuted
+
+                Behavior on color { ColorAnimation { duration: 140 } }
+            }
+
+            MouseArea {
+                id: removeArea
+
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: CityStore.removeZone(row.rowIndex - 1)
+            }
         }
     }
 
@@ -563,10 +642,51 @@ Rectangle {
                 width: parent.width
                 height: card.headerHeight
 
+                // Add a city: a small round button. Dimmed while all six
+                // time zones are in use.
+                Rectangle {
+                    id: addButton
+
+                    anchors { right: parent.right; top: parent.top; topMargin: 2 }
+                    width: 32
+                    height: 32
+                    radius: 16
+                    opacity: card.canAdd ? 1 : 0.35
+                    color: !card.canAdd ? Theme.surface
+                        : addArea.pressed ? Qt.rgba(0.04, 0.52, 1, 0.34)
+                        : addArea.containsMouse ? Qt.rgba(0.04, 0.52, 1, 0.24)
+                        : Theme.surface
+
+                    Behavior on color { ColorAnimation { duration: 160 } }
+                    Behavior on opacity { NumberAnimation { duration: 200 } }
+
+                    Icon {
+                        anchors.centerIn: parent
+                        name: "plus"
+                        size: 16
+                        strokeWidth: 2.2
+                        color: card.canAdd && addArea.containsMouse ? Theme.accent : Theme.text
+                        rotation: card.canAdd && addArea.containsMouse ? 90 : 0
+
+                        Behavior on color { ColorAnimation { duration: 160 } }
+                        Behavior on rotation { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+                    }
+
+                    MouseArea {
+                        id: addArea
+
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: card.canAdd ? Qt.PointingHandCursor : Qt.ForbiddenCursor
+                        onClicked: if (card.canAdd) card.editing = card.addSlot
+                    }
+                }
+
                 Column {
                     anchors {
                         left: parent.left
-                        right: parent.right
+                        right: addButton.left
+                        rightMargin: 12
                         verticalCenter: parent.verticalCenter
                     }
                     spacing: 4
@@ -609,43 +729,57 @@ Rectangle {
                 width: parent.width
                 spacing: card.rowGap
 
-                // These five rows are fixed. Instantiate them directly so
-                // there is no Repeater model-role/context-property handoff
-                // between the clock data and the inline CityRow component.
+                // A fixed set of six rows; only the first `rowCount` show.
+                // They are instantiated directly so there is no Repeater
+                // model-role/context-property handoff between the clock data
+                // and the inline CityRow component.
                 CityRow {
                     rowIndex: 0
                     info: card.rowInfo(0)
                 }
                 CityRow {
                     rowIndex: 1
+                    visible: card.rowCount > 1
                     info: card.rowInfo(1)
                 }
                 CityRow {
                     rowIndex: 2
+                    visible: card.rowCount > 2
                     info: card.rowInfo(2)
                 }
                 CityRow {
                     rowIndex: 3
+                    visible: card.rowCount > 3
                     info: card.rowInfo(3)
                 }
                 CityRow {
                     rowIndex: 4
+                    visible: card.rowCount > 4
                     info: card.rowInfo(4)
+                }
+                CityRow {
+                    rowIndex: 5
+                    visible: card.rowCount > 5
+                    info: card.rowInfo(5)
                 }
             }
         }
 
-        // ---- picker for the city being replaced ----
+        // ---- picker: replace a city, change home, or add a city ----
         CityPicker {
             width: body.width
             height: card.viewHeight
             visible: card.editing >= 0
 
-            title: card.editing === 4 ? "Home time zone" : "Choose a city"
-            subtitle: card.editing === 4
+            title: card.editing === card.homeSlot ? "Home time zone"
+                : card.editing === card.addSlot ? "Add a city" : "Choose a city"
+            subtitle: card.editing === card.homeSlot
                 ? "Currently " + card.rowInfo(0).name
+                : card.editing === card.addSlot
+                ? card.rowCount + " of " + CityStore.maxCities + " time zones in use"
                 : card.editing >= 0 ? "Replacing " + card.rowInfo(card.editing + 1).name : ""
-            currentSpec: card.editing === 4 ? card.homeCitySpec
+            currentSpec: card.editing === card.homeSlot ? card.homeCitySpec
+                : card.editing === card.addSlot ? ""
                 : card.editing >= 0 ? card.zones[card.editing] : ""
             takenSpecs: card.zones.map(z => Cities.specOf(Cities.find(z)))
                 .concat([Cities.specOf(Cities.find(card.homeCitySpec))])

@@ -23,6 +23,22 @@ Singleton {
     readonly property color warning: "#FFD60A"
     readonly property color critical: "#FF453A"
 
+    // Network gradients: calm (teal to indigo), warning (peach to rose),
+    // critical (coral to wine). tint(level, t) picks a point along one.
+    readonly property var tones: [["#67E8CF", "#6D7DF5"], ["#FFC3A0", "#D9689E"], ["#FF8A9B", "#A8285C"]]
+    function tint(level, t) {
+        const a = Qt.color(tones[level][0]), b = Qt.color(tones[level][1])
+        return Qt.rgba(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1)
+    }
+
+    // Upload colours (pink to violet) pair with the teal-indigo of download.
+    readonly property color upFrom: "#F0ABFC"
+    readonly property color upTo: "#8B5CF6"
+    function alpha(c, a) {
+        const k = Qt.color(c)
+        return Qt.rgba(k.r, k.g, k.b, a)
+    }
+
     // Holidays
     readonly property color holiday: "#FF6B6B"
 

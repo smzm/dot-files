@@ -5,6 +5,14 @@
 //   stroke  drawn as an outline
 //   fill    drawn solid (with a thin rounded edge so corners look soft)
 var defs = {
+    wifi: { stroke: "M3 9.5 A13 13 0 0 1 21 9.5 M6 13 A8.5 8.5 0 0 1 18 13 M9 16.5 A4.5 4.5 0 0 1 15 16.5", fill: "M13 20 A1 1 0 1 1 11 20 A1 1 0 1 1 13 20 Z" },
+    wifi2: { stroke: "M6 13 A8.5 8.5 0 0 1 18 13 M9 16.5 A4.5 4.5 0 0 1 15 16.5", fill: "M13 20 A1 1 0 1 1 11 20 A1 1 0 1 1 13 20 Z" },
+    wifi1: { stroke: "M9 16.5 A4.5 4.5 0 0 1 15 16.5", fill: "M13 20 A1 1 0 1 1 11 20 A1 1 0 1 1 13 20 Z" },
+    wifioff: { stroke: "M3 9.5 A13 13 0 0 1 21 9.5 M9 16.5 A4.5 4.5 0 0 1 15 16.5 M4 4 L20 20" },
+    ethernet: { stroke: "M4 5 H20 V16 H16 V19 H8 V16 H4 Z M8 5 V9 M12 5 V9 M16 5 V9" },
+    router: { stroke: "M4 13.5 H20 V19.5 H4 Z M16 13.5 V6 M12.5 8.5 A5 5 0 0 1 12.5 4", fill: "M8.6 16.5 A0.9 0.9 0 1 1 6.8 16.5 A0.9 0.9 0 1 1 8.6 16.5 Z" },
+    globe: { stroke: "M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12 Z M3 12 H21 M12 3 C9 6 9 18 12 21 M12 3 C15 6 15 18 12 21" },
+    shield: { stroke: "M12 3 L19.5 6 V11.5 C19.5 16.5 16.5 19.5 12 21 C7.5 19.5 4.5 16.5 4.5 11.5 V6 Z" },
     bluetooth: {
         stroke: "M6.5 7.5 L17 16.5 L12 21 V3 L17 7.5 L6.5 16.5"
     },

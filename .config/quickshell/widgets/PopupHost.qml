@@ -28,7 +28,8 @@ PanelWindow {
     readonly property alias hovered: hover.hovered
     // The reminder card is being typed into: keep the popup open even if the
     // pointer has left it.
-    readonly property bool holdOpen: open && shown === "reminder" && reminderCard.typing
+    readonly property bool holdOpen: open && (shown === "reminder" && reminderCard.typing
+        || shown === "network" && networkCard.typing)
     // Bluetooth's device context menu is a separate native PopupWindow, so
     // hovering it does not count as hovering this window. Keep the shared
     // popup alive for as long as that menu is open.
@@ -40,6 +41,7 @@ PanelWindow {
     readonly property bool playerHighlighted: hovered || triggerHovered
 
     readonly property int cardWidth: 448
+    readonly property int networkWidth: 400
     readonly property int monitorWidth: 340
     readonly property int systemWidth: 360
     readonly property int bluetoothWidth: 340
@@ -60,11 +62,13 @@ PanelWindow {
     property real systemAnchorX: 0
     property real bluetoothAnchorX: 0
     property real powerAnchorX: 0
+    property real networkAnchorX: 0
 
     readonly property int frameWidth: widthOf(shown)
 
     function widthOf(name) {
-        return name === "monitor" ? monitorWidth
+        return name === "network" ? networkWidth
+            : name === "monitor" ? monitorWidth
             : name === "system" ? systemWidth
             : name === "bluetooth" ? bluetoothWidth
             : name === "power" ? powerWidth
@@ -73,7 +77,8 @@ PanelWindow {
     }
 
     function anchorXOf(name) {
-        return name === "weather" ? weatherAnchorX
+        return name === "network" ? networkAnchorX
+            : name === "weather" ? weatherAnchorX
             : name === "calendar" ? calendarAnchorX
             : name === "clock" ? clockAnchorX
             : name === "media" ? mediaAnchorX
@@ -92,7 +97,8 @@ PanelWindow {
         Math.max(12, safeScreenWidth - frameWidth - 12)))
 
     readonly property real frameHeight: Math.ceil(
-        shown === "calendar" ? calendar.implicitHeight
+        shown === "network" ? networkCard.implicitHeight
+        : shown === "calendar" ? calendar.implicitHeight
         : shown === "clock" ? worldClock.implicitHeight
         : shown === "media" ? media.implicitHeight
         : shown === "monitor" ? monitorCard.implicitHeight
@@ -117,7 +123,9 @@ PanelWindow {
     function present(name) {
         // Opening the calendar always starts on the current month, and the
         // world clock on its list of cities.
-        if (name === "calendar")
+        if (name === "network")
+            networkCard.reset()
+        else if (name === "calendar")
             calendar.resetMonth()
         // The world clock resets through activeChanged. Its active state is
         // held through the popup fade-out, so a quick re-entry during that
@@ -159,7 +167,7 @@ PanelWindow {
         media.implicitHeight, monitorCard.windowHeight,
         systemCard.implicitHeight, bluetoothCard.windowHeight,
         powerCard.windowHeight, reminderCard.windowHeight,
-        notificationCard.implicitHeight))
+        notificationCard.implicitHeight, networkCard.implicitHeight))
 
     color: "transparent"
 
@@ -177,7 +185,7 @@ PanelWindow {
     // never on hover.
     // The reminder card needs it for its text boxes too, again only on click.
     WlrLayershell.keyboardFocus: open && (worldClock.editing >= 0 || weather.choosing || media.searching
-        || powerCard.editing || shown === "reminder")
+        || powerCard.editing || shown === "reminder" || shown === "network")
         ? WlrKeyboardFocus.OnDemand
         : WlrKeyboardFocus.None
 
@@ -416,6 +424,24 @@ PanelWindow {
             Behavior on opacity {
                 NumberAnimation { duration: 220; easing.type: Easing.InOutQuad }
             }
+        }
+
+        NetworkCard {
+            id: networkCard
+            z: root.shown === "network" ? 2 : 0
+            width: root.networkWidth
+            height: implicitHeight
+            color: "transparent"
+
+            active: root.open && root.shown === "network"
+            opacity: root.shown === "network" ? 1 : 0
+            visible: opacity > 0.01
+
+            Behavior on opacity {
+                NumberAnimation { duration: 220; easing.type: Easing.InOutQuad }
+            }
+
+            onCloseRequested: root.target = ""
         }
 
         // Border on top, so content never covers it.
