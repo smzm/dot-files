@@ -8,11 +8,9 @@ Rectangle {
     id: root
 
     readonly property alias hovered: mouse.containsMouse
-    // A single click only opens the popup (hover already does, so it is
-    // idempotent and needs no delay to wait out a double click). A double
-    // click pins the popup open, or lets it go again (PopupHost.togglePin).
+    // Left-click opens the popup; right-click pins it, or lets it go again.
     signal clicked()
-    signal doubleClicked()
+    signal rightClicked()
     // True while the popup is pinned: the icon is filled with the accent.
     property bool pinned: false
     readonly property string todayKey: SchedulerUtils.keyForOffset(0)
@@ -66,10 +64,12 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        acceptedButtons: Qt.LeftButton
-        onClicked: root.clicked()
-        // Qt sends doubleClicked instead of a second clicked, so the pair
-        // never opens twice and never pins on a single click.
-        onDoubleClicked: root.doubleClicked()
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onClicked: mouse => {
+            if (mouse.button === Qt.RightButton)
+                root.rightClicked()
+            else
+                root.clicked()
+        }
     }
 }

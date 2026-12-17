@@ -1,6 +1,7 @@
 import Quickshell
 import QtQuick
 import Quickshell.Wayland
+import Quickshell.Hyprland
 import "widgets"
 
 PanelWindow {
@@ -8,6 +9,29 @@ PanelWindow {
 
     required property var modelData
     screen: modelData
+
+    // Track fullscreen on this monitor so the media trigger and popup can
+    // yield to the fullscreen client unless the player has been pinned.
+    readonly property bool fullscreenOnThisScreen: {
+        const active = Hyprland.activeToplevel
+        if (!active)
+            return false
+
+        // Quickshell releases have exposed activeToplevel both as a native
+        // Toplevel and as a HyprlandToplevel wrapper with a `handle`.
+        const window = active.handle || active
+        if (!window || !window.fullscreen)
+            return false
+
+        const screens = window.screens
+        if (screens && screens.length > 0)
+            return screens.some(screen => screen.name === modelData.name)
+
+        // Compatibility fallback for the wrapper API, which reports its
+        // monitor directly instead of exposing Toplevel.screens.
+        const monitor = active.monitor || window.monitor
+        return !monitor || monitor.name === modelData.name
+    }
 
     // Window position and size
     anchors {
@@ -40,14 +64,17 @@ PanelWindow {
     Clock {
         id: clock
         anchors.centerIn: parent
-        onDateClicked: popup.pinClick("calendar")
-        onTimeClicked: popup.pinClick("clock")
+        onDateClicked: popup.openClick("calendar")
+        onDateRightClicked: popup.pinClick("calendar")
+        onTimeClicked: popup.openClick("clock")
+        onTimeRightClicked: popup.pinClick("clock")
     }
 
     // Weather pill, left of the clock
     Weather {
         id: weather
-        onClicked: popup.pinClick("weather")
+        onClicked: popup.openClick("weather")
+        onRightClicked: popup.pinClick("weather")
         anchors {
             right: clock.left
             rightMargin: 18
@@ -61,8 +88,10 @@ PanelWindow {
     FoldTools {
         id: foldTools
         reminderActive: popup.target === "reminder"
-        onReminderClicked: popup.pinClick("reminder")
-        onNotifyClicked: popup.pinClick("notification")
+        onReminderClicked: popup.openClick("reminder")
+        onReminderRightClicked: popup.pinClick("reminder")
+        onNotifyClicked: NotifyData.toggle()
+        onNotifyRightClicked: popup.pinClick("notification")
         anchors {
             right: weather.left
             rightMargin: 14
@@ -74,7 +103,8 @@ PanelWindow {
     MediaPill {
         id: media
         screenName: modelData.name
-        onClicked: popup.pinClick("media")
+        fullscreenActive: bar.fullscreenOnThisScreen
+        onRightClicked: popup.pinClick("media")
         anchors {
             left: clock.right
             leftMargin: 18
@@ -86,11 +116,11 @@ PanelWindow {
     // timeline and slides into its projects board.
     SchedulerButton {
         id: schedulerBtn
-        // Click opens; double-click pins (and unpins). The icon itself is
+        // Left-click opens; right-click pins (and unpins). The icon itself is
         // filled while pinned, so it has no separate pin badge.
         pinned: popup.isPinned("scheduler")
         onClicked: popup.openClick("scheduler")
-        onDoubleClicked: popup.togglePin("scheduler")
+        onRightClicked: popup.pinClick("scheduler")
         anchors {
             left: media.right
             leftMargin: 8
@@ -104,6 +134,7 @@ PanelWindow {
     PopupHost {
         id: popup
         screen: modelData
+        fullscreenActive: bar.fullscreenOnThisScreen
 
         // Every popup is centered under its own trigger. These are absolute
         // X positions inside the screen-wide PopupHost surface.
@@ -191,7 +222,8 @@ PanelWindow {
     // Internet group: network manager and VPN, set apart from the system group.
     NetworkButton {
         id: networkBtn
-        onClicked: popup.pinClick("network")
+        onClicked: popup.openClick("network")
+        onRightClicked: popup.pinClick("network")
         anchors {
             right: vpnBtn.left
             rightMargin: 8
@@ -202,7 +234,8 @@ PanelWindow {
     VpnButton {
         id: vpnBtn
         pinned: popup.isPinned("vpn")
-        onClicked: popup.pinClick("vpn")
+        onClicked: popup.openClick("vpn")
+        onRightClicked: popup.pinClick("vpn")
         anchors {
             right: systemBtn.left
             rightMargin: 26
@@ -214,7 +247,8 @@ PanelWindow {
     // then the power menu at the far edge.
     SystemButton {
         id: systemBtn
-        onClicked: popup.pinClick("system")
+        onClicked: popup.openClick("system")
+        onRightClicked: popup.pinClick("system")
         anchors {
             right: bluetoothBtn.left
             rightMargin: 8
@@ -224,7 +258,8 @@ PanelWindow {
 
     BluetoothButton {
         id: bluetoothBtn
-        onClicked: popup.pinClick("bluetooth")
+        onClicked: popup.openClick("bluetooth")
+        onRightClicked: popup.pinClick("bluetooth")
         anchors {
             right: monitorBtn.left
             rightMargin: 8
@@ -234,7 +269,8 @@ PanelWindow {
 
     MonitorButton {
         id: monitorBtn
-        onClicked: popup.pinClick("monitor")
+        onClicked: popup.openClick("monitor")
+        onRightClicked: popup.pinClick("monitor")
         screenName: modelData.name
         anchors {
             right: tray.left
@@ -255,7 +291,8 @@ PanelWindow {
 
     PowerButton {
         id: powerBtn
-        onClicked: popup.pinClick("power")
+        onClicked: popup.openClick("power")
+        onRightClicked: popup.pinClick("power")
         anchors {
             right: parent.right
             rightMargin: 12
@@ -264,9 +301,9 @@ PanelWindow {
     }
 
     // ---- pin badges ----------------------------------------------------------
-    // Every card but the scheduler is pinned open by clicking its icon. A
-    // small pin on the icon shows which one is, and clicking the pin lets go. The VPN button draws
-    // its own.
+    // Right-clicking an icon pins its card; left-clicking only opens it. The
+    // small pin is an indicator, not a separate click target. The VPN button
+    // draws its own indicator.
     component TriggerPin: PinBadge {
         required property string name
         required property Item trigger

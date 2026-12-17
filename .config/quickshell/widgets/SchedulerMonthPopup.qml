@@ -6,8 +6,8 @@ import "SchedulerUtils.js" as SchedulerUtils
 // Month picker for the scheduler card. The calendar tile in the header opens
 // it; tapping a day closes it and loads that day in the timeline.
 //
-// Calendar convention: the same as CalendarCard. The grid is Gregorian with
-// Sunday first, day keys are Gregorian "YYYY-MM-DD" (what state.json uses),
+// Calendar convention: the same as CalendarCard. The Gregorian grid follows
+// the shared first-day-of-week preference; day keys remain Gregorian "YYYY-MM-DD",
 // and Jalali day numbers appear as a small annotation only when the Jalali
 // setting is on. There is never a separate Jalali grid.
 //
@@ -54,8 +54,14 @@ Item {
     readonly property real gridHeight: 6 * cellHeight + 5 * gap
     readonly property real viewportWidth: width - 2 * panelMargin - 2 * panelPad
     readonly property real cellWidth: (viewportWidth - 6 * gap) / 7
+    readonly property var weekdayLabels: {
+        const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        const start = CityStore.firstDayOfWeek
+        return names.slice(start).concat(names.slice(0, start))
+    }
 
-    readonly property var currentCells: SchedulerUtils.monthCells(viewYear, viewMonth)
+    readonly property var currentCells: SchedulerUtils.monthCells(
+        viewYear, viewMonth, CityStore.firstDayOfWeek)
     readonly property bool viewingToday: {
         const t = SchedulerUtils.parseKey(todayKey)
         return t !== null && t.y === viewYear && t.m === viewMonth
@@ -99,6 +105,13 @@ Item {
             if (controller.overlay && controller.overlay !== root)
                 controller.overlay.close()
             controller.overlay = root
+        }
+    }
+
+    Connections {
+        target: CityStore
+        function onFirstDayOfWeekChanged() {
+            root.hoverIndex = -1
         }
     }
 
@@ -346,18 +359,20 @@ Item {
                 spacing: root.gap
 
                 Repeater {
-                    model: ["S", "M", "T", "W", "T", "F", "S"]
+                    model: root.weekdayLabels
 
                     delegate: Text {
                         required property string modelData
+                        required property int index
                         width: root.cellWidth
                         height: root.weekdayHeight
                         text: modelData
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
-                        color: Theme.textMuted
+                        color: index === 0 ? Theme.accent : Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 10
+                        font.weight: index === 0 ? Font.DemiBold : Font.Normal
                     }
                 }
             }
@@ -531,7 +546,8 @@ Item {
         required property int month
 
         readonly property bool current: year === popup.viewYear && month === popup.viewMonth
-        readonly property var cells: SchedulerUtils.monthCells(year, month)
+        readonly property var cells: SchedulerUtils.monthCells(
+            year, month, CityStore.firstDayOfWeek)
         // Re-evaluated whenever projects or the schedule change, which is
         // what keeps the dots live.
         readonly property var marks: SchedulerUtils.monthMarks(

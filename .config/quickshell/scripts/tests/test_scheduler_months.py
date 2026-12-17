@@ -56,13 +56,37 @@ class MonthHelperTests(unittest.TestCase):
 
     def test_month_cells_align_to_sunday_first_grid(self):
         # December 2026 starts on a Tuesday and has 31 days.
-        cells = run_js("U.monthCells(2026, 11)")
+        cells = run_js("U.monthCells(2026, 11, 0)")
         self.assertEqual(len(cells), 42)
         self.assertEqual([c["valid"] for c in cells[:3]], [False, False, True])
         self.assertEqual(cells[2], {"valid": True, "day": 1, "key": "2026-12-01"})
         self.assertEqual(sum(1 for c in cells if c["valid"]), 31)
         self.assertEqual(cells[32]["key"], "2026-12-31")
         self.assertFalse(cells[33]["valid"])
+
+    def test_month_cells_follow_selected_first_day_of_week(self):
+        # December 1, 2026 is Tuesday. Monday-first puts it in column 2;
+        # Tuesday-first puts it in the first column.
+        monday = run_js("U.monthCells(2026, 11, 1)")
+        self.assertEqual(monday[0], {"valid": False})
+        self.assertEqual(monday[1], {"valid": True, "day": 1, "key": "2026-12-01"})
+        tuesday = run_js("U.monthCells(2026, 11, 2)")
+        self.assertEqual(tuesday[0], {"valid": True, "day": 1, "key": "2026-12-01"})
+        saturday = run_js("U.monthCells(2026, 11, 6)")
+        self.assertEqual(saturday[3], {"valid": True, "day": 1, "key": "2026-12-01"})
+
+        # All seven settings place the 1st in the column implied by its
+        # actual weekday, preserving date identity as the heading rotates.
+        for start in range(7):
+            cells = run_js("U.monthCells(2026, 11, %d)" % start)
+            expected_column = (2 - start + 7) % 7
+            self.assertEqual(cells[expected_column]["day"], 1)
+
+    def test_invalid_week_start_falls_back_to_sunday(self):
+        self.assertEqual(
+            run_js("U.monthCells(2026, 11, 9)"),
+            run_js("U.monthCells(2026, 11, 0)"),
+        )
 
     def test_month_cells_handle_leap_february(self):
         self.assertEqual(sum(1 for c in run_js("U.monthCells(2028, 1)") if c["valid"]), 29)

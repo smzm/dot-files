@@ -1,12 +1,13 @@
 import QtQuick
 import ".."
 
-// The pill in the bar. Click to pin its popup open (and refresh).
+// The pill in the bar. Left-click opens and refreshes; right-click pins.
 Rectangle {
     id: root
 
     readonly property alias hovered: mouse.containsMouse
     signal clicked()
+    signal rightClicked()
 
     implicitWidth: row.implicitWidth + 18
     implicitHeight: 26
@@ -46,10 +47,14 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        acceptedButtons: Qt.LeftButton
-        onClicked: {
-            WeatherData.refresh()
-            root.clicked()
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onClicked: mouse => {
+            if (mouse.button === Qt.RightButton) {
+                root.rightClicked()
+            } else {
+                WeatherData.refresh()
+                root.clicked()
+            }
         }
     }
 }

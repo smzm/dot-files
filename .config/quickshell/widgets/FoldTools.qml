@@ -23,9 +23,12 @@ Item {
     // Hover state of each tool; the bar turns these into popups.
     readonly property bool reminderHovered: reminderBtn.hovered
     readonly property bool notifyHovered: notifyBtn.hovered
-    // Left clicks on the two tools (they pin their popups).
+    // Left-click opens the reminder popup; right-click pins either popup.
+    // The notification bell keeps its direct DND toggle on left-click.
     signal reminderClicked()
     signal notifyClicked()
+    signal reminderRightClicked()
+    signal notifyRightClicked()
 
     // Each tool gets its own anchor, including its current slide position
     // while the fold-out strip is animating.
@@ -79,7 +82,7 @@ Item {
         property bool interactive: true
 
         readonly property bool hovered: toolMouse.containsMouse
-        // Left click pins the tool's popup; right click is the tool's own action.
+        // The owner assigns the primary and secondary actions for each tool.
         signal clicked()
         signal secondaryClicked()
 
@@ -191,6 +194,7 @@ Item {
                     badge: ReminderData.upcoming.length > 0 || ReminderData.fired.length > 0
                     iconColor: root.reminderActive ? Theme.accent : Theme.text
                     onClicked: root.reminderClicked()
+                    onSecondaryClicked: root.reminderRightClicked()
                 }
             }
 
@@ -207,9 +211,10 @@ Item {
                     litColor: "#33FFD60A"
                     iconColor: NotifyData.silent ? Theme.warning : Theme.text
                     usable: NotifyData.available
-                    // Right click flips Do not disturb; the card has the switch too.
+                    // Keep the quick DND toggle on left-click; right-click pins
+                    // the notification popup, like every other popup trigger.
                     onClicked: root.notifyClicked()
-                    onSecondaryClicked: NotifyData.toggle()
+                    onSecondaryClicked: root.notifyRightClicked()
                 }
             }
         }

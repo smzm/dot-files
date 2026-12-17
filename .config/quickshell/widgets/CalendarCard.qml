@@ -24,6 +24,11 @@ Rectangle {
     readonly property int footerHeight: 72
     readonly property int footerContentHeight: 54
     readonly property int pageHeight: weekdayHeight + gap + 6 * cellHeight + 5 * gap
+    readonly property var weekdayLabels: {
+        const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        const start = CityStore.firstDayOfWeek
+        return names.slice(start).concat(names.slice(0, start))
+    }
 
     // The calendar and its settings are two horizontally sliding pages in
     // the same popup frame. The popup itself keeps the same dimensions.
@@ -76,13 +81,13 @@ Rectangle {
         }
     }
 
-    // Forty-two Gregorian cells, with Sunday as the first weekday. Empty
-    // leading/trailing cells keep the month aligned without showing dates
-    // from neighbouring months.
+    // Forty-two Gregorian cells. The selected weekday becomes the first
+    // column, so both the weekday labels and day positions move together.
+    // Empty leading/trailing cells keep neighbouring months out of the grid.
     function buildGregorianMonth() {
         const first = new Date(card.gYear, card.gMonth, 1)
         const count = new Date(card.gYear, card.gMonth + 1, 0).getDate()
-        const offset = first.getDay()
+        const offset = (first.getDay() - CityStore.firstDayOfWeek + 7) % 7
         const cells = []
 
         for (let i = 0; i < 42; i++) {
@@ -125,6 +130,13 @@ Rectangle {
 
     function closeSettings() {
         settingsOpen = false
+    }
+
+    Connections {
+        target: CityStore
+        function onFirstDayOfWeekChanged() {
+            pager.hoverIndex = -1
+        }
     }
 
     function shiftMonth(delta) {
@@ -310,16 +322,26 @@ Rectangle {
         }
     }
 
-    Column {
-        id: body
-        x: card.settingsOpen ? card.padding - width - 12 : card.padding
-        y: card.padding
-        width: card.contentWidth
-        spacing: 0
+    // Both pages live inside one clipped viewport. This is deliberately
+    // separate from the card's rounded outer clip: every child of the outgoing
+    // page is clipped at the same moving-page boundary, so borders, controls,
+    // and shadows cannot remain visible along the left edge during a slide.
+    Item {
+        id: pageViewport
+        anchors.fill: parent
+        clip: true
 
-        Behavior on x {
-            NumberAnimation { duration: 230; easing.type: Easing.OutCubic }
-        }
+        Column {
+            id: body
+            x: card.settingsOpen ? -width - 12 : card.padding
+            y: card.padding
+            width: card.contentWidth
+            spacing: 0
+            visible: !card.settingsOpen || x + width > 0
+
+            Behavior on x {
+                NumberAnimation { duration: 230; easing.type: Easing.OutCubic }
+            }
 
         // Header: Gregorian month remains the primary and only calendar title.
         Item {
@@ -439,18 +461,20 @@ Rectangle {
                 spacing: card.gap
 
                 Repeater {
-                    model: ["S", "M", "T", "W", "T", "F", "S"]
+                    model: card.weekdayLabels
 
                     delegate: Text {
                         required property string modelData
+                        required property int index
                         width: card.cellWidth
                         height: card.weekdayHeight
                         text: modelData
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
-                        color: Theme.textMuted
+                        color: index === 0 ? Theme.accent : Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 10
+                        font.weight: index === 0 ? Font.DemiBold : Font.Normal
                     }
                 }
             }
@@ -537,10 +561,16 @@ Rectangle {
                     return
                 }
 
-                const row = Math.floor((py - gridY) / (card.cellHeight + card.gap))
-                const column = Math.floor(px / (card.cellWidth + card.gap))
+                const localY = py - gridY
+                const rowPitch = card.cellHeight + card.gap
+                const columnPitch = card.cellWidth + card.gap
+                const row = Math.floor(localY / rowPitch)
+                const column = Math.floor(px / columnPitch)
+                const inRowGap = localY - row * rowPitch >= card.cellHeight
+                const inColumnGap = px - column * columnPitch >= card.cellWidth
 
-                if (row < 0 || row > 5 || column < 0 || column > 6) {
+                if (row < 0 || row > 5 || column < 0 || column > 6
+                        || inRowGap || inColumnGap) {
                     pager.hoverIndex = -1
                     return
                 }
@@ -655,15 +685,16 @@ Rectangle {
 
     // Settings is a second page inside the same card. Both pages slide in
     // opposite directions; changing preferences is saved immediately.
-    Item {
-        id: settingsPage
-        x: card.settingsOpen ? card.padding : card.width + 12
-        y: card.padding
-        width: card.contentWidth
-        height: body.implicitHeight
-        clip: true
-        visible: card.settingsOpen || x < card.width + 12
-        z: 2
+        Item {
+            id: settingsPage
+            x: card.settingsOpen ? card.padding : card.width + 12
+            y: card.padding
+            width: card.contentWidth
+            height: body.implicitHeight
+            clip: true
+            // Hide only after the whole outgoing page has left the viewport.
+            visible: card.settingsOpen || x < card.width
+            z: 2
 
         Behavior on x {
             NumberAnimation { duration: 230; easing.type: Easing.OutCubic }
@@ -706,6 +737,200 @@ Rectangle {
                     font.family: Theme.font
                     font.pixelSize: 19
                     font.weight: Font.Medium
+                }
+            }
+
+            Item { width: parent.width; height: 10 }
+
+            Item {
+                id: weekStartPicker
+                width: parent.width
+                height: 58
+
+                readonly property var dayNames: ["Sunday", "Monday", "Tuesday", "Wednesday",
+                    "Thursday", "Friday", "Saturday"]
+                property int displayedDay: CityStore.firstDayOfWeek
+                property int incomingDay: CityStore.firstDayOfWeek
+                property string displayedName: dayNames[CityStore.firstDayOfWeek]
+                property string incomingName: ""
+                // +1 rolls the next weekday into view from below; -1 rolls
+                // the previous weekday into view from above.
+                property int direction: 1
+                property int queuedSteps: 0
+
+                function requestStep(step) {
+                    queuedSteps = Math.max(-14, Math.min(14, queuedSteps + step))
+                    if (!rollAnimation.running)
+                        startNextRoll()
+                }
+
+                function startNextRoll() {
+                    if (queuedSteps === 0)
+                        return
+
+                    direction = queuedSteps > 0 ? 1 : -1
+                    queuedSteps -= direction
+                    incomingDay = (displayedDay + direction + 7) % 7
+                    incomingName = dayNames[incomingDay]
+                    currentDayLabel.y = 14
+                    currentDayLabel.opacity = 1
+                    incomingDayLabel.y = direction > 0 ? 50 : -22
+                    incomingDayLabel.opacity = 0
+                    rollAnimation.start()
+                }
+
+                Connections {
+                    target: CityStore
+                    function onFirstDayOfWeekChanged() {
+                        if (!rollAnimation.running && weekStartPicker.queuedSteps === 0) {
+                            weekStartPicker.displayedDay = CityStore.firstDayOfWeek
+                            weekStartPicker.incomingDay = CityStore.firstDayOfWeek
+                            weekStartPicker.displayedName = weekStartPicker.dayNames[CityStore.firstDayOfWeek]
+                            weekStartPicker.incomingName = ""
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: weekStartField
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 48
+                    radius: 12
+                    color: weekStartArea.containsMouse ? Theme.surfaceHover : Theme.surface
+                    border.width: 1
+                    border.color: weekStartArea.containsMouse ? Theme.accent : Theme.border
+
+                    Behavior on color { ColorAnimation { duration: 130 } }
+                    Behavior on border.color { ColorAnimation { duration: 150 } }
+
+                    Text {
+                        id: weekStartTitle
+                        anchors.left: parent.left
+                        anchors.leftMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width * 0.52
+                        text: "Start day of the week"
+                        color: Theme.text
+                        font.family: Theme.font
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        elide: Text.ElideRight
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    Item {
+                        id: weekStartWheelViewport
+                        anchors.left: weekStartTitle.right
+                        anchors.leftMargin: 6
+                        anchors.right: parent.right
+                        anchors.rightMargin: 38
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        clip: true
+
+                        Text {
+                            id: currentDayLabel
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: parent.width
+                            height: 20
+                            y: 14
+                            text: weekStartPicker.displayedName
+                            color: Theme.accent
+                            font.family: Theme.font
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        Text {
+                            id: incomingDayLabel
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: parent.width
+                            height: 20
+                            y: 50
+                            opacity: 0
+                            text: weekStartPicker.incomingName
+                            color: Theme.accent
+                            font.family: Theme.font
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        ParallelAnimation {
+                            id: rollAnimation
+                            NumberAnimation {
+                                target: currentDayLabel
+                                property: "y"
+                                to: weekStartPicker.direction > 0 ? -22 : 50
+                                duration: 190
+                                easing.type: Easing.OutCubic
+                            }
+                            NumberAnimation {
+                                target: currentDayLabel
+                                property: "opacity"
+                                to: 0
+                                duration: 150
+                                easing.type: Easing.OutCubic
+                            }
+                            NumberAnimation {
+                                target: incomingDayLabel
+                                property: "y"
+                                to: 14
+                                duration: 220
+                                easing.type: Easing.OutCubic
+                            }
+                            NumberAnimation {
+                                target: incomingDayLabel
+                                property: "opacity"
+                                to: 1
+                                duration: 175
+                                easing.type: Easing.OutCubic
+                            }
+                            onFinished: {
+                                weekStartPicker.displayedDay = weekStartPicker.incomingDay
+                                weekStartPicker.displayedName = weekStartPicker.incomingName
+                                CityStore.setFirstDayOfWeek(weekStartPicker.displayedDay)
+                                currentDayLabel.y = 14
+                                currentDayLabel.opacity = 1
+                                incomingDayLabel.y = weekStartPicker.direction > 0 ? 50 : -22
+                                incomingDayLabel.opacity = 0
+                                weekStartPicker.incomingName = ""
+                                weekStartPicker.startNextRoll()
+                            }
+                        }
+                    }
+
+                    // The entire fixed-height field accepts wheel input. A
+                    // click on its upper/lower half is also a one-day nudge.
+                    MouseArea {
+                        id: weekStartArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onWheel: wheel => {
+                            if (wheel.angleDelta.y !== 0) {
+                                weekStartPicker.requestStep(wheel.angleDelta.y > 0 ? -1 : 1)
+                                wheel.accepted = true
+                            }
+                        }
+                        onClicked: mouse =>
+                            weekStartPicker.requestStep(mouse.y < height / 2 ? -1 : 1)
+                    }
+
+                    Text {
+                        anchors.right: parent.right
+                        anchors.rightMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "↕"
+                        color: Theme.textMuted
+                        font.family: Theme.font
+                        font.pixelSize: 18
+                    }
                 }
             }
 
@@ -797,6 +1022,7 @@ Rectangle {
                 font.family: Theme.font
                 font.pixelSize: 10
             }
+        }
         }
     }
 }

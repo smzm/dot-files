@@ -1,8 +1,8 @@
 import QtQuick
 import ".."
 
-// The small pin that marks a bar button whose popup is pinned open. It is the
-// same pin the VPN button always had. Click it to let the popup go.
+// The small pin that marks a bar button whose popup is pinned open. Right-
+// clicking the badge also unpins; left-clicks continue through to the trigger.
 Rectangle {
     id: root
 
@@ -34,13 +34,13 @@ Rectangle {
         rotation: 35
     }
 
-    // Clicks only. No hover of its own, so the button underneath still
+    // Right-click only. No hover of its own, so the button underneath still
     // reports the pointer and its popup keeps following it.
     MouseArea {
         anchors { fill: parent; margins: -3 }
         enabled: root.shown
         cursorShape: Qt.PointingHandCursor
-        acceptedButtons: Qt.LeftButton
+        acceptedButtons: Qt.RightButton
         onClicked: root.clicked()
     }
 }

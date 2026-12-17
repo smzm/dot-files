@@ -138,12 +138,12 @@ PACKAGES=(
     "1|pavucontrol|pacman|GTK volume and audio device controller||"
 
     "1|networkmanager|pacman|Network connection manager||"
-    "1|network-manager-applet|pacman|NetworkManager graphical tray applet||"
+    # "1|network-manager-applet|pacman|NetworkManager graphical tray applet||"
     "1|networkmanager-openvpn|pacman|OpenVPN support for NetworkManager||"
 
     "1|bluez|pacman|Linux Bluetooth protocol stack||"
     "1|bluez-utils|pacman|Bluetooth command-line utilities||"
-    "1|blueman|pacman|GTK Bluetooth device manager||"
+    # "1|blueman|pacman|GTK Bluetooth device manager||"
 
     "1|mtpfs|pacman|FUSE filesystem for mounting MTP devices such as Android phones||"
     "1|gvfs-mtp|pacman|GVFS support for MTP devices such as Android phones||"

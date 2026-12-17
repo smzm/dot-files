@@ -8,8 +8,9 @@ Rectangle {
     id: root
 
     readonly property alias hovered: mouse.containsMouse
-    // A click pins the popup open (see PopupHost.pinClick).
+    // Left-click opens the popup; right-click pins or unpins it.
     signal clicked()
+    signal rightClicked()
 
     readonly property var adapter: Bluetooth.defaultAdapter
     readonly property bool powered: adapter !== null && adapter.enabled
@@ -39,7 +40,12 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        acceptedButtons: Qt.LeftButton
-        onClicked: root.clicked()
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onClicked: mouse => {
+            if (mouse.button === Qt.RightButton)
+                root.rightClicked()
+            else
+                root.clicked()
+        }
     }
 }

@@ -49,6 +49,10 @@ Singleton {
     readonly property bool showJalaliCalendar: adapter.showJalaliCalendar
     readonly property bool showGregorianHolidays: adapter.showGregorianHolidays
     readonly property bool showJalaliHolidays: adapter.showJalaliHolidays
+    // JavaScript weekday index: Sunday = 0 ... Saturday = 6.
+    // Invalid values from an older or edited settings file safely fall back to Sunday.
+    readonly property int firstDayOfWeek: adapter.firstDayOfWeek >= 0
+        && adapter.firstDayOfWeek <= 6 ? adapter.firstDayOfWeek : 0
 
     readonly property string weatherCity: adapter.weatherCity !== ""
         ? adapter.weatherCity : (root.systemZoneId !== ""
@@ -89,6 +93,13 @@ Singleton {
 
     function setShowJalaliCalendar(enabled) {
         adapter.showJalaliCalendar = !!enabled
+    }
+
+    function setFirstDayOfWeek(day) {
+        const value = Number(day)
+        if (!isFinite(value) || Math.floor(value) !== value || value < 0 || value > 6)
+            return
+        adapter.firstDayOfWeek = value
     }
 
     function setShowGregorianHolidays(enabled) {
@@ -154,6 +165,7 @@ Singleton {
             property string homeCity: ""
             property string weatherCity: ""
             property bool showJalaliCalendar: false
+            property int firstDayOfWeek: 0
             property bool showGregorianHolidays: true
             property bool showJalaliHolidays: true
             property bool defaultsMigrated: false

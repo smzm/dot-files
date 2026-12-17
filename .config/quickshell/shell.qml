@@ -1,9 +1,38 @@
 //@ pragma UseQApplication
 
 import Quickshell
+import Quickshell.Io
 import "widgets"
 
 ShellRoot {
+    // Global media keys. Saved files played in the popup run in the shell's
+    // own engine (or mpv) and are not published over MPRIS, so playerctl
+    // cannot see them. When the popup is playing a saved file the key goes to
+    // it; otherwise it is handed to playerctl exactly as before, so browsers
+    // and other MPRIS players behave as they always did.
+    //   qs ipc call media toggle | next | previous
+    IpcHandler {
+        target: "media"
+        function toggle(): void {
+            if (MediaData.offline)
+                MediaData.toggle()
+            else
+                Quickshell.execDetached(["playerctl", "play-pause"])
+        }
+        function next(): void {
+            if (MediaData.offline)
+                MediaData.next()
+            else
+                Quickshell.execDetached(["playerctl", "next"])
+        }
+        function previous(): void {
+            if (MediaData.offline)
+                MediaData.previous()
+            else
+                Quickshell.execDetached(["playerctl", "previous"])
+        }
+    }
+
     Variants {
         model: Quickshell.screens
         Bar {}

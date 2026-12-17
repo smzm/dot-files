@@ -12,6 +12,7 @@ Rectangle {
     readonly property alias hovered: mouse.containsMouse
     property bool pinned: false
     signal clicked()
+    signal rightClicked()
     readonly property int level: VpnData.health
     readonly property bool on: VpnData.connected
     readonly property bool working: VpnData.connecting || VpnData.busy !== ""
@@ -178,7 +179,12 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        acceptedButtons: Qt.LeftButton
-        onClicked: root.clicked()
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onClicked: mouse => {
+            if (mouse.button === Qt.RightButton)
+                root.rightClicked()
+            else
+                root.clicked()
+        }
     }
 }

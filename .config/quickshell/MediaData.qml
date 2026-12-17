@@ -79,6 +79,7 @@ Singleton {
 
     onPlayerChanged: {
         Qt.callLater(() => root.sticky = root.player)
+        root.externalEngaged = root.player !== null && root.player.isPlaying
         root.externalWasPlaying = root.player !== null && root.player.isPlaying
         root.externalNearEnd = false
         if (root.tracking)
@@ -509,7 +510,18 @@ Singleton {
 
     // ---- lyrics -----------------------------------------------------------
     property bool lyricsWanted: false
-    readonly property bool lyricsAvailable: lyricState === "synced" || lyricState === "plain"
+
+    // Lyrics belong to media that is actually open: a saved file in the popup
+    // (playing or paused), or a browser/MPRIS track that has been played.
+    // A leftover paused player (a stale tab, or the browser track that was
+    // paused to play a saved file) must not show lyrics for a song nobody
+    // is listening to. Pressing play on it makes it eligible again, and it
+    // stays eligible while paused so pausing never makes the lyrics vanish.
+    property bool externalEngaged: false
+    readonly property bool lyricsEligible: offline
+        || (player !== null && (player.isPlaying || externalEngaged))
+    readonly property bool lyricsAvailable: lyricsEligible
+        && (lyricState === "synced" || lyricState === "plain")
 
     // "idle" | "loading" | "synced" | "plain" | "instrumental" | "none"
     property string lyricState: "idle"
@@ -673,7 +685,7 @@ Singleton {
     }
 
     function loadLyrics() {
-        if (!root.hasPlayer || root.title === "" || root.videoOn) {
+        if (!root.hasPlayer || root.title === "" || root.videoOn || !root.lyricsEligible) {
             root.lyricState = "idle"
             root.lyricLines = []
             root.plainLyrics = ""
@@ -736,6 +748,32 @@ Singleton {
     onLyricsWantedChanged: {
         if (root.lyricsWanted)
             lyricsDebounce.restart()
+    }
+
+    onLyricsEligibleChanged: {
+        if (root.lyricsEligible && root.lyricsWanted)
+            lyricsDebounce.restart()
+    }
+
+    // A browser track counts as "opened" once it has played. Starting a saved
+    // file, switching player or track all start from the player's real state.
+    onOfflineChanged: {
+        if (root.offline)
+            root.externalEngaged = false
+    }
+
+    onTrackKeyChanged: {
+        root.externalEngaged = root.player !== null && root.player.isPlaying
+        root.checkLocal()
+    }
+
+    Connections {
+        target: root.player
+        ignoreUnknownSignals: true
+        function onIsPlayingChanged() {
+            if (root.player !== null && root.player.isPlaying)
+                root.externalEngaged = true
+        }
     }
 
     // Wait a moment: browsers send the title first and the length later.
@@ -1798,7 +1836,6 @@ Singleton {
         localCheck.running = true
     }
 
-    onTrackKeyChanged: root.checkLocal()
 
     Process {
         id: localCheck

@@ -15,6 +15,8 @@ PanelWindow {
     required property var modelData
 
     readonly property var pill: BarState.pillFor(modelData.name)
+    readonly property bool pinnedFullscreen: pill !== null
+        && pill.fullscreenActive && MediaData.popupPinned
 
     screen: modelData
     anchors {
@@ -39,6 +41,7 @@ PanelWindow {
     // Stay mapped while the pill is mapped, so starting playback does not
     // remap a surface. Nothing is drawn and no timer runs while paused.
     visible: pill !== null && pill.visible
+        && (pill.playing || root.pinnedFullscreen)
 
     property real phase: 0
 
@@ -53,6 +56,16 @@ PanelWindow {
         onTriggered: root.phase = (root.phase + 0.033) % 10000
     }
 
+    // When pinned over fullscreen, the bar itself may be covered. Recreate
+    // only this tiny pill surface here; the rest of the bar remains untouched.
+    Rectangle {
+        anchors.fill: parent
+        radius: root.pill ? root.pill.radius : 13
+        color: root.pill ? root.pill.color : "transparent"
+        antialiasing: true
+        visible: root.pinnedFullscreen
+    }
+
     EqualizerBars {
         // Compensate for the pill's fractional position: layer-shell margins
         // are whole pixels but the bar layout is not.
@@ -60,11 +73,25 @@ PanelWindow {
         y: root.pill ? root.pill.y - Math.round(root.pill.y) : 0
         width: parent.width
         height: parent.height
-        playing: true
+        playing: root.pill !== null && root.pill.playing
         phase: root.phase
         normalizedVolume: root.pill ? root.pill.normalizedVolume : 1
         muted: MediaData.muted
-        opacity: root.pill !== null && root.pill.playing && !root.pill.showVolume ? 1 : 0
+        opacity: root.pill !== null && !root.pill.showVolume
+            && (root.pinnedFullscreen || root.pill.playing) ? 1 : 0
         visible: opacity > 0
+    }
+
+    Text {
+        anchors.fill: parent
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        text: root.pill ? root.pill.volumePercent + "%" : ""
+        color: Theme.text
+        font.family: Theme.font
+        font.pixelSize: 11
+        font.weight: Font.DemiBold
+        renderType: Text.QtRendering
+        visible: root.pinnedFullscreen && root.pill !== null && root.pill.showVolume
     }
 }

@@ -20,11 +20,45 @@ PanelWindow {
     // "weather", "calendar", "clock", "media", "monitor", "system",
     // "bluetooth", "power", "reminder", "notification", or "" to close.
     property string target: ""
+    property bool fullscreenActive: false
 
     // Last non-empty target, so the card keeps showing while fading out.
     property string shown: "weather"
+    // Remember the previous card for the duration of a retarget. A transition
+    // entering or leaving media uses one shared edge timing on every axis.
+    property string previousShown: "weather"
+    readonly property bool mediaEdgeTransition: shown === "media"
+        || previousShown === "media" || target === "media"
+    // Media's page transition (MediaCard) is timed to this same duration and
+    // curve (fast start, long soft settle), so blur and resize stay in sync.
+    readonly property int edgeDuration: mediaEdgeTransition ? 340 : 320
+    readonly property int edgeEasing: mediaEdgeTransition ? Easing.BezierSpline : Easing.OutCubic
+    readonly property var edgeCurve: [0.2, 0, 0, 1, 1, 1]
 
     readonly property bool open: target !== ""
+
+    // When a library item starts playing, the media card can become much
+    // shorter. Keep the old hover hit-area until the pointer physically moves;
+    // otherwise a geometry-only hover exit would dismiss the player under a
+    // stationary cursor.
+    property bool mediaResizeHold: false
+    property real mediaResizeHoldHeight: 0
+    property point mediaResizePointerPosition: Qt.point(-1, -1)
+
+    function releaseMediaResizeHold() {
+        if (mediaResizeHold)
+            mediaResizeHold = false
+    }
+
+    onShownChanged: {
+        if (shown !== "media")
+            mediaResizeHold = false
+    }
+
+    onFullscreenActiveChanged: {
+        if (fullscreenActive && !isPinned(shown))
+            target = pinned
+    }
     // The pointer is on the card.
     readonly property bool hovered: hover.hovered
     // The reminder card is being typed into: keep the popup open even if the
@@ -38,10 +72,9 @@ PanelWindow {
     // popup alive for as long as that menu is open.
     readonly property bool bluetoothMenuOpen:
         shown === "bluetooth" && bluetoothCard.contextDevice !== null
-    // Cards are pinned by clicking their icon in the bar (click again to let
-    // go). A small pin on the icon shows which card is pinned. The scheduler
-    // is the exception: it pins on a double click, and its icon fills with
-    // the accent colour instead of wearing a pin.
+    // Right-clicking an icon pins its card (right-click again to let go).
+    // A small pin indicates which card is pinned. The scheduler fills its
+    // icon with the accent colour instead of wearing a separate pin.
     // A pinned card stays open when the pointer leaves, and comes back after
     // a visit to another icon. Only one card fits the shared surface, so
     // pinning another lets go of the first. The player's pin is the saved one;
@@ -72,16 +105,15 @@ PanelWindow {
             pinnedOther = name
     }
 
-    // A click on a trigger in the bar: pin its card (or let go if it is the
-    // pinned one), and show it right away.
+    // A right-click on a trigger: pin its card (or let go if it is the pinned
+    // one), and show it right away.
     function pinClick(name) {
         togglePin(name)
         if (isPinned(name))
             target = name
     }
 
-    // A plain click on a trigger that pins only on a double click (the
-    // scheduler): show its card and leave the pin as it is.
+    // A left-click on a trigger: show its card and leave the pin as it is.
     function openClick(name) {
         target = name
     }
@@ -97,8 +129,18 @@ PanelWindow {
     Connections {
         target: MediaData
         function onPopupPinnedChanged() {
-            if (MediaData.popupPinned)
+            if (MediaData.popupPinned) {
                 root.pinnedOther = ""
+                root.mediaResizeHold = false
+            }
+        }
+        function onLocalItemChanged() {
+            if (root.open && root.shown === "media" && !root.isPinned("media")
+                    && hover.hovered) {
+                root.mediaResizeHoldHeight = frame.height
+                root.mediaResizePointerPosition = hover.point.position
+                root.mediaResizeHold = true
+            }
         }
     }
 
@@ -185,8 +227,11 @@ PanelWindow {
     // retargets its position, width, and height from their current values;
     // no popup group or directional entrance is involved.
     onTargetChanged: {
-        if (target === "")
+        previousShown = shown
+        if (target === "") {
+            mediaResizeHold = false
             return
+        }
         present(target)
     }
 
@@ -240,7 +285,7 @@ PanelWindow {
     implicitWidth: safeScreenWidth
     implicitHeight: Math.ceil(Math.max(weather.implicitHeight,
         calendar.implicitHeight, worldClock.implicitHeight,
-        media.implicitHeight, monitorCard.windowHeight,
+        Math.max(media.implicitHeight, media.libraryHeight), monitorCard.windowHeight,
         systemCard.implicitHeight, bluetoothCard.windowHeight,
         powerCard.windowHeight, reminderCard.windowHeight,
         notificationCard.implicitHeight, networkCard.implicitHeight,
@@ -248,11 +293,33 @@ PanelWindow {
 
     color: "transparent"
 
+    // Media card height that stays at the taller of the old and new page for
+    // the duration of a resize. The animated viewport clips it, so the card
+    // is never resized per frame. Released once the viewport has arrived.
+    property real mediaPeak: 0
+    property real lastMediaImplicit: 0
+    function releaseMediaPeak() {
+        if (mediaPeak > 0 && mediaViewport.height <= Math.ceil(media.implicitHeight) + 0.5)
+            mediaPeak = 0
+    }
+    Connections {
+        target: media
+        function onImplicitHeightChanged() {
+            const next = Math.ceil(media.implicitHeight)
+            root.mediaPeak = Math.max(root.mediaPeak, root.lastMediaImplicit, next)
+            root.lastMediaImplicit = next
+            root.releaseMediaPeak()
+        }
+    }
+
     // Only the frame takes input; the rest of the window is click-through.
     mask: Region { item: frame }
 
     // Stay mapped until the fade-out has finished.
-    visible: open || frame.opacity > 0.01
+    // Overlay surfaces are otherwise above fullscreen clients on Hyprland.
+    // Only the card that is explicitly pinned may remain visible there.
+    visible: (open || frame.opacity > 0.01)
+        && (!fullscreenActive || isPinned(shown))
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "quickshell-popup"
@@ -282,7 +349,8 @@ PanelWindow {
         // x targets the final width rather than a separately animated offset;
         // this keeps the frame's edge travel coherent while it resizes.
         width: root.frameWidth
-        height: root.frameHeight
+        height: root.mediaResizeHold && root.shown === "media"
+            ? root.mediaResizeHoldHeight : root.frameHeight
         x: root.frameX
         clip: true
 
@@ -290,12 +358,12 @@ PanelWindow {
         // between triggers. All dimensions use the same duration and easing.
         Behavior on x {
             enabled: root.open && frame.opacity > 0.02
-            NumberAnimation { duration: 320; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: root.edgeDuration; easing.type: root.edgeEasing; easing.bezierCurve: root.edgeCurve }
         }
 
         Behavior on width {
             enabled: root.open && frame.opacity > 0.02
-            NumberAnimation { duration: 320; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: root.edgeDuration; easing.type: root.edgeEasing; easing.bezierCurve: root.edgeCurve }
         }
 
         opacity: root.open ? 1 : 0
@@ -309,16 +377,50 @@ PanelWindow {
         Behavior on height {
             enabled: root.open && frame.opacity > 0.02
                 && !(root.shown === "monitor" && monitorCard.animating)
-            NumberAnimation { duration: 320; easing.type: Easing.OutCubic }
+            NumberAnimation {
+                duration: root.edgeDuration
+                easing.type: root.edgeEasing
+                easing.bezierCurve: root.edgeCurve
+            }
         }
 
-        HoverHandler { id: hover }
+        HoverHandler {
+            id: hover
+
+            onPointChanged: {
+                if (!root.mediaResizeHold)
+                    return
+                const current = point.position
+                const previous = root.mediaResizePointerPosition
+                if (Math.abs(current.x - previous.x) > 0.5
+                        || Math.abs(current.y - previous.y) > 0.5)
+                    root.releaseMediaResizeHold()
+            }
+
+            // Leaving the held input area is also an actual pointer movement.
+            onHoveredChanged: {
+                if (!hovered && root.mediaResizeHold)
+                    root.releaseMediaResizeHold()
+            }
+        }
 
         Rectangle {
+            id: frameSurface
             z: -1
-            anchors.fill: parent
+            anchors { left: parent.left; right: parent.right; top: parent.top }
+            // During an unpinned library-to-player transition, the frame keeps
+            // its old input bounds but the visible surface follows the new
+            // compact card height. The first real pointer movement releases
+            // the temporary hit-area hold.
+            height: root.frameHeight
             radius: 18
             color: Theme.bg
+
+            Behavior on height {
+                NumberAnimation { duration: root.edgeDuration
+                    easing.type: root.edgeEasing
+                    easing.bezierCurve: root.edgeCurve }
+            }
         }
 
         WeatherCard {
@@ -377,21 +479,40 @@ PanelWindow {
             }
         }
 
-        MediaCard {
-            id: media
+        // Keep the media card at its natural width inside a separate moving
+        // viewport. If MediaCard itself followed frame.width, its rows and
+        // controls would reflow while the edge travelled. A fixed-size canvas
+        // means the viewport alone reveals/cuts content from both horizontal
+        // edges, just as MediaCard's own clip does vertically.
+        Item {
+            id: mediaViewport
             z: root.shown === "media" ? 2 : 0
             width: parent.width
-            screenName: root.screen ? root.screen.name : ""
+            height: frameSurface.height
+            clip: true
+            onHeightChanged: root.releaseMediaPeak()
 
-            color: "transparent"
-            border.width: 0
+            MediaCard {
+                id: media
+                width: root.cardWidth
+                // Stable height: it changes in steps, never per animation
+                // frame, so the blur layer texture is not reallocated and
+                // content never reflows while the viewport moves its edge.
+                height: Math.max(Math.ceil(implicitHeight), root.mediaPeak)
+                x: (mediaViewport.width - width) / 2
+                clip: true
+                screenName: root.screen ? root.screen.name : ""
 
-            active: root.open && root.shown === "media"
-            opacity: root.shown === "media" ? 1 : 0
-            visible: opacity > 0.01
+                color: "transparent"
+                border.width: 0
 
-            Behavior on opacity {
-                NumberAnimation { duration: 220; easing.type: Easing.InOutQuad }
+                active: root.open && root.shown === "media"
+                opacity: root.shown === "media" ? 1 : 0
+                visible: opacity > 0.01
+
+                Behavior on opacity {
+                    NumberAnimation { duration: 220; easing.type: Easing.InOutQuad }
+                }
             }
         }
 
@@ -555,9 +676,13 @@ PanelWindow {
         }
 
         // Border on top, so content never covers it.
+        // It follows the visible surface height, not the frame's input height,
+        // so after a library item starts playing the border shrinks with the
+        // card while the frame keeps its hit area until the pointer moves.
         Rectangle {
             z: 3
-            anchors.fill: parent
+            anchors { left: parent.left; right: parent.right; top: parent.top }
+            height: frameSurface.height
             radius: 18
             color: "transparent"
             border.width: 1

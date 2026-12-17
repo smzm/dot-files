@@ -19,10 +19,11 @@ Rectangle {
     property bool volumePulse: false
     property int direction: 1
     property real wheelRemainder: 0
-    // Left click pins the player's popup open (see PopupHost.pinClick).
-    signal clicked()
+    // Left-click toggles playback; right-click pins/unpins the player popup.
+    signal rightClicked()
     // Set by the bar so the overlay on the same screen can find this pill.
     property string screenName: ""
+    property bool fullscreenActive: false
 
     // The playing animation is drawn by EqualizerOverlay in its own window.
     // Animating inside this full-width bar window repainted the whole bar at
@@ -30,7 +31,8 @@ Rectangle {
     Component.onCompleted: BarState.registerPill(screenName, root)
     Component.onDestruction: BarState.unregisterPill(screenName, root)
 
-    visible: !MediaData.hideWhenIdle || playing || showVolume
+    visible: (!MediaData.hideWhenIdle || playing || showVolume || MediaData.popupPinned)
+        && (!root.fullscreenActive || MediaData.popupPinned)
     // Reserve enough room for the widest readout (100%) at all times.
     // Keeping both dimensions fixed prevents hover from shifting nearby bar items.
     width: 48
@@ -128,9 +130,9 @@ Rectangle {
             if (mouse.button === Qt.MiddleButton)
                 MediaData.next()
             else if (mouse.button === Qt.RightButton)
-                MediaData.toggle()
+                root.rightClicked()
             else
-                root.clicked()
+                MediaData.toggle()
         }
     }
 }

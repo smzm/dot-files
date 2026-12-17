@@ -38,14 +38,28 @@ Rectangle {
         anchors.centerIn: parent
         spacing: 8
         Icon {
+            id: actionIcon
             anchors.verticalCenter: parent.verticalCenter
             visible: root.icon !== "" || root.busy
             name: root.busy ? "spinner" : root.icon
             size: 15
             color: "#FFFFFF"
-            RotationAnimation on rotation {
-                from: 0; to: 360; duration: 900; loops: Animation.Infinite
+
+            RotationAnimation {
+                target: actionIcon
+                property: "rotation"
+                from: 0
+                to: 360
+                duration: 900
+                loops: Animation.Infinite
                 running: root.busy
+                // Do not leave a partial turn on the icon after the busy
+                // state ends; the next static glyph (for example, VPN X)
+                // must always return to its designed orientation.
+                onRunningChanged: {
+                    if (!running)
+                        actionIcon.rotation = 0
+                }
             }
         }
         Text {

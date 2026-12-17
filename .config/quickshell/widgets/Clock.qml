@@ -15,9 +15,11 @@ Item {
     readonly property alias dateHovered: dateHover.hovered
     readonly property alias timeHovered: timeHover.hovered
     readonly property bool hovered: dateHovered || timeHovered
-    // A click on either half pins its popup open (see PopupHost.pinClick).
+    // Left-click opens the corresponding popup; right-click pins it.
     signal dateClicked()
     signal timeClicked()
+    signal dateRightClicked()
+    signal timeRightClicked()
 
     // Trigger centers in this component's coordinate space. Bar.qml adds
     // the component's own X coordinate to get screen-relative anchors.
@@ -52,7 +54,16 @@ Item {
             }
 
             HoverHandler { id: dateHover; cursorShape: Qt.PointingHandCursor }
-            TapHandler { onTapped: root.dateClicked() }
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onClicked: mouse => {
+                    if (mouse.button === Qt.RightButton)
+                        root.dateRightClicked()
+                    else
+                        root.dateClicked()
+                }
+            }
         }
 
         Item {
@@ -71,7 +82,16 @@ Item {
             }
 
             HoverHandler { id: timeHover; cursorShape: Qt.PointingHandCursor }
-            TapHandler { onTapped: root.timeClicked() }
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onClicked: mouse => {
+                    if (mouse.button === Qt.RightButton)
+                        root.timeRightClicked()
+                    else
+                        root.timeClicked()
+                }
+            }
         }
     }
 }

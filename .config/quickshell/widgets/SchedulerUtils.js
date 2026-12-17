@@ -555,10 +555,9 @@ function scheduleCutoff() {
 
 // ---- month view helpers ----
 //
-// The month popup uses the same convention as the rest of the card and as
-// CalendarCard: a Gregorian grid with Sunday first, and day keys are
-// "YYYY-MM-DD" in the local Gregorian calendar. `month` is 0-based, like
-// Date.getMonth().
+// The month popup uses the same configurable week-start convention as
+// CalendarCard. Day keys remain Gregorian "YYYY-MM-DD" values, and `month`
+// is 0-based, like Date.getMonth().
 
 // "2026-03-09" -> { y: 2026, m: 2, d: 9 }, or null when it is not a real day.
 function parseKey(key) {
@@ -593,10 +592,14 @@ function shiftMonth(year, month, delta) {
     return { year: Math.floor(total / 12), month: ((total % 12) + 12) % 12 }
 }
 
-// Forty-two cells (six weeks, Sunday first). Days outside the month are
-// { valid: false } so neighbouring months never leak into the grid.
-function monthCells(year, month) {
-    var offset = new Date(year, month, 1, 12).getDay()
+// Forty-two cells (six weeks). `firstDayOfWeek` follows Date.getDay():
+// Sunday = 0 through Saturday = 6. Days outside the month are { valid: false }.
+function monthCells(year, month, firstDayOfWeek) {
+    var start = Number(firstDayOfWeek)
+    if (!isFinite(start) || Math.floor(start) !== start || start < 0 || start > 6)
+        start = 0
+    var weekday = new Date(year, month, 1, 12).getDay()
+    var offset = (weekday - start + 7) % 7
     var count = new Date(year, month + 1, 0).getDate()
     var cells = []
     for (var i = 0; i < 42; i++) {
