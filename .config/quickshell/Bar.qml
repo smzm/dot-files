@@ -86,7 +86,11 @@ PanelWindow {
     // timeline and slides into its projects board.
     SchedulerButton {
         id: schedulerBtn
-        onClicked: popup.pinClick("scheduler")
+        // Click opens; double-click pins (and unpins). The icon itself is
+        // filled while pinned, so it has no separate pin badge.
+        pinned: popup.isPinned("scheduler")
+        onClicked: popup.openClick("scheduler")
+        onDoubleClicked: popup.togglePin("scheduler")
         anchors {
             left: media.right
             leftMargin: 8
@@ -260,8 +264,8 @@ PanelWindow {
     }
 
     // ---- pin badges ----------------------------------------------------------
-    // Every card is pinned open by clicking its icon. A small pin on the icon
-    // shows which one is, and clicking the pin lets go. The VPN button draws
+    // Every card but the scheduler is pinned open by clicking its icon. A
+    // small pin on the icon shows which one is, and clicking the pin lets go. The VPN button draws
     // its own.
     component TriggerPin: PinBadge {
         required property string name
@@ -279,7 +283,6 @@ PanelWindow {
 
     TriggerPin { name: "weather"; trigger: weather }
     TriggerPin { name: "media"; trigger: media }
-    TriggerPin { name: "scheduler"; trigger: schedulerBtn }
     TriggerPin { name: "network"; trigger: networkBtn }
     TriggerPin { name: "system"; trigger: systemBtn }
     TriggerPin { name: "bluetooth"; trigger: bluetoothBtn }

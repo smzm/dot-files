@@ -15,7 +15,14 @@ connections (nm-applet shows them too).
 
 ## Kill switch and split tunnel
 
-These change the firewall and routes, which needs root. Install the small helper once:
+These change the firewall and routes, which needs root. The card installs and
+updates its small helper on its own: when it is missing or older than the app,
+or when the note on the Shield/Split page asks for it, press Install/Update (or
+let the card ask once at startup) and approve the administrator prompt. The
+helper stays root-owned for safety, so the desktop asks for approval; nothing
+is copied into place by your user directly. If no approval dialog is available
+(some minimal desktop sessions have no polkit agent), run the same installer
+in a terminal as a fallback:
 
     sh ~/.config/quickshell/scripts/install-vpn-helper.sh
 
@@ -23,11 +30,11 @@ It installs a root-owned copy of `vpn-fw.py`, lets your user run only that
 program through sudo without a password, and enables a boot service that loads
 the "Always" kill switch rules before the network starts. Remove it with
 `--uninstall`. Without the helper, connecting, importing and health checks
-still work; the Shield and Split pages show a note.
+still work; the Shield and Split pages show a note with an Install button.
 
 ## Whole system through the VPN
 
-While a tunnel is up (and the Split mode is not "Only the VPN"), everything on the
+While a tunnel is up (and the Split mode is not "Through the VPN"), everything on the
 computer goes through it: terminal, browser, every app. The only exceptions are the
 networks, sites and apps you put on the Split page. What enforces this:
 
@@ -46,15 +53,87 @@ networks, sites and apps you put on the Split page. What enforces this:
 - Kill switch "Auto" is now the default for a new installation. It holds all traffic
   when the tunnel drops. Existing settings are kept: if the Shield page says "Off",
   nothing is held while the VPN is down. Pick Auto or Always there.
-- "Only the VPN" (Split page) is the opposite of a full tunnel: only the listed networks use
-  the VPN and everything else stays outside. Use "Skip the VPN" for exceptions.
+- Each Split tab (Networks, Rule lists, Apps) has its own mode. "Through the VPN"
+  on a tab means only the entries on that tab use the VPN; "Skip the VPN" means
+  the entries on that tab bypass the VPN while everything else uses the tunnel.
+  The tabs can be mixed freely. If any tab is set to "Skip the VPN", everything
+  else goes through the VPN; if only "Through the VPN" tabs are active, everything
+  else uses the normal connection. On an overlap, "Through the VPN" wins.
+- Apps started from the Split page can skip the VPN or be forced through it
+  independently of the network tabs. Forcing apps through uses a cgroup mark and
+  its own route table; skipping apps keeps them on the physical default route.
 - An older installed helper ignores all of this without saying so. The card now shows
-  "The firewall helper is out of date" until you run `sh scripts/install-vpn-helper.sh` again.
+  "The firewall helper is out of date" and offers to install the current copy with
+  administrator approval (the card also asks automatically once after an update).
 - WireGuard: the peer's `AllowedIPs` must contain `0.0.0.0/0` (and `::/0` for IPv6), or the
   server itself only accepts part of the traffic.
 - The `chain mark` of the app-bypass rules is now `chain appmark`: `mark` is a keyword that
   nftables refuses as a chain name, which made the whole firewall load fail while an app was
   on the Split page.
+
+## Leak protection (helper version 4)
+
+The card installs the updated helper automatically after an app update (asking for
+administrator approval through the desktop dialog); the Update button in the helper
+note does the same. Until then the card shows "The firewall helper is out of date".
+What versions 3 and 4 add:
+
+- **DNS always has a way out.** The guard refuses plain DNS on every interface except the tunnel. If the
+  VPN pushes no DNS servers, nothing could resolve a name (the card's "Could not resolve host" errors).
+  Now the helper puts 1.1.1.1 and 9.9.9.9 on the tunnel link with `resolvectl` (and `~.` as routing domain),
+  but only when the tunnel has none of its own. The profile is also given those servers on the next
+  connect, which covers systems without systemd-resolved. A profile that has servers is never touched.
+- **Plain DNS is redirected into the tunnel.** Whatever resolver the system is set to use (the router, an
+  address in `/etc/resolv.conf`, systemd-resolved, anything), a name lookup that would leave outside the tunnel
+  is sent to the tunnel's own DNS server instead (1.1.1.1 if the VPN pushes none), with the tunnel's address as
+  its source. So `ping example.com` works at once, with no setup, and nothing is asked outside the tunnel.
+  A lookup forced out of the physical interface is still refused. Applies while the guard is up and the
+  "DNS" option on the Shield page is on.
+- **While the tunnel is up, nothing else leaves.** Even with the kill switch off, anything not going through
+  the tunnel is refused, except the VPN servers, DHCP, the local network (if allowed), excluded networks and
+  bypassed apps. A program bound to the physical interface, or a default route that failed to install,
+  can no longer bypass the tunnel.
+- **Refused, not dropped.** Blocked connections fail at once instead of hanging, so apps fall back to IPv4 or to
+  the tunnel's resolver quickly. The refusal goes to the program, not onto the network.
+- **The kill switch is checked.** After loading, the helper confirms the rules are really in force. If they
+  cannot be loaded, it blocks all traffic (loopback and DHCP only) and says so, and the card does not start a
+  connection without the kill switch (when the helper is installed and the kill switch is not Off).
+- **Leak test.** While connected, run `python3 ~/.config/quickshell/scripts/vpn-ctl.py leaktest`. It checks routes,
+  the exit address, a connection forced out of the physical interface, DNS (including DNS forced out of the
+  physical interface) and IPv6, and says what each found.
+- **Live test.** `sudo bash scripts/tests/live-leak-test.sh` loads the real rules in network namespaces and
+  counts the packets that reach the "ISP" side. The control run without rules must leak, every protected run
+  must show 0.
+
+## Rule lists (helper version 6)
+
+The Split page has a Rule lists tab. Add the address of a plain text list (for
+example a raw GitHub address); nothing is built in or added for you. A list can
+hold one network or CIDR per line, Clash/Surge style `IP-CIDR,10.0.0.0/8` and
+`DOMAIN-SUFFIX,example.com` lines, or v2ray `domain:` / `full:` lines. Comments
+and unsupported rule types are skipped, and a list refuses blanket or suspiciously
+broad prefixes (anything wider than IPv4 `/8` or IPv6 `/12`). Malformed lines
+are skipped one at a time, and an update that yields
+no usable entries is rejected while the last good entries stay active. Enabled
+lists are switched on and off from the tab, fed into the split rules just like
+the networks typed in by hand, and refreshed once a day (or with the update
+button). Turning on a list while the Rule lists tab is Off switches that tab to
+"Skip the VPN". Each Split tab remembers its own mode, so networks, rule lists
+and apps can use different modes at the same time. Up
+to 64 sites from a list are looked up (each site's addresses are refreshed with
+the other sites), and lists are capped at 8192 networks; the card shows how many
+lines were skipped.
+
+Helper version 7 adds per-tab split modes and forcing selected apps through
+the VPN. Helper version 5 raised the split limit from 256 to 8192 networks and
+clears and installs the routes in batches. Helper version 6 makes large lists fast:
+excluded networks live in a dedicated routing table selected by one policy
+rule (instead of one policy rule per network), adjacent/overlapping prefixes
+are merged, and the firewall uses shared nftables interval sets. The card warns
+that the helper is out of date if an older helper is asked to handle more than
+256 networks. The card offers to install the current helper with administrator
+approval; if it cannot ask, use `sh ~/.config/quickshell/scripts/install-vpn-helper.sh`
+in a terminal.
 
 ## Things to know
 
@@ -66,6 +145,10 @@ networks, sites and apps you put on the Split page. What enforces this:
   the others last until the shell restarts. The player's old click actions moved: right
   click the pill for play/pause (middle click is still next track), and right click the
   bell for Do not disturb.
+- Flags: the flag next to each saved server is the country of the server's own address,
+  looked up directly, so it is right even before you connect. While connected, the exit
+  location is looked up through the tunnel; if that lookup sees a different country than the
+  server is in (it saw your own address), the server's country is shown instead.
 - Volume: scroll up on the player pill or on the card's volume slider to raise it, down to
   lower it.
 - Kill switch modes: Off, Auto (armed from the moment you press Connect until
@@ -74,13 +157,16 @@ networks, sites and apps you put on the Split page. What enforces this:
   `https://www.example.com/page` works too) in the Split page, next to the
   networks. The card looks up the site's addresses, routes them like the
   networks, and looks them up again every 5 minutes because they change. Add
-  each name you need (`example.com` and `cdn.example.com` are different), and
-  re-run `install-vpn-helper.sh` once to let the helper accept more than 64 addresses.
+  each name you need (`example.com` and `cdn.example.com` are different). The card
+  installs the current helper through its approval dialog; the helper accepts more
+  than 64 addresses and up to 8192 split networks, including rule lists.
   Names are looked up with your system DNS: with the VPN up that is usually the
   VPN's DNS, which may give other addresses than your local one for some sites.
-- Split "Skip the VPN" works live. "Only the VPN" needs a fresh tunnel; the card
-  shows a Reconnect button when that is the case.
-- Apps on the Split page only skip the VPN when started with the play button there.
+- Split "Skip the VPN" works live. Switching a tab or app mode between Off and
+  "Through the VPN" changes whether the tunnel carries the default route, so it
+  needs a fresh tunnel; the card shows a Reconnect button when that is the case.
+- Apps on the Split page only use the mode chosen on the Apps tab when started
+  with the play button there.
 - The country flag comes from a lookup of the tunnel's public address, made
   through the tunnel. Five services (ipwho.is, ipinfo.io, ip-api.com,
   country.is, ipapi.co) are asked and the country most of them agree on wins,

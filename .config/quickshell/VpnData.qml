@@ -27,9 +27,18 @@ Singleton {
     readonly property string stateName: data.state || "off"
     readonly property var profiles: data.profiles || []
     readonly property var settings: data.settings || ({ killswitch: "off", lan: true, dns: true,
-                                                         reconnect: true, autoconnect: false, split: "off" })
+                                                         reconnect: true, autoconnect: false, split: "off",
+                                                         splitLists: "off", splitApps: "exclude" })
+    // Per-tab split mode: networks, lists and apps each choose their own.
+    readonly property var splitModes: data.splitModes || ({
+        networks: settings.split || "off",
+        lists: settings.splitLists !== undefined ? settings.splitLists : (settings.split || "off"),
+        apps: settings.splitApps !== undefined ? settings.splitApps : "exclude"
+    })
+    readonly property bool splitActive: data.splitActive === true
     readonly property var rules: data.rules || []
     readonly property var domains: data.domains || []   // sites: { name, ips }
+    readonly property var lists: data.lists || []       // rule lists: { id, url, enabled, ... }
     readonly property var apps: data.apps || []
     readonly property var geo: data.geo || ({})
     readonly property string iface: data.iface || ""
@@ -130,6 +139,9 @@ Singleton {
             : label === "Disconnecting" ? "Could not disconnect"
             : label === "Saving" ? "Could not save the change"
             : label === "Removing" ? "Could not remove the server"
+            : label === "Adding list" ? "Could not add the list"
+            : label === "Updating list" ? "Could not update the list"
+            : label === "Installing helper" ? "Could not install the firewall helper"
             : label + " failed"
     }
 
@@ -254,6 +266,23 @@ Singleton {
                 root.refresh()
             }
         }
+    }
+
+    // The country of every saved server, from the server's own address. Run
+    // once at start and whenever the list of servers changes.
+    property string serversKey: ""
+    function updateServers() {
+        const key = profiles.map(p => p.uuid + "|" + p.endpoint).join(",")
+        if (key === "" || key === serversKey || serversProc.running)
+            return
+        serversKey = key
+        serversProc.running = true
+    }
+    onProfilesChanged: updateServers()
+    Process {
+        id: serversProc
+        command: [root.script, "servers"]
+        stdout: StdioCollector { onStreamFinished: root.refresh() }
     }
 
     Process {

@@ -3,6 +3,7 @@
 #
 #   sh install-vpn-helper.sh              install (asks for sudo once)
 #   sh install-vpn-helper.sh --uninstall  remove everything it installed
+# The VPN card runs this through pkexec when an install or update is needed.
 #
 # What it does:
 #   * copies vpn-fw.py to /usr/local/lib/quickshell/vpn-fw (owned by root, so
@@ -18,7 +19,18 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 who=${SUDO_USER:-}
-[ -n "$who" ] && [ "$who" != root ] || { echo "Run this as your normal user, not as root." >&2; exit 1; }
+if [ -z "$who" ]; then
+    # pkexec has no SUDO_USER; the card passes QS_VPN_USER, and PKEXEC_UID is
+    # the fallback when the script is started directly with pkexec.
+    who=${QS_VPN_USER:-}
+    if [ -z "$who" ] && [ -n "${PKEXEC_UID:-}" ]; then
+        who=$(getent passwd "$PKEXEC_UID" 2>/dev/null | cut -d: -f1 || true)
+    fi
+fi
+if [ -z "$who" ] || [ "$who" = root ] || ! id "$who" >/dev/null 2>&1; then
+    echo "Run this as your normal user, not as root." >&2
+    exit 1
+fi
 
 dest=/usr/local/lib/quickshell/vpn-fw
 rule=/etc/sudoers.d/quickshell-vpn

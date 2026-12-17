@@ -85,7 +85,15 @@ def yt_dlp_thumbnail(page_url: str, cookie_browser: str) -> str:
         "--socket-timeout", "7", "--dump-single-json",
     ]
     if cookie_browser:
-        command.extend(["--cookies-from-browser", cookie_browser])
+        try:
+            helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookie-spec.py")
+            out = subprocess.run([sys.executable, "-I", helper, cookie_browser],
+                                 capture_output=True, text=True, timeout=5, check=False)
+            spec = out.stdout.split("\t", 1)[0].strip()
+        except (OSError, subprocess.SubprocessError):
+            spec = ""
+        if spec:
+            command.extend(["--cookies-from-browser", spec])
     command.append(page_url)
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=18, check=False)

@@ -19,6 +19,8 @@ Item {
     readonly property bool typing: inputFocused
 
     signal closeRequested()
+    // Asks the timeline to show another day (the month popup uses it).
+    signal dayRequested(string key)
     property int session: 0
     property string selectedDayKey: SchedulerUtils.keyForOffset(0)
 
@@ -28,6 +30,23 @@ Item {
     property bool transitioning: false
     property bool pendingPop: false
     property var pendingReplace: null
+    // A page-level overlay (the timeline's "Add to timeline" sheet) that wants
+    // Escape before the card navigates back. It must have a close() method.
+    property var overlay: null
+
+    // Multi-select (tasks and modules on a project page). The page that is
+    // selecting registers itself as `selectionOwner` (it must have a
+    // `selecting` flag and an exitSelection() method) and keeps
+    // `selectionCount` current. The header shows the count, Escape and the
+    // back arrow leave the mode before they navigate.
+    property var selectionOwner: null
+    property int selectionCount: 0
+    readonly property bool selectionActive: selectionOwner !== null && selectionOwner.selecting === true
+
+    function exitSelection() {
+        if (selectionOwner && selectionOwner.exitSelection)
+            selectionOwner.exitSelection()
+    }
 
     readonly property var currentPage: pages && pages.length > 0
         ? pages[Math.max(0, Math.min(activeIndex, pages.length - 1))]
@@ -45,10 +64,14 @@ Item {
     }
 
     readonly property string titleText: {
+        if (selectionActive)
+            return selectionCount === 0 ? "Select items" : selectionCount + " selected"
         if (pageKind === "projects")
             return "Projects"
         if (pageKind === "newProject")
             return "New project"
+        if (pageKind === "settings")
+            return "Settings"
         if (pageKind === "project" || pageKind === "module") {
             if (pageKind === "module")
                 return currentModuleHit && currentModuleHit.module
@@ -59,12 +82,16 @@ Item {
     }
 
     readonly property string subtitleText: {
+        if (selectionActive)
+            return "Click to select  ·  Esc to cancel"
         if (pageKind === "projects") {
             const n = SchedulerData.projects.length
             return n === 0 ? "No projects yet" : n + (n === 1 ? " project" : " projects")
         }
         if (pageKind === "newProject")
             return "Set up a new workspace"
+        if (pageKind === "settings")
+            return "Data, backup and timeline"
         if (pageKind === "project") {
             if (!currentProject)
                 return "Project"
@@ -97,6 +124,10 @@ Item {
     }
 
     function reset() {
+        ctxMenu.close()
+        if (overlay)
+            overlay.close()
+        exitSelection()
         stopAnimations()
         transitioning = false
         pendingPop = false
@@ -113,6 +144,20 @@ Item {
 
     function syncSelectedDay(offset) {
         selectedDayKey = SchedulerUtils.keyForOffset(offset)
+    }
+
+    // Show `key` ("YYYY-MM-DD") in the timeline. The timeline owns the day
+    // and reports back through syncSelectedDay, so selectedDayKey follows.
+    function goToDay(key) {
+        if (SchedulerUtils.parseKey(key) === null)
+            return
+        dayRequested(key)
+    }
+
+    function toggleMonth() {
+        if (pageKind !== "timeline" || transitioning)
+            return
+        monthPopup.toggle()
     }
 
     function pushPages(descs) {
@@ -137,6 +182,10 @@ Item {
     function back() {
         if (transitioning)
             return
+        if (selectionActive) {
+            exitSelection()
+            return
+        }
         if (activeIndex <= 0) {
             if (root.active)
                 root.closeRequested()
@@ -152,6 +201,27 @@ Item {
     function openProjects() {
         if (pageKind === "timeline")
             pushPage({ kind: "projects" })
+    }
+
+    function openSettings() {
+        if (pageKind === "timeline")
+            pushPage({ kind: "settings" })
+    }
+
+    // Shared right-click menu. Pages call this with any item and a position
+    // inside it; `handler(id)` runs when a menu entry is chosen.
+    property var menuHandler: null
+
+    function openMenu(sourceItem, x, y, items, handler) {
+        if (transitioning || !sourceItem)
+            return
+        const p = sourceItem.mapToItem(root, x, y)
+        menuHandler = handler || null
+        ctxMenu.openAt(p.x, p.y, items)
+    }
+
+    function closeMenu() {
+        ctxMenu.close()
     }
 
     function openNewProject() {
@@ -219,8 +289,16 @@ Item {
             if (titleReveal < 1)
                 titleReveal = 1
         } else {
+            monthPopup.close()
+            exitSelection()
             inputFocused = false
         }
+    }
+    onPageKindChanged: {
+        ctxMenu.close()
+        if (overlay)
+            overlay.close()
+        exitSelection()
     }
     onTitleTextChanged: startTitleReveal()
     onSubtitleTextChanged: startTitleReveal()
@@ -235,7 +313,16 @@ Item {
     Component.onDestruction: inputFocused = false
 
     Keys.onEscapePressed: event => {
-        if (activeIndex > 0) {
+        if (ctxMenu.opened) {
+            ctxMenu.close()
+            event.accepted = true
+        } else if (overlay) {
+            overlay.close()
+            event.accepted = true
+        } else if (selectionActive) {
+            exitSelection()
+            event.accepted = true
+        } else if (activeIndex > 0) {
             back()
             event.accepted = true
         } else if (active) {
@@ -316,15 +403,19 @@ Item {
                 anchors.centerIn: parent
                 width: 32; height: 32
                 radius: 10
-                color: SchedulerUtils.colorAlpha(Theme.accent, 0.16)
+                color: SchedulerUtils.colorAlpha(Theme.accent,
+                    monthPopup.opened ? 0.34 : (calendarMouse.containsMouse ? 0.26 : 0.16))
                 border.width: 1
-                border.color: SchedulerUtils.colorAlpha(Theme.accent, 0.28)
+                border.color: SchedulerUtils.colorAlpha(Theme.accent,
+                    monthPopup.opened || calendarMouse.containsMouse ? 0.5 : 0.28)
                 opacity: root.activeIndex > 0 ? 0 : 1
-                scale: root.activeIndex > 0 ? 0.88 : 1
+                scale: root.activeIndex > 0 ? 0.88 : (calendarMouse.pressed ? 0.93 : 1)
                 visible: opacity > 0.01
 
                 Behavior on opacity { NumberAnimation { duration: 180 } }
-                Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                Behavior on color { ColorAnimation { duration: 120 } }
+                Behavior on border.color { ColorAnimation { duration: 120 } }
 
                 Icon {
                     anchors.centerIn: parent
@@ -332,6 +423,16 @@ Item {
                     size: 17
                     strokeWidth: 2
                     color: Theme.accent
+                }
+
+                // Opens the month popup.
+                MouseArea {
+                    id: calendarMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: root.activeIndex === 0 && !root.transitioning
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.toggleMonth()
                 }
             }
 
@@ -373,12 +474,55 @@ Item {
         Item {
             id: rightSlot
             anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
-            width: 96
+            // Timeline: Projects + gear. Other pages keep the 96 px footprint.
+            width: root.pageKind === "timeline" ? 134 : 96
             height: 32
+
+            Behavior on width { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+
+            Rectangle {
+                id: settingsButton
+                anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                width: 30; height: 30
+                radius: 10
+                color: settingsMouse.containsMouse ? Theme.surfaceHover : Theme.surface
+                border.width: 1
+                border.color: settingsMouse.containsMouse
+                    ? SchedulerUtils.colorAlpha(Theme.accent, 0.38)
+                    : Theme.alpha(Theme.text, 0.1)
+                opacity: root.pageKind === "timeline" ? 1 : 0
+                scale: root.pageKind === "timeline"
+                    ? (settingsMouse.pressed ? 0.92 : 1) : 0.94
+                visible: opacity > 0.01
+                enabled: root.pageKind === "timeline" && !root.transitioning
+
+                Behavior on opacity { NumberAnimation { duration: 170 } }
+                Behavior on scale { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+                Behavior on color { ColorAnimation { duration: 120 } }
+                Behavior on border.color { ColorAnimation { duration: 120 } }
+
+                Icon {
+                    anchors.centerIn: parent
+                    name: "gear"
+                    size: 15
+                    strokeWidth: 2
+                    color: settingsMouse.containsMouse ? Theme.accent : Theme.textMuted
+                    rotation: settingsMouse.containsMouse ? 45 : 0
+                    Behavior on rotation { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+                    Behavior on color { ColorAnimation { duration: 140 } }
+                }
+                MouseArea {
+                    id: settingsMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.openSettings()
+                }
+            }
 
             Rectangle {
                 id: projectsButton
-                anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                anchors { right: settingsButton.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
                 width: 96; height: 30
                 radius: 10
                 color: projectsMouse.containsMouse
@@ -549,6 +693,8 @@ Item {
                             return projectComp
                         if (kind === "newProject")
                             return newProjectComp
+                        if (kind === "settings")
+                            return settingsComp
                         return timelineComp
                     }
                     onLoaded: {
@@ -577,6 +723,37 @@ Item {
     Component {
         id: newProjectComp
         SchedulerNewProject { }
+    }
+    Component {
+        id: settingsComp
+        SchedulerSettings { }
+    }
+
+    // Month picker. Covers the page area only, so the header (and the tile
+    // that opens it) stays usable; below the context menu.
+    SchedulerMonthPopup {
+        id: monthPopup
+        anchors {
+            left: parent.left; right: parent.right
+            top: header.bottom; bottom: parent.bottom
+        }
+        z: 90
+        controller: root
+        selectedKey: root.selectedDayKey
+        onDaySelected: key => root.goToDay(key)
+    }
+
+    // Shared right-click menu, above every page and the header.
+    SchedulerContextMenu {
+        id: ctxMenu
+        anchors.fill: parent
+        z: 100
+        onTriggered: id => {
+            const h = root.menuHandler
+            root.menuHandler = null
+            if (h)
+                h(id)
+        }
     }
 
     // A quiet scroll hint rail is provided by each scrolling page; the card

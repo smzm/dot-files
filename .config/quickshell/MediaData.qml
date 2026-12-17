@@ -997,16 +997,16 @@ Singleton {
             saved.subLangs = next.join(",")
     }
 
-    // Browser name yt-dlp understands, for --cookies-from-browser.
+    // Identity of the playing player ("dbus name|desktop entry|name"), or ""
+    // when browser login is off. Resolved to a profile when a download runs.
     function cookieBrowser() {
         if (!root.player || !root.useCookies)
             return ""
-        const id = ((root.player.dbusName || "") + " " + (root.player.desktopEntry || "")).toLowerCase()
-        const known = ["firefox", "chromium", "chrome", "brave", "vivaldi", "opera", "edge", "zen"]
-        for (let i = 0; i < known.length; i++)
-            if (id.indexOf(known[i]) >= 0)
-                return known[i] === "edge" ? "edge" : known[i]
-        return ""
+        // No browser names here: this identifies the player, and
+        // scripts/cookie-spec.py finds the process that owns it and the
+        // profile that process has open (any Firefox/Chromium based browser).
+        const p = root.player
+        return [p.dbusName || "", p.desktopEntry || "", p.identity || ""].join("|")
     }
 
     // Some players (Radio Javan) report only the site's home page. That names

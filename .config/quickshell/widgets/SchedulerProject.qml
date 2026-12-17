@@ -56,10 +56,185 @@ Item {
         { value: 120, label: "2h" }
     ]
 
+    // ---- selection mode ----
+    // `selection` maps an id to its kind ("task" or "module"). It is always
+    // replaced, never mutated, so bindings see every change.
+    property bool selecting: false
+    property var selection: ({})
+    readonly property int selectionCount: Object.keys(selection).length
+    readonly property bool canMutate: ready && !frozen
+    readonly property bool allSelected: selectionCount > 0
+        && selectionCount === submodules.length + tasks.length
+
+    function isSelected(id) {
+        return selection[id] !== undefined
+    }
+
+    function toggleSelected(kind, id) {
+        const next = Object.assign({}, selection)
+        if (next[id] !== undefined)
+            delete next[id]
+        else
+            next[id] = kind
+        selection = next
+    }
+
+    function enterSelection(kind, id) {
+        if (!canMutate)
+            return
+        closeComposer()
+        const next = ({})
+        if (id)
+            next[id] = kind
+        selection = next
+        selecting = true
+    }
+
+    function exitSelection() {
+        selecting = false
+        selection = ({})
+    }
+
+    function selectAll() {
+        const next = ({})
+        for (let i = 0; i < submodules.length; i++)
+            if (submodules[i] && submodules[i].id)
+                next[submodules[i].id] = "module"
+        for (let j = 0; j < tasks.length; j++)
+            if (tasks[j] && tasks[j].id)
+                next[tasks[j].id] = "task"
+        selection = next
+    }
+
+    function selectionTargets() {
+        const out = []
+        const ids = Object.keys(selection)
+        for (let i = 0; i < ids.length; i++)
+            out.push(SchedulerData.target(selection[ids[i]], ids[i]))
+        return out
+    }
+
+    // Items can vanish under the selection (removed here or in Scheduler).
+    function pruneSelection() {
+        if (!selecting)
+            return
+        const alive = ({})
+        for (let i = 0; i < submodules.length; i++)
+            if (submodules[i])
+                alive[submodules[i].id] = true
+        for (let j = 0; j < tasks.length; j++)
+            if (tasks[j])
+                alive[tasks[j].id] = true
+        const next = ({})
+        const ids = Object.keys(selection)
+        let changed = false
+        for (let k = 0; k < ids.length; k++) {
+            if (alive[ids[k]])
+                next[ids[k]] = selection[ids[k]]
+            else
+                changed = true
+        }
+        if (changed)
+            selection = next
+    }
+
+    function syncSelection() {
+        if (!controller)
+            return
+        if (selecting) {
+            controller.selectionOwner = root
+            controller.selectionCount = selectionCount
+        } else if (controller.selectionOwner === root) {
+            controller.selectionOwner = null
+            controller.selectionCount = 0
+        }
+    }
+
+    onSelectingChanged: syncSelection()
+    onSelectionCountChanged: if (selecting && controller) controller.selectionCount = selectionCount
+    onPageActiveChanged: if (!pageActive && selecting) exitSelection()
+
+    function applyBulkStatus(status) {
+        if (selectionCount === 0)
+            return
+        SchedulerData.bulkSetStatus(status, selectionTargets(), ok => {
+            if (ok)
+                root.exitSelection()
+        })
+    }
+
+    function removeSelection() {
+        if (selectionCount === 0)
+            return
+        SchedulerData.removeItems(selectionTargets(), ok => {
+            if (ok)
+                root.exitSelection()
+        })
+    }
+
+    // ---- item menu (right-click) ----
+
+    // "todo" / "doing" / "done" when every task agrees, otherwise "".
+    function uniformStatus(kind, data) {
+        const list = kind === "task" ? [data] : SchedulerUtils.moduleTasks(data)
+        if (list.length === 0)
+            return ""
+        const first = list[0].status || "todo"
+        for (let i = 1; i < list.length; i++)
+            if ((list[i].status || "todo") !== first)
+                return ""
+        return first
+    }
+
+    function openEdit(kind, data) {
+        if (!data)
+            return
+        editSheet.openFor(kind, data.id, data.name, data.desc, kind === "task" ? Number(data.duration) : 0)
+    }
+
+    // `card` is the row that was clicked: it is the position source for the
+    // menu and owns the confirmed remove control (armRemove()).
+    function openItemMenu(kind, data, card, x, y) {
+        if (!controller || !ready || !data || selecting)
+            return
+        if (frozen) {
+            SchedulerData.actionError = "Frozen projects are read-only"
+            return
+        }
+        const current = uniformStatus(kind, data)
+        const statuses = []
+        for (let i = 0; i < SchedulerUtils.STATUS.length; i++)
+            statuses.push({
+                id: "status:" + SchedulerUtils.STATUS[i][0],
+                label: SchedulerUtils.STATUS[i][1],
+                checked: current === SchedulerUtils.STATUS[i][0]
+            })
+        const hasTasks = kind === "task" || SchedulerUtils.moduleTasks(data).length > 0
+        const items = [
+            { id: "update", label: "Update", icon: "edit" },
+            { id: "status", label: "Change status", icon: "list", submenu: statuses, enabled: hasTasks },
+            { id: "select", label: "Select", icon: "checksquare" },
+            { separator: true },
+            { id: "remove", label: "Remove", icon: "trash", danger: true }
+        ]
+        controller.openMenu(card, x, y, items, id => {
+            if (id === "update")
+                root.openEdit(kind, data)
+            else if (id === "select")
+                root.enterSelection(kind, data.id)
+            else if (id === "remove")
+                card.armRemove()
+            else if (id.indexOf("status:") === 0)
+                SchedulerData.setStatus(kind, data.id, id.substring(7))
+        })
+    }
+
     function resetView() {
         flick.contentY = 0
         composerMode = ""
         composerSubmitting = false
+        exitSelection()
+        editSheet.close()
         syncTyping()
     }
 
@@ -129,7 +304,19 @@ Item {
     onPageDataChanged: resetView()
     onReadyChanged: if (!ready) resetView()
     Component.onCompleted: syncTyping()
-    Component.onDestruction: if (controller && controller.inputFocused) controller.inputFocused = false
+    Component.onDestruction: {
+        if (controller && controller.inputFocused)
+            controller.inputFocused = false
+        if (controller && controller.selectionOwner === root) {
+            controller.selectionOwner = null
+            controller.selectionCount = 0
+        }
+    }
+
+    Connections {
+        target: SchedulerData
+        function onProjectsChanged() { root.pruneSelection() }
+    }
 
     Timer {
         id: composerFocusTimer
@@ -233,13 +420,26 @@ Item {
         readonly property bool scheduled: SchedulerUtils.isScheduled(
             SchedulerData.sched, root.dayKey, "module", modCard.moduleData.id) !== null
         readonly property bool complete: stats.total > 0 && stats.done === stats.total
+        readonly property bool picked: !!(root.selecting && modCard.moduleData
+            && root.isSelected(modCard.moduleData.id))
+        property bool removing: false
+
+        function armRemove() { modDelete.arm(true) }
 
         width: parent ? parent.width : 0
         height: 72
         radius: 13
-        color: hovered ? Theme.surfaceHover : Theme.surface
+        color: picked ? SchedulerUtils.colorAlpha(modColor, 0.16)
+            : hovered ? Theme.surfaceHover : Theme.surface
         border.width: 1
-        border.color: hovered ? SchedulerUtils.colorAlpha(modColor, 0.45) : Theme.alpha(Theme.text, 0.06)
+        border.color: picked ? SchedulerUtils.colorAlpha(modColor, 0.7)
+            : hovered ? SchedulerUtils.colorAlpha(modColor, 0.45) : Theme.alpha(Theme.text, 0.06)
+        opacity: removing ? 0 : 1
+        scale: removing ? 0.96 : 1
+        enabled: !removing
+
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
         Behavior on color { ColorAnimation { duration: 130 } }
         Behavior on border.color { ColorAnimation { duration: 150 } }
@@ -346,10 +546,33 @@ Item {
             name: "chevronright"
             size: 13
             strokeWidth: 2.2
+            opacity: root.selecting ? 0 : 1
             color: modCard.hovered ? Theme.text : Theme.alpha(Theme.text, 0.28)
             x: parent.width - width - 11 + (modCard.hovered ? 2 : 0)
             Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
             Behavior on color { ColorAnimation { duration: 140 } }
+            Behavior on opacity { NumberAnimation { duration: 140 } }
+        }
+
+        // Selection checkbox, in the chevron's place.
+        Rectangle {
+            anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+            width: 20; height: 20; radius: 6
+            opacity: root.selecting ? 1 : 0
+            visible: opacity > 0.01
+            color: modCard.picked ? modCard.modColor : "transparent"
+            border.width: modCard.picked ? 0 : 1.5
+            border.color: Theme.alpha(Theme.text, 0.4)
+            Behavior on opacity { NumberAnimation { duration: 140 } }
+            Behavior on color { ColorAnimation { duration: 120 } }
+            Icon {
+                anchors.centerIn: parent
+                visible: modCard.picked
+                name: "check"
+                size: 12
+                strokeWidth: 2.6
+                color: "#FFFFFF"
+            }
         }
 
         HoverHandler { id: modHover }
@@ -361,10 +584,28 @@ Item {
                 if (!modCard.moduleData)
                     return
                 if (mouse.button === Qt.RightButton) {
-                    SchedulerData.removeModule(root.projectId, modCard.moduleData.id)
+                    root.openItemMenu("module", modCard.moduleData, modCard, mouse.x, mouse.y)
+                } else if (root.selecting) {
+                    root.toggleSelected("module", modCard.moduleData.id)
                 } else if (root.controller) {
                     root.controller.openModule(root.projectId, modCard.moduleData.id)
                 }
+            }
+        }
+
+        // The only way to remove a module: a cross that asks first.
+        SchedulerDeleteButton {
+            id: modDelete
+            anchors { right: parent.right; top: parent.top; rightMargin: 9; topMargin: 8 }
+            size: 22
+            label: "Remove"
+            visible: root.canMutate && !root.selecting && (modCard.hovered || armed)
+            onConfirmed: {
+                modCard.removing = true
+                SchedulerData.removeItems([SchedulerData.target("module", modCard.moduleData.id)], ok => {
+                    if (!ok)
+                        modCard.removing = false
+                })
             }
         }
     }
@@ -381,25 +622,43 @@ Item {
         readonly property bool scheduled: taskData
             ? SchedulerUtils.isScheduled(SchedulerData.sched, root.dayKey, "task", taskData.id) !== null
             : false
+        readonly property bool picked: !!(root.selecting && taskData && root.isSelected(taskData.id))
+        property bool removing: false
+
+        function armRemove() { taskDelete.arm(true) }
 
         width: parent ? parent.width : 0
         height: 62
         radius: 13
-        color: hovered ? Theme.surfaceHover : Theme.surface
+        color: picked ? SchedulerUtils.colorAlpha(root.tint, 0.16)
+            : hovered ? Theme.surfaceHover : Theme.surface
         border.width: 1
-        border.color: hovered ? SchedulerUtils.colorAlpha(root.tint, 0.4) : Theme.alpha(Theme.text, 0.06)
-        opacity: done ? 0.82 : 1
+        border.color: picked ? SchedulerUtils.colorAlpha(root.tint, 0.7)
+            : hovered ? SchedulerUtils.colorAlpha(root.tint, 0.4) : Theme.alpha(Theme.text, 0.06)
+        opacity: removing ? 0 : (done ? 0.82 : 1)
+        scale: removing ? 0.96 : 1
+        enabled: !removing
 
         Behavior on color { ColorAnimation { duration: 130 } }
         Behavior on border.color { ColorAnimation { duration: 150 } }
         Behavior on opacity { NumberAnimation { duration: 180 } }
+        Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
-        // Right-click removes the task. Kept underneath the status circle so
-        // left clicks still advance the task status as before.
+        // Right-click opens the item menu; in selection mode a click toggles
+        // the row. Kept underneath the status circle, so the circle still
+        // advances the status as before.
         MouseArea {
             anchors.fill: parent
-            acceptedButtons: Qt.RightButton
-            onClicked: if (taskCard.taskData) SchedulerData.removeTask(taskCard.taskData.id)
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            cursorShape: root.selecting ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: mouse => {
+                if (!taskCard.taskData)
+                    return
+                if (mouse.button === Qt.RightButton)
+                    root.openItemMenu("task", taskCard.taskData, taskCard, mouse.x, mouse.y)
+                else if (root.selecting)
+                    root.toggleSelected("task", taskCard.taskData.id)
+            }
         }
 
         Rectangle {
@@ -417,21 +676,27 @@ Item {
             id: statusButton
             x: 12
             anchors.verticalCenter: parent.verticalCenter
-            width: 22; height: 22; radius: 11
-            color: taskCard.done ? root.tint
+            width: 22; height: 22
+            // A round status circle normally; a square checkbox while selecting.
+            radius: root.selecting ? 7 : 11
+            color: root.selecting ? (taskCard.picked ? root.tint : "transparent")
+                : taskCard.done ? root.tint
                 : taskCard.doing ? Theme.alpha(Theme.warning, 0.16) : "transparent"
-            border.width: taskCard.done ? 0 : 1.5
-            border.color: taskCard.doing ? Theme.warning : Theme.alpha(Theme.text, 0.32)
-            scale: statusMouse.pressed ? 0.88 : statusHover.hovered && !root.frozen ? 1.08 : 1
+            border.width: root.selecting ? (taskCard.picked ? 0 : 1.5)
+                : taskCard.done ? 0 : 1.5
+            border.color: root.selecting ? Theme.alpha(Theme.text, 0.4)
+                : taskCard.doing ? Theme.warning : Theme.alpha(Theme.text, 0.32)
+            scale: statusMouse.pressed ? 0.88 : statusHover.hovered && !root.frozen && !root.selecting ? 1.08 : 1
             opacity: root.frozen ? 0.55 : 1
 
+            Behavior on radius { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
             Behavior on color { ColorAnimation { duration: 160 } }
             Behavior on border.color { ColorAnimation { duration: 160 } }
             Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
 
             Icon {
                 anchors.centerIn: parent
-                visible: taskCard.done
+                visible: root.selecting ? taskCard.picked : taskCard.done
                 name: "check"
                 size: 12
                 strokeWidth: 2.6
@@ -439,7 +704,7 @@ Item {
             }
             Rectangle {
                 anchors.centerIn: parent
-                visible: taskCard.doing
+                visible: taskCard.doing && !root.selecting
                 width: 7; height: 7; radius: 3.5
                 color: Theme.warning
             }
@@ -449,7 +714,7 @@ Item {
                 id: statusMouse
                 anchors.fill: parent
                 hoverEnabled: true
-                enabled: !root.frozen
+                enabled: !root.frozen && !root.selecting
                 cursorShape: Qt.PointingHandCursor
                 onClicked: if (taskCard.taskData) SchedulerData.cycleTask(taskCard.taskData.id)
             }
@@ -458,7 +723,7 @@ Item {
         Item {
             anchors {
                 left: statusButton.right; leftMargin: 10
-                right: parent.right; rightMargin: 11
+                right: parent.right; rightMargin: root.canMutate && !root.selecting ? 40 : 11
                 top: parent.top; bottom: parent.bottom
             }
 
@@ -530,6 +795,22 @@ Item {
         }
 
         HoverHandler { id: taskHover }
+
+        // The only way to remove a task: a cross that asks first.
+        SchedulerDeleteButton {
+            id: taskDelete
+            anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+            size: 22
+            label: "Remove"
+            visible: root.canMutate && !root.selecting && (taskCard.hovered || armed)
+            onConfirmed: {
+                taskCard.removing = true
+                SchedulerData.removeItems([SchedulerData.target("task", taskCard.taskData.id)], ok => {
+                    if (!ok)
+                        taskCard.removing = false
+                })
+            }
+        }
     }
 
     // ---- fixed top summary ----
@@ -634,6 +915,10 @@ Item {
                 leftMargin: 14; rightMargin: 14; topMargin: 9
             }
             spacing: 8
+            // Adding is paused while items are being picked.
+            opacity: root.selecting ? 0.3 : 1
+            enabled: !root.selecting
+            Behavior on opacity { NumberAnimation { duration: 160 } }
 
             Rectangle {
                 id: addTaskButton
@@ -727,7 +1012,7 @@ Item {
                 width: parent.width - addTaskButton.width - addModuleButton.width - 16
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight
-                text: "Right-click to remove"
+                text: "Right-click for actions"
                 color: Theme.alpha(Theme.textMuted, 0.78)
                 font.family: Theme.font
                 font.pixelSize: 9
@@ -810,7 +1095,7 @@ Item {
 
             Item {
                 width: 1
-                height: !root.ready ? 0 : root.composerOpen ? 150 : 18
+                height: !root.ready ? 0 : root.composerOpen ? 150 : root.selecting ? 78 : 18
                 Behavior on height { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
             }
         }
@@ -924,14 +1209,14 @@ Item {
         }
     }
 
-    // ---- transient action error (e.g. right-click remove on a frozen project) ----
+    // ---- transient action error (e.g. an action on a frozen project) ----
 
     Rectangle {
         id: actionToast
         z: 26
         visible: opacity > 0.01
-        opacity: root.pageActive && SchedulerData.actionError !== "" && !root.composerOpen ? 1 : 0
-        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 14 }
+        opacity: root.pageActive && SchedulerData.actionError !== "" && !root.composerOpen && !editSheet.opened ? 1 : 0
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: root.selecting ? 76 : 14 }
         width: toastRow.implicitWidth + 28
         height: 32
         radius: 10
@@ -940,6 +1225,7 @@ Item {
         border.color: Theme.alpha(Theme.critical, 0.5)
 
         Behavior on opacity { NumberAnimation { duration: 160 } }
+        Behavior on anchors.bottomMargin { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
 
         Row {
             id: toastRow
@@ -1179,5 +1465,159 @@ Item {
                 }
             }
         }
+    }
+
+    // ---- bulk action bar (selection mode) ----
+
+    Rectangle {
+        id: bulkBar
+        z: 28
+        x: 12
+        width: parent.width - 24
+        height: 52
+        radius: 16
+        color: "#FF1C1C1E"
+        border.width: 1
+        border.color: SchedulerUtils.colorAlpha(root.tint, 0.5)
+        opacity: root.selecting ? 1 : 0
+        visible: opacity > 0.005
+        y: parent.height - height - 12 + (root.selecting ? 0 : height + 24)
+
+        Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 170 } }
+
+        // Swallow clicks so nothing underneath is toggled through the bar.
+        MouseArea { anchors.fill: parent }
+
+        Row {
+            anchors { left: parent.left; leftMargin: 10; verticalCenter: parent.verticalCenter }
+            spacing: 6
+
+            Rectangle {
+                width: cancelLabel.implicitWidth + 20; height: 30; radius: 10
+                color: cancelMouse.containsMouse ? Theme.surfaceHover : Theme.surface
+                border.width: 1
+                border.color: Theme.alpha(Theme.text, 0.08)
+                Behavior on color { ColorAnimation { duration: 110 } }
+                Text {
+                    id: cancelLabel
+                    anchors.centerIn: parent
+                    text: "Cancel"
+                    color: Theme.text
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                }
+                MouseArea {
+                    id: cancelMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.exitSelection()
+                }
+            }
+
+            Rectangle {
+                width: allLabel.implicitWidth + 20; height: 30; radius: 10
+                color: allMouse.containsMouse ? Theme.surfaceHover : Theme.surface
+                border.width: 1
+                border.color: Theme.alpha(Theme.text, 0.08)
+                Behavior on color { ColorAnimation { duration: 110 } }
+                Text {
+                    id: allLabel
+                    anchors.centerIn: parent
+                    text: root.allSelected ? "None" : "All"
+                    color: Theme.text
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                }
+                MouseArea {
+                    id: allMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (root.allSelected)
+                            root.selection = ({})
+                        else
+                            root.selectAll()
+                    }
+                }
+            }
+        }
+
+        // Status for the whole selection.
+        Row {
+            id: statusChips
+            anchors { right: bulkDelete.left; rightMargin: 10; verticalCenter: parent.verticalCenter }
+            spacing: 4
+            opacity: root.selectionCount > 0 ? 1 : 0.4
+            enabled: root.selectionCount > 0
+            Behavior on opacity { NumberAnimation { duration: 140 } }
+
+            Repeater {
+                model: [
+                    { id: "todo", label: "To do", color: "#A1A1A6" },
+                    { id: "doing", label: "Doing", color: "#FFD60A" },
+                    { id: "done", label: "Done", color: "#4cb782" }
+                ]
+                delegate: Rectangle {
+                    required property var modelData
+                    width: chipText.implicitWidth + 26; height: 30; radius: 10
+                    color: chipMouse2.containsMouse ? Theme.alpha(modelData.color, 0.22) : Theme.surface
+                    border.width: 1
+                    border.color: chipMouse2.containsMouse ? Theme.alpha(modelData.color, 0.6) : Theme.alpha(Theme.text, 0.08)
+                    scale: chipMouse2.pressed ? 0.95 : 1
+                    Behavior on color { ColorAnimation { duration: 110 } }
+                    Behavior on border.color { ColorAnimation { duration: 110 } }
+                    Behavior on scale { NumberAnimation { duration: 90 } }
+
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 5
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 6; height: 6; radius: 3
+                            color: modelData.color
+                        }
+                        Text {
+                            id: chipText
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: modelData.label
+                            color: Theme.text
+                            font.family: Theme.font
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                        }
+                    }
+                    MouseArea {
+                        id: chipMouse2
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.applyBulkStatus(modelData.id)
+                    }
+                }
+            }
+        }
+
+        // Bulk remove asks first, like every other delete.
+        SchedulerDeleteButton {
+            id: bulkDelete
+            anchors { right: parent.right; rightMargin: 11; verticalCenter: parent.verticalCenter }
+            size: 30
+            label: "Remove " + root.selectionCount
+            enabled: root.selectionCount > 0
+            opacity: enabled ? 1 : 0.35
+            onConfirmed: root.removeSelection()
+        }
+    }
+
+    SchedulerEditSheet {
+        id: editSheet
+        z: 40
+        controller: root.controller
+        tint: root.tint
     }
 }

@@ -25,14 +25,20 @@ Rectangle {
     readonly property bool typing: active && (editingCount > 0 || browseProc.running)
     readonly property var tabs: ["status", "servers", "shield", "split"]
     readonly property int tabOrder: tabs.indexOf(tab)
-    readonly property int splitOrder: splitTab === "networks" ? 0 : 1
+    readonly property int splitOrder: splitTab === "networks" ? 0 : splitTab === "lists" ? 1 : 2
     readonly property int level: VpnData.health
     readonly property bool off: !VpnData.connected && !VpnData.connecting
         && !VpnData.blocking && !VpnData.dropped
     readonly property var d: VpnData.data
     readonly property var geo: VpnData.geo
+    readonly property bool splitUsed: VpnData.rules.length > 0 || VpnData.domains.length > 0
+        || VpnData.lists.some(l => l.enabled && (l.rules > 0 || l.domains > 0))
+    readonly property string splitMode: VpnData.splitModes[splitTab] || "off"
     readonly property bool helperWanted: VpnData.settings.killswitch !== "off"
-        || VpnData.rules.length > 0 || VpnData.domains.length > 0 || VpnData.apps.length > 0
+        || splitUsed || VpnData.apps.length > 0
+    readonly property bool helperNotice: helperWanted
+        && (!VpnData.data.helper || VpnData.data.helperCurrent === false
+            || VpnData.data.fwError !== "")
     signal closeRequested()
 
     implicitWidth: 400
@@ -87,6 +93,32 @@ Rectangle {
             && !/^[\d.\/:]+$/.test(s)
     }
     function protocol(p) { return p.type === "wireguard" ? "WireGuard" : "OpenVPN" }
+    function validListUrl(s) {
+        return /^https?:\/\/\S+$/i.test(s)
+    }
+    function listName(url) {
+        const m = /^[a-z][a-z0-9+.-]*:\/\/([^\/]+)(?:\/(.*))?$/i.exec(url)
+        if (!m) return url
+        const parts = (m[2] || "").split("/").filter(x => x.length > 0)
+        return parts.length ? parts[parts.length - 1] : m[1]
+    }
+    function listWhen(ts) {
+        if (!ts) return "not updated"
+        const now = d && d.now ? d.now : Date.now() / 1000
+        const age = Math.max(0, now - ts)
+        if (age < 60) return "just now"
+        if (age < 3600) return Math.floor(age / 60) + "m ago"
+        if (age < 86400) return Math.floor(age / 3600) + "h ago"
+        return Math.floor(age / 86400) + "d ago"
+    }
+    function listSummary(item) {
+        if (item.error) return item.error
+        const parts = []
+        if (item.rules > 0) parts.push(item.rules + (item.rules === 1 ? " network" : " networks"))
+        if (item.domains > 0) parts.push(item.domains + (item.domains === 1 ? " site" : " sites"))
+        if (item.skipped > 0) parts.push(item.skipped + " skipped")
+        return (parts.length ? parts.join(", ") : "No entries") + "  ·  " + listWhen(item.updated)
+    }
 
     readonly property string statusLine: {
         if (VpnData.error !== "") return VpnData.errorTitle
@@ -153,20 +185,17 @@ Rectangle {
         Behavior on opacity { NumberAnimation { duration: 240 } }
     }
 
-    // The same, for the two halves of the split page.
+    // The same, for the three parts of the split page. They sit side by side
+    // in a clipped strip and slide horizontally in the direction of travel.
     component SubPage: Item {
         required property string name
         required property int order
         readonly property bool on: card.splitTab === name
-        x: on ? 0 : order < card.splitOrder ? -16 : 16
-        y: 40
         width: parent.width
-        height: parent.height - 40
-        opacity: on ? 1 : 0
-        visible: opacity > 0.01
+        height: parent.height
+        x: on ? 0 : order < card.splitOrder ? -width : width
         enabled: on
-        Behavior on x { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
-        Behavior on opacity { NumberAnimation { duration: 240 } }
+        Behavior on x { NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
     }
 
     // A one line text field.
@@ -239,6 +268,322 @@ Rectangle {
             width: parent.width - 24
             visible: field.value === "" && !input.activeFocus
             text: field.hint
+        }
+    }
+
+    // A composer-style input: a type glyph, the text, an optional quick
+    // action and a submit button that morphs from plus to an arrow when there
+    // is something ready to add. Height stays fixed, so focus, errors and
+    // typing only change colours and small scales, never the layout.
+    component AddBar: Item {
+        id: bar
+        property string hint: ""
+        property string glyph: "plus"
+        property bool bad: false
+        property string chip: ""
+        readonly property alias text: input.text
+        readonly property string value: input.text.trim()
+        readonly property bool editing: input.activeFocus
+        readonly property bool ready: value !== "" && !bad && VpnData.busy === ""
+        readonly property bool hovered: barMouse.containsMouse
+        // Space kept free at the right for the quick chip and submit button.
+        readonly property real rightRoom: bar.chip !== "" ? 90 : 42
+        signal submitted(string value)
+        signal chipClicked()
+        function release() { input.focus = false }
+        function grab() { input.forceActiveFocus() }
+        function insertText(t) {
+            const clean = t.replace(/[\r\n]+/g, "")
+            if (clean === "")
+                return
+            if (input.selectedText !== "")
+                input.remove(input.selectionStart, input.selectionEnd)
+            input.insert(input.cursorPosition, clean)
+        }
+        function paste() { if (!pasteProc.running) pasteProc.running = true }
+        function submit() {
+            const v = value
+            if (v === "" || bad || VpnData.busy !== "")
+                return
+            // `text` is a read-only alias, so the field is cleared through
+            // the input itself. Assigning to the alias threw an error before
+            // `submitted` could fire, which made the add button do nothing.
+            input.text = ""
+            submitted(v)
+        }
+        width: parent.width
+        height: 42
+
+        // Soft halo behind the field while typing or when the input is wrong.
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -3
+            radius: 17
+            color: bar.bad ? Theme.alpha(Theme.tint(2, 0.2), 0.12)
+                : Theme.alpha(Theme.accent, 0.12)
+            opacity: bar.bad || bar.editing ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+            Behavior on color { ColorAnimation { duration: 180 } }
+        }
+
+        Rectangle {
+            id: shell
+            anchors.fill: parent
+            radius: 14
+            color: bar.bad ? "#14FFFFFF"
+                : bar.editing ? "#1EFFFFFF"
+                : bar.hovered ? "#18FFFFFF" : Theme.surface
+            border.width: 1
+            border.color: bar.bad ? Theme.alpha(Theme.tint(2, 0.3), 0.8)
+                : bar.editing ? Theme.alpha(Theme.accent, 0.65)
+                : bar.hovered ? "#2AFFFFFF" : "#14FFFFFF"
+            Behavior on color { ColorAnimation { duration: 170 } }
+            Behavior on border.color { ColorAnimation { duration: 180 } }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: parent.radius
+                opacity: bar.editing ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 220 } }
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: Theme.alpha(Theme.accent, 0.14) }
+                    GradientStop { position: 0.55; color: "#00FFFFFF" }
+                }
+            }
+        }
+
+        // Clicking the blank space in the field focuses the text like a
+        // native composer; child controls sit above and keep their own clicks.
+        MouseArea {
+            id: barMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.IBeamCursor
+            onClicked: input.forceActiveFocus()
+        }
+
+        Rectangle {
+            id: lead
+            x: 7
+            anchors.verticalCenter: parent.verticalCenter
+            width: 28; height: 28; radius: 9
+            color: bar.bad ? Theme.alpha(Theme.tint(2, 0.2), 0.16)
+                : bar.editing || bar.ready ? Theme.alpha(Theme.accent, 0.22)
+                : "#14FFFFFF"
+            scale: bar.editing ? 1.04 : 1
+            Behavior on color { ColorAnimation { duration: 180 } }
+            Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            Icon {
+                anchors.centerIn: parent
+                name: bar.glyph
+                size: 14
+                strokeWidth: 2.1
+                color: bar.bad ? Theme.tint(2, 0.3)
+                    : bar.editing || bar.ready ? "#8CC8FF" : Theme.textMuted
+                Behavior on color { ColorAnimation { duration: 180 } }
+            }
+        }
+
+        TextInput {
+            id: input
+            anchors {
+                left: lead.right
+                leftMargin: 9
+                right: parent.right
+                rightMargin: bar.rightRoom
+                verticalCenter: parent.verticalCenter
+            }
+            height: parent.height
+            verticalAlignment: TextInput.AlignVCenter
+            color: Theme.text
+            selectionColor: Theme.accent
+            selectedTextColor: "#FFFFFF"
+            font.family: Theme.font
+            font.pixelSize: 12
+            clip: true
+            selectByMouse: true
+            onAccepted: { if (bar.ready) bar.submit() }
+            Keys.onEscapePressed: bar.release()
+            Keys.onPressed: event => {
+                const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+                if (event.matches(StandardKey.Paste) || (ctrl && (event.key === Qt.Key_V || event.nativeScanCode === 55))
+                        || (event.key === Qt.Key_Insert && (event.modifiers & Qt.ShiftModifier))) {
+                    event.accepted = true
+                    bar.paste()
+                }
+            }
+        }
+        Label {
+            x: 44
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - x - bar.rightRoom
+            opacity: bar.value === "" ? (bar.editing ? 0.65 : 1) : 0
+            visible: opacity > 0.01
+            Behavior on opacity { NumberAnimation { duration: 160 } }
+            text: bar.hint
+        }
+
+        Rectangle {
+            id: quick
+            visible: bar.chip !== ""
+            anchors { right: parent.right; rightMargin: 42; verticalCenter: parent.verticalCenter }
+            width: chipText.implicitWidth + 18
+            height: 26
+            radius: 9
+            color: chipMouse.pressed ? "#2EFFFFFF"
+                : chipMouse.containsMouse ? "#26FFFFFF" : "#16FFFFFF"
+            border.width: 1
+            border.color: chipMouse.containsMouse ? "#30FFFFFF" : "#18FFFFFF"
+            scale: chipMouse.pressed ? 0.94 : 1
+            Behavior on color { ColorAnimation { duration: 140 } }
+            Behavior on border.color { ColorAnimation { duration: 140 } }
+            Behavior on scale { NumberAnimation { duration: 110 } }
+            Text {
+                id: chipText
+                anchors.centerIn: parent
+                text: bar.chip
+                color: chipMouse.containsMouse ? Theme.text : Theme.textMuted
+                font.family: Theme.font
+                font.pixelSize: 9
+                font.weight: Font.DemiBold
+                font.letterSpacing: 0.4
+                Behavior on color { ColorAnimation { duration: 140 } }
+            }
+            MouseArea {
+                id: chipMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.chipClicked()
+            }
+        }
+
+        Item {
+            id: addButton
+            anchors { right: parent.right; rightMargin: 5; verticalCenter: parent.verticalCenter }
+            width: 32; height: 32
+            opacity: bar.ready ? 1 : 0.62
+            scale: addMouse.pressed && bar.ready ? 0.9
+                : addMouse.containsMouse && bar.ready ? 1.05 : 1
+            Behavior on opacity { NumberAnimation { duration: 180 } }
+            Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+
+            // A soft glow grows behind the button once the field is ready.
+            Rectangle {
+                anchors.centerIn: parent
+                width: 36; height: 36; radius: 18
+                color: Theme.alpha(Theme.accent, 0.24)
+                opacity: bar.ready ? 1 : 0
+                scale: bar.ready ? 1 : 0.7
+                Behavior on opacity { NumberAnimation { duration: 220 } }
+                Behavior on scale { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: 11
+                color: addMouse.containsMouse ? "#20FFFFFF" : "#14FFFFFF"
+                border.width: 1
+                border.color: "#1AFFFFFF"
+                Behavior on color { ColorAnimation { duration: 180 } }
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: parent.radius
+                opacity: bar.ready ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 220 } }
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: "#2AA7FF" }
+                    GradientStop { position: 1; color: Theme.tint(0, 1) }
+                }
+            }
+            Icon {
+                anchors.centerIn: parent
+                name: "plus"
+                size: 16
+                strokeWidth: 2.3
+                color: Theme.textMuted
+                opacity: bar.ready ? 0 : 1
+                rotation: bar.ready ? 45 : 0
+                scale: bar.ready ? 0.6 : 1
+                Behavior on opacity { NumberAnimation { duration: 150 } }
+                Behavior on rotation { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                Behavior on scale { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+            }
+            Icon {
+                anchors.centerIn: parent
+                name: "arrowup"
+                size: 15
+                strokeWidth: 2.4
+                color: "#FFFFFF"
+                opacity: bar.ready ? 1 : 0
+                rotation: bar.ready ? 0 : -45
+                scale: bar.ready ? 1 : 0.55
+                Behavior on opacity { NumberAnimation { duration: 160 } }
+                Behavior on rotation { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+                Behavior on scale { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+            }
+            MouseArea {
+                id: addMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                enabled: bar.ready
+                cursorShape: bar.ready ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: bar.submit()
+            }
+        }
+        Process {
+            id: pasteProc
+            command: ["wl-paste", "--no-newline"]
+            stdout: StdioCollector {
+                onStreamFinished: bar.insertText(text)
+            }
+            // Nothing from wl-paste: let Qt try its own paste.
+            onExited: code => { if (code !== 0) input.paste() }
+        }
+    }
+
+    // A soft empty state that fades in when a split list has no rows.
+    component EmptyState: Item {
+        id: empty
+        property string glyph: "network"
+        property string title: ""
+        property string hint: ""
+        property bool shown: false
+        width: 320
+        height: 88
+        anchors.centerIn: parent
+        opacity: shown ? 1 : 0
+        visible: opacity > 0.01
+        scale: shown ? 1 : 0.96
+        Behavior on opacity { NumberAnimation { duration: 240 } }
+        Behavior on scale { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 42; height: 42; radius: 21
+            color: "#12FFFFFF"
+            border.width: 1
+            border.color: "#18FFFFFF"
+            Icon { anchors.centerIn: parent; name: empty.glyph; size: 19; color: Theme.textMuted }
+        }
+        Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 50
+            font.pixelSize: 11
+            color: Theme.textMuted
+            text: empty.title
+        }
+        Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 68
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            font.pixelSize: 10
+            opacity: 0.8
+            text: empty.hint
         }
     }
 
@@ -730,7 +1075,7 @@ Rectangle {
                         ink: Theme.text
                     }
                     Tag { text: "Kill switch"; lit: VpnData.settings.killswitch !== "off" && d.killArmed === true; ink: Theme.tint(0, 0.2) }
-                    Tag { text: "Split"; lit: d.settings && (VpnData.rules.length > 0 || VpnData.domains.length > 0) && VpnData.settings.split !== "off"; ink: Theme.upFrom }
+                    Tag { text: "Split"; lit: d.settings !== undefined && VpnData.splitActive === true; ink: Theme.upFrom }
                 }
             }
 
@@ -1429,283 +1774,408 @@ Rectangle {
 
             Segmented {
                 width: parent.width
-                height: 30
-                model: [{ id: "networks", label: "Networks", icon: "network" }, { id: "apps", label: "Apps", icon: "apps" }]
+                height: 32
+                slideDuration: 280
+                dark: true
+                model: [{ id: "networks", label: "Networks", icon: "network" },
+                        { id: "lists", label: "Rule lists", icon: "playlist" },
+                        { id: "apps", label: "Apps", icon: "apps" }]
                 current: card.splitTab
                 onPicked: id => card.splitTab = id
             }
 
-            // Networks that skip the VPN, or the only ones that use it.
-            SubPage {
-                name: "networks"
-                order: 0
+            // Each tab has its own split mode. The selector shows and changes
+            // the mode of the tab that is currently open.
+            Segmented {
+                y: 36
+                width: parent.width
+                height: 32
+                slideDuration: 280
+                dark: true
+                accent: card.splitMode !== "off"
+                model: [{ id: "off", label: "Off" },
+                        { id: "exclude", label: "Skip the VPN" },
+                        { id: "include", label: "Through the VPN" }]
+                current: card.splitMode
+                onPicked: id => VpnData.act("Saving", ["split", "mode", card.splitTab, id])
+            }
 
-                Segmented {
-                    width: parent.width
-                    height: 30
-                    model: [{ id: "off", label: "Off" }, { id: "exclude", label: "Skip the VPN" }, { id: "include", label: "Only the VPN" }]
-                    current: VpnData.settings.split
-                    onPicked: id => VpnData.act("Saving", ["split", "mode", id])
-                }
-                Item {
-                    y: 36
-                    width: parent.width
-                    height: 28
-                    Repeater {
-                        model: [{ id: "off", text: "Everything goes through the VPN." },
-                                { id: "exclude", text: "Everything goes through the VPN except the networks and sites below." },
-                                { id: "include", text: "Only the networks and sites below use the VPN. The rest uses your normal connection." }]
-                        Label {
-                            required property var modelData
-                            width: parent.width
-                            height: 28
-                            wrapMode: Text.WordWrap
-                            elide: Text.ElideNone
-                            font.pixelSize: 10
-                            text: modelData.text
-                            opacity: VpnData.settings.split === modelData.id ? 1 : 0
-                            Behavior on opacity { NumberAnimation { duration: 240 } }
-                        }
-                    }
-                }
-
-                ListView {
-                    id: ruleList
-                    y: 68
-                    width: parent.width
-                    height: 150
-                    clip: true
-                    spacing: 4
-                    boundsBehavior: Flickable.StopAtBounds
-                    model: ScriptModel { values: VpnData.rules.concat(VpnData.domains.map(x => x.name)) }
-                    add: Transition {
-                        ParallelAnimation {
-                            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 260 }
-                            NumberAnimation { property: "scale"; from: 0.94; to: 1; duration: 320; easing.type: Easing.OutCubic }
-                        }
-                    }
-                    remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 180 } }
-                    displaced: Transition { NumberAnimation { property: "y"; duration: 300; easing.type: Easing.OutCubic } }
-                    delegate: Rectangle {
-                        id: rule
-                        required property string modelData
-                        // Set when this row is a site and not a network.
-                        readonly property var site: VpnData.domains.find(x => x.name === modelData) || null
-                        width: ListView.view.width
-                        height: 38
-                        radius: 11
-                        color: ruleHover.hovered ? Theme.surfaceHover : Theme.surface
-                        Behavior on color { ColorAnimation { duration: 160 } }
-                        HoverHandler { id: ruleHover }
-                        Rectangle {
-                            x: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 24; height: 24; radius: 8
-                            color: "#12FFFFFF"
-                            Icon { anchors.centerIn: parent; name: rule.site ? "globe" : "network"; size: 13; color: Theme.textMuted }
-                        }
-                        Label { x: 42; width: parent.width - 42 - 74; anchors.verticalCenter: parent.verticalCenter; color: Theme.text; text: rule.modelData }
-                        // How many addresses the site has now; the bin takes its place on hover.
-                        Label {
-                            anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
-                            horizontalAlignment: Text.AlignRight
-                            width: 60
-                            font.pixelSize: 10
-                            visible: rule.site !== null
-                            opacity: ruleHover.hovered ? 0 : 1
-                            Behavior on opacity { NumberAnimation { duration: 160 } }
-                            text: rule.site ? rule.site.ips + (rule.site.ips === 1 ? " address" : " addresses") : ""
-                        }
-                        IconButton {
-                            anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
-                            size: 28; iconSize: 14
-                            icon: "trash"
-                            opacity: ruleHover.hovered ? 1 : 0
-                            visible: opacity > 0.01
-                            Behavior on opacity { NumberAnimation { duration: 160 } }
-                            onClicked: VpnData.act("Saving", ["split", "del", rule.modelData])
-                        }
-                    }
+            Item {
+                y: 72
+                width: parent.width
+                height: 28
+                Repeater {
+                    model: [{ key: "off", tab: "networks", text: "Networks and sites on this tab are off." },
+                            { key: "exclude", tab: "networks", text: "Networks and sites on this tab skip the VPN." },
+                            { key: "include", tab: "networks", text: "Only networks and sites on this tab use the VPN." },
+                            { key: "off", tab: "lists", text: "Enabled rule lists on this tab are off." },
+                            { key: "exclude", tab: "lists", text: "Destinations in enabled rule lists on this tab skip the VPN." },
+                            { key: "include", tab: "lists", text: "Only destinations in enabled rule lists on this tab use the VPN." },
+                            { key: "off", tab: "apps", text: "Apps started from this tab follow normal VPN routing." },
+                            { key: "exclude", tab: "apps", text: "Apps started from this tab skip the VPN." },
+                            { key: "include", tab: "apps", text: "Only apps started from this tab use the VPN." }]
                     Label {
-                        anchors.centerIn: parent
-                        opacity: VpnData.rules.length === 0 ? 1 : 0
+                        required property var modelData
+                        width: parent.width
+                        height: 28
+                        wrapMode: Text.WordWrap
+                        elide: Text.ElideNone
+                        font.pixelSize: 10
+                        text: modelData.text
+                        opacity: card.splitTab === modelData.tab && card.splitMode === modelData.key ? 1 : 0
                         Behavior on opacity { NumberAnimation { duration: 240 } }
-                        text: "No networks or sites added"
                     }
                 }
+            }
 
-                Item {
-                    y: 226
-                    width: parent.width
-                    height: 36
-                    Field {
-                        id: ruleField
-                        width: parent.width - 44 - 82
+            // The three split pages form one horizontal strip inside this
+            // clipped viewport, so the tabs and mode selector never move.
+            Item {
+                y: 104
+                width: parent.width
+                height: parent.height - 104
+                clip: true
+
+                // Networks that skip the VPN, or the ones that use it.
+                SubPage {
+                    name: "networks"
+                    order: 0
+
+                    ListView {
+                        id: ruleList
+                        width: parent.width
+                        // The composer stays pinned to the bottom. When a note is
+                        // needed above it, the list gives up the space smoothly.
+                        readonly property bool reconnectPending: d.reconnectNeeded === true
+                        height: card.helperNotice ? (reconnectPending ? 158 : 204)
+                            : reconnectPending ? 204 : 256
+                        Behavior on height { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+                        clip: true
+                        spacing: 4
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: ScriptModel { values: VpnData.rules.concat(VpnData.domains.map(x => x.name)) }
+                        add: Transition {
+                            ParallelAnimation {
+                                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 260 }
+                                NumberAnimation { property: "scale"; from: 0.94; to: 1; duration: 320; easing.type: Easing.OutCubic }
+                            }
+                        }
+                        remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 180 } }
+                        displaced: Transition { NumberAnimation { property: "y"; duration: 300; easing.type: Easing.OutCubic } }
+                        delegate: Rectangle {
+                            id: rule
+                            required property string modelData
+                            // Set when this row is a site and not a network.
+                            readonly property var site: VpnData.domains.find(x => x.name === modelData) || null
+                            width: ListView.view.width
+                            height: 38
+                            radius: 11
+                            color: ruleHover.hovered ? Theme.surfaceHover : Theme.surface
+                            border.width: 1
+                            border.color: ruleHover.hovered ? "#26FFFFFF" : "#10FFFFFF"
+                            Behavior on color { ColorAnimation { duration: 160 } }
+                            Behavior on border.color { ColorAnimation { duration: 160 } }
+                            HoverHandler { id: ruleHover }
+                            Rectangle {
+                                x: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 24; height: 24; radius: 8
+                                color: ruleHover.hovered ? Theme.alpha(Theme.accent, 0.18) : "#12FFFFFF"
+                                Behavior on color { ColorAnimation { duration: 160 } }
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: rule.site ? "globe" : "network"
+                                    size: 13
+                                    color: ruleHover.hovered ? "#8CC8FF" : Theme.textMuted
+                                    Behavior on color { ColorAnimation { duration: 160 } }
+                                }
+                            }
+                            Label { x: 42; width: parent.width - 42 - 74; anchors.verticalCenter: parent.verticalCenter; color: Theme.text; text: rule.modelData }
+                            // How many addresses the site has now; the bin takes its place on hover.
+                            Label {
+                                anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
+                                horizontalAlignment: Text.AlignRight
+                                width: 60
+                                font.pixelSize: 10
+                                visible: rule.site !== null
+                                opacity: ruleHover.hovered ? 0 : 1
+                                Behavior on opacity { NumberAnimation { duration: 160 } }
+                                text: rule.site ? rule.site.ips + (rule.site.ips === 1 ? " address" : " addresses") : ""
+                            }
+                            IconButton {
+                                anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                                size: 28; iconSize: 14
+                                icon: "trash"
+                                opacity: ruleHover.hovered ? 1 : 0
+                                visible: opacity > 0.01
+                                Behavior on opacity { NumberAnimation { duration: 160 } }
+                                onClicked: VpnData.act("Saving", ["split", "del", rule.modelData])
+                            }
+                        }
+                        EmptyState {
+                            glyph: "network"
+                            title: "No networks or sites yet"
+                            hint: "Add one below, or use LAN for local networks"
+                            shown: VpnData.rules.length === 0 && VpnData.domains.length === 0
+                        }
+                    }
+
+                    AddBar {
+                        id: ruleBar
+                        y: 264
+                        glyph: "network"
                         hint: "192.168.1.0/24 or example.com"
                         bad: value !== "" && !card.validCidr(value) && !card.validSite(value)
-                        onAccepted: addRule.clicked()
+                        chip: "LAN"
+                        onChipClicked: VpnData.act("Saving", ["split", "lan"])
+                        onSubmitted: v => VpnData.act("Saving", ["split", "add", v])
                     }
-                    Chip {
-                        x: ruleField.width + 6
-                        y: 4
-                        label: "LAN"
-                        onClicked: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"].forEach(c => VpnData.act("Saving", ["split", "add", c]))
-                    }
-                    IconButton {
-                        id: addRule
-                        anchors.right: parent.right
-                        y: 2
-                        size: 32; iconSize: 16
-                        tonal: true
-                        icon: "plus"
-                        enabled: ruleField.value !== "" && !ruleField.bad && VpnData.busy === ""
-                        onClicked: {
-                            VpnData.act("Saving", ["split", "add", ruleField.value])
-                            ruleField.text = ""
-                        }
-                    }
-                }
 
-                // Routing the default way needs a fresh tunnel.
-                Rectangle {
-                    y: 272
-                    width: parent.width
-                    height: 40
-                    radius: 12
-                    color: Theme.surface
-                    opacity: d.reconnectNeeded === true ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: 260 } }
+                    // Routing the default way needs a fresh tunnel.
                     Rectangle {
-                        anchors.fill: parent
-                        radius: parent.radius
-                        gradient: Gradient {
-                            orientation: Gradient.Horizontal
-                            GradientStop { position: 0; color: Theme.alpha(Theme.tint(1, 0), 0.22) }
-                            GradientStop { position: 1; color: Theme.alpha(Theme.tint(1, 1), 0.04) }
-                        }
-                    }
-                    Label { x: 12; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 24 - 90; color: Theme.text; text: "Reconnect to apply" }
-                    Button {
-                        anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
-                        height: 28
-                        label: "Reconnect"
-                        enabled: d.reconnectNeeded === true && VpnData.busy === ""
-                        onClicked: VpnData.act("Reconnecting", ["connect", d.active])
-                    }
-                }
-                HelperNote { y: 318; width: parent.width; wanted: card.helperWanted }
-            }
-
-            // Apps that always bypass the VPN.
-            SubPage {
-                name: "apps"
-                order: 1
-
-                Label {
-                    width: parent.width
-                    height: 28
-                    wrapMode: Text.WordWrap
-                    elide: Text.ElideNone
-                    font.pixelSize: 10
-                    text: "Apps started here skip the VPN. Start them with the play button."
-                }
-                ListView {
-                    y: 32
-                    width: parent.width
-                    height: 186
-                    clip: true
-                    spacing: 4
-                    boundsBehavior: Flickable.StopAtBounds
-                    model: ScriptModel { values: VpnData.apps.map(a => a.id) }
-                    add: Transition {
-                        ParallelAnimation {
-                            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 260 }
-                            NumberAnimation { property: "scale"; from: 0.94; to: 1; duration: 320; easing.type: Easing.OutCubic }
-                        }
-                    }
-                    remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 180 } }
-                    displaced: Transition { NumberAnimation { property: "y"; duration: 300; easing.type: Easing.OutCubic } }
-                    delegate: Rectangle {
-                        id: app
-                        required property string modelData
-                        readonly property var a: VpnData.apps.find(x => x.id === modelData) || ({ id: modelData, name: "", cmd: "" })
-                        width: ListView.view.width
-                        height: 46
+                        y: card.helperNotice ? 166 : 212
+                        width: parent.width
+                        height: 40
                         radius: 12
-                        color: appHover.hovered ? Theme.surfaceHover : Theme.surface
-                        Behavior on color { ColorAnimation { duration: 160 } }
-                        HoverHandler { id: appHover }
+                        color: Theme.surface
+                        opacity: d.reconnectNeeded === true ? 1 : 0
+                        Behavior on y { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+                        Behavior on opacity { NumberAnimation { duration: 260 } }
                         Rectangle {
-                            x: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 30; height: 30; radius: 10
-                            color: "#12FFFFFF"
-                            Icon { anchors.centerIn: parent; name: "apps"; size: 15; color: Theme.textMuted }
+                            anchors.fill: parent
+                            radius: parent.radius
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: Theme.alpha(Theme.tint(1, 0), 0.22) }
+                                GradientStop { position: 1; color: Theme.alpha(Theme.tint(1, 1), 0.04) }
+                            }
                         }
-                        Label { x: 48; y: 7; width: parent.width - 48 - 76; color: Theme.text; font.pixelSize: 12; text: app.a.name }
-                        Label { x: 48; y: 25; width: parent.width - 48 - 76; font.pixelSize: 10; text: app.a.cmd }
-                        IconButton {
-                            anchors { right: parent.right; rightMargin: 40; verticalCenter: parent.verticalCenter }
-                            size: 28; iconSize: 14
-                            icon: "play"
-                            tonal: true
-                            onClicked: Quickshell.execDetached(["systemd-run", "--user", "--scope", "--quiet",
-                                "--slice=qsvpn-bypass.slice", "--collect", "--", "sh", "-c", app.a.cmd])
-                        }
-                        IconButton {
+                        Label { x: 12; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 24 - 90; color: Theme.text; text: "Reconnect to apply" }
+                        Button {
                             anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
-                            size: 28; iconSize: 14
-                            icon: "trash"
-                            opacity: appHover.hovered ? 1 : 0
-                            visible: opacity > 0.01
-                            Behavior on opacity { NumberAnimation { duration: 160 } }
-                            onClicked: VpnData.act("Saving", ["app", "del", app.a.id])
+                            height: 28
+                            label: "Reconnect"
+                            enabled: d.reconnectNeeded === true && VpnData.busy === ""
+                            onClicked: VpnData.act("Reconnecting", ["connect", d.active])
                         }
                     }
-                    Label {
-                        anchors.centerIn: parent
-                        opacity: VpnData.apps.length === 0 ? 1 : 0
-                        Behavior on opacity { NumberAnimation { duration: 240 } }
-                        text: "No apps added"
+                }
+
+                // Rule lists add networks and sites to the split.
+                SubPage {
+                    name: "lists"
+                    order: 1
+
+                    ListView {
+                        id: sourceList
+                        width: parent.width
+                        height: card.helperNotice ? 204 : 256
+                        Behavior on height { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+                        clip: true
+                        spacing: 4
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: ScriptModel { values: VpnData.lists.map(l => l.id) }
+                        add: Transition {
+                            ParallelAnimation {
+                                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 260 }
+                                NumberAnimation { property: "scale"; from: 0.94; to: 1; duration: 320; easing.type: Easing.OutCubic }
+                            }
+                        }
+                        remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 180 } }
+                        displaced: Transition { NumberAnimation { property: "y"; duration: 300; easing.type: Easing.OutCubic } }
+                        delegate: Rectangle {
+                            id: source
+                            required property string modelData
+                            readonly property var item: VpnData.lists.find(x => x.id === modelData)
+                                || ({ id: modelData, url: "", enabled: false, rules: 0, domains: 0,
+                                      addresses: 0, skipped: 0, updated: 0, error: "" })
+                            width: ListView.view.width
+                            height: 46
+                            radius: 12
+                            color: sourceHover.hovered ? Theme.surfaceHover : Theme.surface
+                            border.width: 1
+                            border.color: source.item.enabled ? Theme.alpha(Theme.accent, 0.26)
+                                : sourceHover.hovered ? "#26FFFFFF" : "#10FFFFFF"
+                            Behavior on color { ColorAnimation { duration: 160 } }
+                            Behavior on border.color { ColorAnimation { duration: 220 } }
+                            HoverHandler { id: sourceHover }
+                            Rectangle {
+                                x: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 30; height: 30; radius: 10
+                                color: source.item.enabled ? Theme.alpha(Theme.accent, 0.20) : "#12FFFFFF"
+                                Behavior on color { ColorAnimation { duration: 220 } }
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: "playlist"
+                                    size: 15
+                                    color: source.item.enabled ? "#8CC8FF" : Theme.textMuted
+                                    Behavior on color { ColorAnimation { duration: 220 } }
+                                }
+                            }
+                            Label {
+                                x: 46; y: 5
+                                width: parent.width - 46 - 118
+                                color: Theme.text
+                                font.pixelSize: 12
+                                text: card.listName(source.item.url)
+                            }
+                            Label {
+                                x: 46; y: 22
+                                width: parent.width - 46 - 118
+                                font.pixelSize: 10
+                                color: source.item.error ? Theme.tint(2, 0) : Theme.textMuted
+                                text: card.listSummary(source.item)
+                            }
+                            IconButton {
+                                anchors { right: parent.right; rightMargin: 86; verticalCenter: parent.verticalCenter }
+                                size: 28; iconSize: 14
+                                icon: "trash"
+                                opacity: sourceHover.hovered ? 1 : 0
+                                visible: opacity > 0.01
+                                enabled: VpnData.busy === ""
+                                Behavior on opacity { NumberAnimation { duration: 160 } }
+                                onClicked: VpnData.act("Saving", ["list", "del", source.item.id])
+                            }
+                            IconButton {
+                                anchors { right: parent.right; rightMargin: 54; verticalCenter: parent.verticalCenter }
+                                size: 28; iconSize: 14
+                                icon: "retry"
+                                enabled: VpnData.busy === ""
+                                onClicked: VpnData.act("Updating list", ["list", "update", source.item.id])
+                            }
+                            Toggle {
+                                anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+                                on: source.item.enabled
+                                enabled: VpnData.busy === ""
+                                onToggled: value => VpnData.act("Saving", ["list", "enable", source.item.id, value ? "yes" : "no"])
+                            }
+                        }
+                        EmptyState {
+                            glyph: "playlist"
+                            title: "No rule lists yet"
+                            hint: "Paste a link to a plain text list below"
+                            shown: VpnData.lists.length === 0
+                        }
+                    }
+
+                    AddBar {
+                        id: listBar
+                        y: 264
+                        glyph: "playlist"
+                        hint: "https://example.com/rules.txt"
+                        bad: value !== "" && !card.validListUrl(value)
+                        onSubmitted: v => VpnData.act("Adding list", ["list", "add", v])
                     }
                 }
-                Item {
-                    y: 226
-                    width: parent.width
-                    height: 36
-                    Field {
-                        id: appField
-                        width: parent.width - 44
+
+                // Apps that always bypass the VPN.
+                SubPage {
+                    name: "apps"
+                    order: 2
+
+                    ListView {
+                        width: parent.width
+                        height: card.helperNotice ? 204 : 256
+                        Behavior on height { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+                        clip: true
+                        spacing: 4
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: ScriptModel { values: VpnData.apps.map(a => a.id) }
+                        add: Transition {
+                            ParallelAnimation {
+                                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 260 }
+                                NumberAnimation { property: "scale"; from: 0.94; to: 1; duration: 320; easing.type: Easing.OutCubic }
+                            }
+                        }
+                        remove: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 180 } }
+                        displaced: Transition { NumberAnimation { property: "y"; duration: 300; easing.type: Easing.OutCubic } }
+                        delegate: Rectangle {
+                            id: app
+                            required property string modelData
+                            readonly property var a: VpnData.apps.find(x => x.id === modelData) || ({ id: modelData, name: "", cmd: "" })
+                            width: ListView.view.width
+                            height: 46
+                            radius: 12
+                            color: appHover.hovered ? Theme.surfaceHover : Theme.surface
+                            border.width: 1
+                            border.color: appHover.hovered ? "#26FFFFFF" : "#10FFFFFF"
+                            Behavior on color { ColorAnimation { duration: 160 } }
+                            Behavior on border.color { ColorAnimation { duration: 160 } }
+                            HoverHandler { id: appHover }
+                            Rectangle {
+                                x: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 30; height: 30; radius: 10
+                                color: appHover.hovered ? Theme.alpha(Theme.accent, 0.18) : "#12FFFFFF"
+                                Behavior on color { ColorAnimation { duration: 160 } }
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: "apps"
+                                    size: 15
+                                    color: appHover.hovered ? "#8CC8FF" : Theme.textMuted
+                                    Behavior on color { ColorAnimation { duration: 160 } }
+                                }
+                            }
+                            Label { x: 48; y: 5; width: parent.width - 48 - 76; color: Theme.text; font.pixelSize: 12; text: app.a.name }
+                            Label { x: 48; y: 22; width: parent.width - 48 - 76; font.pixelSize: 10; text: app.a.cmd }
+                            IconButton {
+                                anchors { right: parent.right; rightMargin: 40; verticalCenter: parent.verticalCenter }
+                                size: 28; iconSize: 14
+                                icon: "play"
+                                tonal: true
+                                iconColor: "#8CC8FF"
+                                onClicked: Quickshell.execDetached(["systemd-run", "--user", "--scope", "--quiet",
+                                    "--slice=qsvpn-bypass.slice", "--collect", "--", "sh", "-c", app.a.cmd])
+                            }
+                            IconButton {
+                                anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                                size: 28; iconSize: 14
+                                icon: "trash"
+                                opacity: appHover.hovered ? 1 : 0
+                                visible: opacity > 0.01
+                                Behavior on opacity { NumberAnimation { duration: 160 } }
+                                onClicked: VpnData.act("Saving", ["app", "del", app.a.id])
+                            }
+                        }
+                        EmptyState {
+                            glyph: "apps"
+                            title: "No apps yet"
+                            hint: "Add a command below to run it outside the VPN"
+                            shown: VpnData.apps.length === 0
+                        }
+                    }
+
+                    AddBar {
+                        id: appBar
+                        y: 264
+                        glyph: "apps"
                         hint: "Command, for example firefox"
-                        onAccepted: addApp.clicked()
-                    }
-                    IconButton {
-                        id: addApp
-                        anchors.right: parent.right
-                        y: 2
-                        size: 32; iconSize: 16
-                        tonal: true
-                        icon: "plus"
-                        enabled: appField.value !== "" && VpnData.busy === ""
-                        onClicked: {
-                            const cmd = appField.value
-                            const name = cmd.split(" ")[0].split("/").pop()
-                            VpnData.act("Saving", ["app", "add", name, cmd])
-                            appField.text = ""
+                        onSubmitted: v => {
+                            const name = v.split(" ")[0].split("/").pop()
+                            VpnData.act("Saving", ["app", "add", name, v])
                         }
                     }
                 }
-                HelperNote { y: 272; width: parent.width; wanted: card.helperWanted }
+
             }
+
+            HelperNote { y: 316; width: parent.width; wanted: card.helperWanted }
         }
     }
 
-    // A note that appears when the firewall helper is missing but needed.
+    // A note that appears when the firewall helper is missing, outdated or
+    // needs attention. The button asks for administrator approval through
+    // pkexec and installs the copy that came with the app.
     component HelperNote: Rectangle {
         id: note
         property bool wanted: false
-        readonly property bool shown: wanted && (!VpnData.data.helper || VpnData.data.fwError !== "")
-        readonly property string command: "sh " + Quickshell.shellPath("scripts/install-vpn-helper.sh")
+        readonly property bool missing: !VpnData.data.helper
+        readonly property bool outdated: VpnData.data.helper === true
+            && VpnData.data.helperCurrent === false
+        readonly property bool shown: wanted
+            && (missing || outdated || VpnData.data.fwError !== "")
+        readonly property bool installing: VpnData.busy === "Installing helper"
         height: 44
         radius: 12
         color: Theme.surface
@@ -1723,22 +2193,30 @@ Rectangle {
         }
         Label {
             x: 12; y: 6
-            width: parent.width - 12 - 46
+            width: parent.width - 12 - 8 - installButton.width - 8
             color: Theme.text
-            text: !VpnData.data.helper ? "Firewall helper not installed" : "Firewall helper needs attention"
+            text: note.missing ? "Firewall helper not installed"
+                : note.outdated ? "Firewall helper update available"
+                : "Firewall helper needs attention"
         }
         Label {
             x: 12; y: 23
-            width: parent.width - 12 - 46
+            width: parent.width - 12 - 8 - installButton.width - 8
             font.pixelSize: 10
-            text: !VpnData.data.helper ? "Press copy, then run it in a terminal" : VpnData.data.fwError
+            text: note.installing ? "Waiting for administrator approval..."
+                : note.missing ? "Install it here to enable protection"
+                : note.outdated ? "Install the current version from the card"
+                : VpnData.data.fwError
         }
-        IconButton {
+        Button {
+            id: installButton
             anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
-            size: 28; iconSize: 14
-            tonal: true
-            icon: "copy"
-            onClicked: Quickshell.execDetached(["wl-copy", note.command])
+            height: 28
+            kind: "primary"
+            icon: "download"
+            label: note.missing ? "Install" : note.outdated ? "Update" : "Repair"
+            enabled: VpnData.busy === ""
+            onClicked: VpnData.act("Installing helper", ["helper", "install"])
         }
     }
 

@@ -8,8 +8,13 @@ Rectangle {
     id: root
 
     readonly property alias hovered: mouse.containsMouse
-    // A click pins the popup open (see PopupHost.pinClick).
+    // A single click only opens the popup (hover already does, so it is
+    // idempotent and needs no delay to wait out a double click). A double
+    // click pins the popup open, or lets it go again (PopupHost.togglePin).
     signal clicked()
+    signal doubleClicked()
+    // True while the popup is pinned: the icon is filled with the accent.
+    property bool pinned: false
     readonly property string todayKey: SchedulerUtils.keyForOffset(0)
     readonly property int todayCount: {
         const list = SchedulerUtils.validList(SchedulerData.sched ? SchedulerData.sched[todayKey] : null)
@@ -21,7 +26,10 @@ Rectangle {
     width: 30
     height: 26
     radius: height / 2
-    color: hovered ? Theme.alpha(Theme.accent, 0.24) : Theme.surface
+    color: pinned ? (hovered ? "#2A93FF" : Theme.accent)
+        : hovered ? Theme.alpha(Theme.accent, 0.24) : Theme.surface
+    border.width: pinned ? 1 : 0
+    border.color: Theme.alpha("#FFFFFF", 0.4)
     scale: mouse.pressed ? 0.93 : 1
 
     Behavior on color { ColorAnimation { duration: 120 } }
@@ -32,7 +40,7 @@ Rectangle {
         name: "calendar"
         size: 15
         strokeWidth: 2
-        color: root.hovered ? Theme.accent : Theme.textMuted
+        color: root.pinned ? "#FFFFFF" : root.hovered ? Theme.accent : Theme.textMuted
         Behavior on color { ColorAnimation { duration: 140 } }
     }
 
@@ -45,7 +53,7 @@ Rectangle {
         width: 5
         height: 5
         radius: 2.5
-        color: Theme.accent
+        color: root.pinned ? "#FFFFFF" : Theme.accent
         opacity: root.todayCount > 0 ? 1 : 0
         scale: root.todayCount > 0 ? 1 : 0.2
 
@@ -60,5 +68,8 @@ Rectangle {
         cursorShape: Qt.PointingHandCursor
         acceptedButtons: Qt.LeftButton
         onClicked: root.clicked()
+        // Qt sends doubleClicked instead of a second clicked, so the pair
+        // never opens twice and never pins on a single click.
+        onDoubleClicked: root.doubleClicked()
     }
 }

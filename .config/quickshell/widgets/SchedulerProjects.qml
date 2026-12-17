@@ -9,10 +9,61 @@ Item {
 
     property var controller
     property var pageData: ({})
+    // Set by the card so only the page on screen shows transient notices.
+    property bool pageActive: false
     readonly property var projects: SchedulerData.projects
 
     function reset() {
         flick.contentY = 0
+        editSheet.close()
+    }
+
+    // "todo" / "doing" / "done" when every task in the project agrees.
+    function uniformStatus(project) {
+        const list = SchedulerUtils.projectTasks(project)
+        if (list.length === 0)
+            return ""
+        const first = list[0].status || "todo"
+        for (let i = 1; i < list.length; i++)
+            if ((list[i].status || "todo") !== first)
+                return ""
+        return first
+    }
+
+    // Right-click on a project card: Update, Change status, Remove. Remove
+    // only arms the card's cross, so it still asks before deleting.
+    function openProjectMenu(project, card, x, y) {
+        if (!controller || !project)
+            return
+        if (project.frozen) {
+            controller.openMenu(card, x, y,
+                [{ id: "frozen", label: "Frozen  ·  read-only", icon: "lock", enabled: false }],
+                function () {})
+            return
+        }
+        const current = uniformStatus(project)
+        const statuses = []
+        for (let i = 0; i < SchedulerUtils.STATUS.length; i++)
+            statuses.push({
+                id: "status:" + SchedulerUtils.STATUS[i][0],
+                label: SchedulerUtils.STATUS[i][1],
+                checked: current === SchedulerUtils.STATUS[i][0]
+            })
+        const items = [
+            { id: "update", label: "Update", icon: "edit" },
+            { id: "status", label: "Change status", icon: "list", submenu: statuses,
+              enabled: SchedulerUtils.projectTasks(project).length > 0 },
+            { separator: true },
+            { id: "remove", label: "Remove", icon: "trash", danger: true }
+        ]
+        controller.openMenu(card, x, y, items, id => {
+            if (id === "update")
+                editSheet.openFor("project", project.id, project.name, project.desc, 0)
+            else if (id === "remove")
+                card.armRemove()
+            else if (id.indexOf("status:") === 0)
+                SchedulerData.setStatus("project", project.id, id.substring(7))
+        })
     }
 
     Flickable {
@@ -44,18 +95,27 @@ Item {
 
                         readonly property var summary: SchedulerUtils.projectSummary(modelData)
                         readonly property color tint: modelData.color || SchedulerUtils.COLORS[0]
-                        readonly property bool hovered: cardMouse.containsMouse
+                        // The same colour, lightened where needed so text and
+                        // icons stay readable on the dark theme.
+                        readonly property color readableTint: SchedulerUtils.readable(tint)
+                        // HoverHandler, not the MouseArea: the cross on top would
+                        // steal the MouseArea's hover and make it flicker.
+                        readonly property bool hovered: cardHover.hovered
+                        property bool removing: false
                         property real enterY: 9
 
+                        function armRemove() { projectDelete.arm(true) }
+
                         width: contentColumn.width
-                        height: 90
-                        radius: 15
+                        height: 100
+                        radius: 16
                         color: hovered ? Theme.surfaceHover : Theme.surface
                         border.width: 1
                         border.color: hovered ? SchedulerUtils.colorAlpha(tint, 0.55) : Theme.alpha(Theme.text, 0.065)
                         opacity: 0
+                        enabled: !removing
                         transform: Translate { y: cardItem.enterY }
-                        scale: cardMouse.pressed ? 0.994 : 1
+                        scale: removing ? 0.96 : (cardMouse.pressed ? 0.994 : 1)
                         transformOrigin: Item.Center
 
                         Behavior on color { ColorAnimation { duration: 130 } }
@@ -70,40 +130,86 @@ Item {
                                 NumberAnimation { target: cardItem; property: "enterY"; to: 0; duration: 300; easing.type: Easing.OutCubic }
                             }
                         }
+                        onRemovingChanged: {
+                            if (removing) {
+                                appear.stop()
+                                fadeOut.start()
+                            } else {
+                                fadeOut.stop()
+                                opacity = 1
+                            }
+                        }
+                        NumberAnimation { id: fadeOut; target: cardItem; property: "opacity"; to: 0; duration: 180 }
                         Component.onCompleted: appear.start()
 
-                        // Tinted project icon tile.
+                        // A soft wash of the project colour from the left edge.
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            radius: parent.radius - 1
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0; color: SchedulerUtils.colorAlpha(cardItem.tint, cardItem.hovered ? 0.22 : 0.15) }
+                                GradientStop { position: 0.7; color: SchedulerUtils.colorAlpha(cardItem.tint, 0.04) }
+                                GradientStop { position: 1; color: "transparent" }
+                            }
+                        }
+
+                        // Accent bar: the project's colour at a glance, even
+                        // in a long list. It lengthens a little on hover.
+                        Rectangle {
+                            id: accentBar
+                            x: 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 4
+                            height: parent.height - (cardItem.hovered ? 20 : 30)
+                            radius: 2
+                            color: cardItem.tint
+                            Behavior on height { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                        }
+
+                        // Badge: the project's initial (a lock when frozen).
                         Rectangle {
                             id: iconTile
-                            x: 12
+                            x: 17
                             anchors.verticalCenter: parent.verticalCenter
-                            width: 42; height: 42; radius: 13
-                            color: SchedulerUtils.colorAlpha(cardItem.tint, cardItem.hovered ? 0.24 : 0.16)
+                            width: 46; height: 46; radius: 14
+                            color: SchedulerUtils.colorAlpha(cardItem.tint, cardItem.hovered ? 0.34 : 0.26)
                             border.width: 1
-                            border.color: SchedulerUtils.colorAlpha(cardItem.tint, 0.28)
+                            border.color: SchedulerUtils.colorAlpha(cardItem.tint, 0.5)
                             scale: cardItem.hovered ? 1.04 : 1
                             Behavior on color { ColorAnimation { duration: 150 } }
                             Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
-                            Icon {
+                            Text {
+                                visible: !cardItem.modelData.frozen
                                 anchors.centerIn: parent
-                                name: cardItem.modelData.frozen ? "lock" : "folder"
+                                text: SchedulerUtils.initial(cardItem.modelData.name)
+                                color: cardItem.readableTint
+                                font.family: Theme.font
+                                font.pixelSize: 20
+                                font.weight: Font.Bold
+                            }
+                            Icon {
+                                visible: !!cardItem.modelData.frozen
+                                anchors.centerIn: parent
+                                name: "lock"
                                 size: 19
                                 strokeWidth: 1.9
-                                color: SchedulerUtils.lighten(cardItem.tint, 0.22)
+                                color: cardItem.readableTint
                             }
                         }
 
                         Item {
                             anchors {
-                                left: iconTile.right; leftMargin: 12
+                                left: iconTile.right; leftMargin: 13
                                 right: arrow.left; rightMargin: 8
                                 top: parent.top; bottom: parent.bottom
                             }
 
                             Row {
                                 id: titleRow
-                                anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 13 }
+                                anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 14 }
                                 spacing: 6
 
                                 Text {
@@ -112,8 +218,8 @@ Item {
                                     text: cardItem.modelData.name || "Untitled project"
                                     color: Theme.text
                                     font.family: Theme.font
-                                    font.pixelSize: 13
-                                    font.weight: Font.DemiBold
+                                    font.pixelSize: 15
+                                    font.weight: Font.Bold
                                     elide: Text.ElideRight
                                 }
 
@@ -141,33 +247,32 @@ Item {
                             Text {
                                 anchors {
                                     left: parent.left; right: parent.right
-                                    top: titleRow.bottom; topMargin: 5
+                                    top: titleRow.bottom; topMargin: 4
                                 }
                                 text: String(cardItem.modelData.desc || "").trim() !== ""
                                     ? cardItem.modelData.desc
                                     : cardItem.summary.modules + (cardItem.summary.modules === 1 ? " module" : " modules")
-                                        + "  ·  " + cardItem.summary.total + (cardItem.summary.total === 1 ? " task" : " tasks")
                                 color: Theme.textMuted
                                 font.family: Theme.font
                                 font.pixelSize: 10
                                 elide: Text.ElideRight
                             }
 
-                            // Progress bar and numeric progress.
+                            // Progress bar and "done / total tasks".
                             Item {
-                                anchors { left: parent.left; right: parent.right; bottom: parent.bottom; bottomMargin: 13 }
+                                anchors { left: parent.left; right: parent.right; bottom: parent.bottom; bottomMargin: 14 }
                                 height: 14
 
                                 Rectangle {
                                     id: progressTrack
                                     anchors { left: parent.left; right: countText.left; rightMargin: 10; verticalCenter: parent.verticalCenter }
-                                    height: 4
-                                    radius: 2
-                                    color: Theme.alpha(Theme.text, 0.09)
+                                    height: 5
+                                    radius: 2.5
+                                    color: Theme.alpha(Theme.text, 0.1)
 
                                     Rectangle {
                                         height: parent.height
-                                        radius: 2
+                                        radius: 2.5
                                         width: parent.width * cardItem.summary.pct / 100
                                         color: cardItem.tint
 
@@ -177,14 +282,18 @@ Item {
                                 Text {
                                     id: countText
                                     anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-                                    width: 54
+                                    width: 112
                                     horizontalAlignment: Text.AlignRight
-                                    text: cardItem.summary.done + "/" + cardItem.summary.total
-                                        + "  " + cardItem.summary.pct + "%"
+                                    text: cardItem.summary.total > 0
+                                        ? cardItem.summary.done + "/" + cardItem.summary.total
+                                            + (cardItem.summary.total === 1 ? " task" : " tasks")
+                                            + "  ·  " + cardItem.summary.pct + "%"
+                                        : "No tasks"
                                     color: cardItem.summary.pct === 100 && cardItem.summary.total > 0
-                                        ? SchedulerUtils.lighten(cardItem.tint, 0.35) : Theme.textMuted
+                                        ? cardItem.readableTint : Theme.textMuted
                                     font.family: Theme.font
                                     font.pixelSize: 10
+                                    font.weight: cardItem.summary.pct === 100 && cardItem.summary.total > 0 ? Font.DemiBold : Font.Normal
                                 }
                             }
                         }
@@ -201,12 +310,34 @@ Item {
                             Behavior on color { ColorAnimation { duration: 140 } }
                         }
 
+                        HoverHandler { id: cardHover }
                         MouseArea {
                             id: cardMouse
                             anchors.fill: parent
-                            hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: if (root.controller) root.controller.openProject(cardItem.modelData.id)
+                            onClicked: mouse => {
+                                if (mouse.button === Qt.RightButton)
+                                    root.openProjectMenu(cardItem.modelData, cardItem, mouse.x, mouse.y)
+                                else if (root.controller)
+                                    root.controller.openProject(cardItem.modelData.id)
+                            }
+                        }
+
+                        // The only way to remove a project: a cross that asks first.
+                        SchedulerDeleteButton {
+                            id: projectDelete
+                            anchors { right: parent.right; top: parent.top; rightMargin: 9; topMargin: 8 }
+                            size: 22
+                            label: "Remove"
+                            visible: !cardItem.modelData.frozen && (cardItem.hovered || armed)
+                            onConfirmed: {
+                                cardItem.removing = true
+                                SchedulerData.removeProject(cardItem.modelData.id, ok => {
+                                    if (!ok)
+                                        cardItem.removing = false
+                                })
+                            }
                         }
                     }
                 }
@@ -325,6 +456,58 @@ Item {
                 cursorShape: Qt.PointingHandCursor
                 onClicked: if (root.controller) root.controller.openNewProject()
             }
+        }
+    }
+
+    SchedulerEditSheet {
+        id: editSheet
+        z: 40
+        controller: root.controller
+    }
+
+    // Failed actions (for example removing a frozen project) say why.
+    Rectangle {
+        id: errorToast
+        z: 26
+        visible: opacity > 0.01
+        opacity: root.pageActive && SchedulerData.actionError !== "" && !editSheet.opened ? 1 : 0
+        anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 14 }
+        width: errorRow.implicitWidth + 28
+        height: 32
+        radius: 10
+        color: "#F22C2C2E"
+        border.width: 1
+        border.color: Theme.alpha(Theme.critical, 0.5)
+        Behavior on opacity { NumberAnimation { duration: 160 } }
+
+        Row {
+            id: errorRow
+            anchors.centerIn: parent
+            spacing: 7
+            Icon { anchors.verticalCenter: parent.verticalCenter; name: "close"; size: 9; strokeWidth: 2.4; color: Theme.critical }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: SchedulerData.actionError
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+            }
+        }
+    }
+
+    Timer {
+        id: errorTimer
+        interval: 2800
+        onTriggered: SchedulerData.actionError = ""
+    }
+
+    Connections {
+        target: SchedulerData
+        function onActionErrorChanged() {
+            if (root.pageActive && SchedulerData.actionError !== "")
+                errorTimer.restart()
         }
     }
 }

@@ -38,8 +38,10 @@ PanelWindow {
     // popup alive for as long as that menu is open.
     readonly property bool bluetoothMenuOpen:
         shown === "bluetooth" && bluetoothCard.contextDevice !== null
-    // Every card is pinned the same way: click its icon in the bar (click
-    // again to let go). A small pin on the icon shows which card is pinned.
+    // Cards are pinned by clicking their icon in the bar (click again to let
+    // go). A small pin on the icon shows which card is pinned. The scheduler
+    // is the exception: it pins on a double click, and its icon fills with
+    // the accent colour instead of wearing a pin.
     // A pinned card stays open when the pointer leaves, and comes back after
     // a visit to another icon. Only one card fits the shared surface, so
     // pinning another lets go of the first. The player's pin is the saved one;
@@ -76,6 +78,12 @@ PanelWindow {
         togglePin(name)
         if (isPinned(name))
             target = name
+    }
+
+    // A plain click on a trigger that pins only on a double click (the
+    // scheduler): show its card and leave the pin as it is.
+    function openClick(name) {
+        target = name
     }
 
     // Close the card for good: Escape, Cancel, the close buttons.

@@ -436,3 +436,230 @@ function lighten(color, amount) {
     b = Math.round(b + (255 - b) * t)
     return "#" + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)
 }
+
+// Default length of a new block: a task's own duration (5 min steps, 5 min to
+// 24 h, 60 when unset); modules and projects get an hour.
+function blockDuration(kind, item) {
+    if (kind !== "task")
+        return 60
+    var d = Number(item && item.duration)
+    if (!isFinite(d) || d < 5 || d > 1440)
+        return 60
+    return Math.max(5, Math.round(d / 5) * 5)
+}
+
+function collectModules(list, project, trail, out) {
+    var mods = validList(list)
+    for (var i = 0; i < mods.length; i++) {
+        var m = mods[i]
+        if (!m)
+            continue
+        var chain = trail.concat([m])
+        out.push({ module: m, project: project, chain: chain })
+        collectModules(m.modules, project, chain, out)
+    }
+}
+
+// Everything a block can point at, flattened for the "add to timeline" list.
+// `kind` is "task", "module" or "project"; `query` filters on the item, its
+// module path and its project name. Finished tasks sink to the bottom.
+function pickerEntries(projects, kind, query, sched, dayKey) {
+    var q = String(query || "").trim().toLowerCase()
+    var out = []
+    var list = validList(projects)
+
+    function push(entry) {
+        var hay = (entry.name + " " + entry.projectName + " " + entry.trail).toLowerCase()
+        if (q !== "" && hay.indexOf(q) < 0)
+            return
+        entry.scheduled = isScheduled(sched, dayKey, entry.kind, entry.ref) !== null
+        out.push(entry)
+    }
+
+    for (var i = 0; i < list.length; i++) {
+        var p = list[i]
+        if (!p)
+            continue
+        var frozen = p.frozen === true
+        var pname = p.name || "Untitled"
+        if (kind === "project") {
+            var prog = projectProgress(p)
+            push({
+                kind: "project", ref: p.id, name: pname, projectName: "", trail: "",
+                color: p.color || COLORS[0], dur: 60, frozen: frozen, done: prog.n > 0 && prog.done === prog.n,
+                detail: prog.n > 0 ? prog.done + "/" + prog.n + " tasks" : "No tasks"
+            })
+        } else if (kind === "module") {
+            var mods = []
+            collectModules(p.modules, p, [], mods)
+            for (var j = 0; j < mods.length; j++) {
+                var mh = mods[j]
+                var mp = moduleProgress(mh.module)
+                push({
+                    kind: "module", ref: mh.module.id, name: mh.module.name || "Untitled module",
+                    projectName: pname,
+                    trail: mh.chain.slice(0, -1).map(function (x) { return x.name || "" }).join(" \u203a "),
+                    color: moduleColor(mh.chain, p), dur: 60, frozen: frozen,
+                    done: mp.n > 0 && mp.done === mp.n,
+                    detail: mp.n > 0 ? mp.done + "/" + mp.n + " tasks" : "No tasks"
+                })
+            }
+        } else {
+            var rootTasks = validList(p.tasks)
+            for (var t = 0; t < rootTasks.length; t++) {
+                if (rootTasks[t])
+                    push(taskEntry(rootTasks[t], p, [], frozen))
+            }
+            var all = []
+            collectModules(p.modules, p, [], all)
+            for (var k = 0; k < all.length; k++) {
+                var tasks = validList(all[k].module.tasks)
+                for (var u = 0; u < tasks.length; u++) {
+                    if (tasks[u])
+                        push(taskEntry(tasks[u], p, all[k].chain, frozen))
+                }
+            }
+        }
+    }
+    // Stable partition: open items first, done ones after.
+    var open = out.filter(function (e) { return !e.done })
+    var finished = out.filter(function (e) { return e.done })
+    return open.concat(finished)
+}
+
+function taskEntry(task, project, chain, frozen) {
+    return {
+        kind: "task", ref: task.id, name: task.name || "Untitled task",
+        projectName: project.name || "Untitled",
+        trail: chain.map(function (x) { return x.name || "" }).join(" \u203a "),
+        color: moduleColor(chain, project), dur: blockDuration("task", task),
+        frozen: frozen, done: task.status === "done",
+        detail: durationLabel(blockDuration("task", task))
+    }
+}
+
+// Oldest day that can hold blocks: one calendar month back (Mar 31 -> Feb 28),
+// the same rule scheduler-ctl.py enforces. Compare day keys as strings.
+function scheduleCutoff() {
+    var now = new Date()
+    now.setHours(12, 0, 0, 0)
+    var year = now.getFullYear()
+    var month = now.getMonth() - 1
+    if (month < 0) {
+        month = 11
+        year -= 1
+    }
+    var lastDay = new Date(year, month + 1, 0).getDate()
+    return ymd(new Date(year, month, Math.min(now.getDate(), lastDay), 12))
+}
+
+// ---- month view helpers ----
+//
+// The month popup uses the same convention as the rest of the card and as
+// CalendarCard: a Gregorian grid with Sunday first, and day keys are
+// "YYYY-MM-DD" in the local Gregorian calendar. `month` is 0-based, like
+// Date.getMonth().
+
+// "2026-03-09" -> { y: 2026, m: 2, d: 9 }, or null when it is not a real day.
+function parseKey(key) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(key || ""))
+    if (!m)
+        return null
+    var y = Number(m[1]), mo = Number(m[2]) - 1, d = Number(m[3])
+    var probe = new Date(y, mo, d, 12)
+    if (probe.getFullYear() !== y || probe.getMonth() !== mo || probe.getDate() !== d)
+        return null
+    return { y: y, m: mo, d: d }
+}
+
+function keyForDate(year, month, day) {
+    return ymd(new Date(year, month, day, 12))
+}
+
+// Whole days from today to `key` (negative for the past); null for a bad key.
+// Counted in UTC so a daylight-saving change never shifts the answer by one.
+function offsetForKey(key) {
+    var p = parseKey(key)
+    if (!p)
+        return null
+    var now = new Date()
+    var today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+    return Math.round((Date.UTC(p.y, p.m, p.d) - today) / 86400000)
+}
+
+// The month `delta` steps away: { year, month }, rolling over year ends.
+function shiftMonth(year, month, delta) {
+    var total = year * 12 + month + delta
+    return { year: Math.floor(total / 12), month: ((total % 12) + 12) % 12 }
+}
+
+// Forty-two cells (six weeks, Sunday first). Days outside the month are
+// { valid: false } so neighbouring months never leak into the grid.
+function monthCells(year, month) {
+    var offset = new Date(year, month, 1, 12).getDay()
+    var count = new Date(year, month + 1, 0).getDate()
+    var cells = []
+    for (var i = 0; i < 42; i++) {
+        var day = i - offset + 1
+        if (day < 1 || day > count)
+            cells.push({ valid: false })
+        else
+            cells.push({ valid: true, day: day, key: keyForDate(year, month, day) })
+    }
+    return cells
+}
+
+// Which days of a month hold scheduled items: { "<day number>": { count, done } }
+// where `done` means every item of that day is finished. It reads the same
+// resolved blocks the timeline draws, so a dot never promises a block the
+// timeline would not show.
+function monthMarks(projects, sched, year, month) {
+    var out = {}
+    if (!sched)
+        return out
+    var count = new Date(year, month + 1, 0).getDate()
+    for (var d = 1; d <= count; d++) {
+        var key = keyForDate(year, month, d)
+        var raw = sched[key]
+        if (!Array.isArray(raw) || raw.length === 0)
+            continue
+        var blocks = timelineBlocks(projects, sched, key)
+        if (blocks.length === 0)
+            continue
+        var done = true
+        for (var i = 0; i < blocks.length; i++)
+            if (!blocks[i].done)
+                done = false
+        out[d] = { count: blocks.length, done: done }
+    }
+    return out
+}
+
+// Relative luminance (0..1) of a #RRGGBB colour.
+function luminance(color) {
+    var c = String(color || "#5e6ad2")
+    if (c.charAt(0) !== "#" || c.length !== 7)
+        return 0.5
+    var v = parseInt(c.slice(1), 16)
+    var ch = [(v >> 16) & 255, (v >> 8) & 255, v & 255].map(function (x) {
+        x /= 255
+        return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4)
+    })
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+}
+
+// A project colour made readable as text or an icon on the dark theme: dark
+// colours are lightened until they pass roughly 4.5:1 against the card.
+function readable(color) {
+    var c = String(color || "#5e6ad2")
+    for (var t = 0; t <= 1.001; t += 0.08)
+        if (luminance(lighten(c, t)) >= 0.24)
+            return lighten(c, t)
+    return lighten(c, 1)
+}
+
+// First letter (or digit) of a name for the project badge.
+function initial(name) {
+    var m = String(name || "").trim().match(/[^\s\-_.#@\[\](){}"']/u)
+    return m ? m[0].toUpperCase() : "#"
+}

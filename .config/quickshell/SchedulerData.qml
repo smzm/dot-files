@@ -10,21 +10,38 @@ import QtQuick
 Singleton {
     id: root
 
-    readonly property string dataRoot: {
+    readonly property string configRoot: {
+        const configHome = Quickshell.env("XDG_CONFIG_HOME")
+        if (configHome && configHome.length > 0)
+            return configHome
+        return Quickshell.env("HOME") + "/.config"
+    }
+    // Shell-only settings (custom data / backup folder). They live in the
+    // config folder and never move, so the shell can always find them.
+    readonly property string settingsPath: {
+        const override = Quickshell.env("SCHEDULER_SHELL_SETTINGS")
+        if (override && override.length > 0)
+            return override
+        return configRoot + "/Scheduler/shell-settings.json"
+    }
+    readonly property string defaultDataRoot: {
         const override = Quickshell.env("SCHEDULER_DATA_DIR")
         if (override && override.length > 0)
             return override + "/data"
-        const configHome = Quickshell.env("XDG_CONFIG_HOME")
-        if (configHome && configHome.length > 0)
-            return configHome + "/Scheduler/data"
-        return Quickshell.env("HOME") + "/.config/Scheduler/data"
+        return configRoot + "/Scheduler/data"
     }
+    // Chosen in Settings; empty means the default folder.
+    property string customDataDir: ""
+    readonly property string dataRoot: customDataDir !== "" ? customDataDir : defaultDataRoot
     readonly property string statePath: dataRoot + "/state.json"
     readonly property string script: Quickshell.shellPath("scripts/scheduler-ctl.py")
 
     property var state: ({})
     property var projects: []
     property var sched: ({})
+    // Sleep hours as stored in state.json (shared with the Scheduler app):
+    // on, start and end hour, and `open` = the folded block is expanded.
+    property var sleep: ({ on: true, start: 0, end: 7, open: false })
     property bool loaded: false
     property string error: ""
     property string actionError: ""
@@ -36,7 +53,21 @@ Singleton {
         state = ({})
         projects = []
         sched = ({})
+        sleep = ({ on: true, start: 0, end: 7, open: false })
         lastRaw = ""
+    }
+
+    function consumeSettings(raw) {
+        let dir = ""
+        try {
+            const parsed = JSON.parse(raw || "{}")
+            if (parsed && typeof parsed.dataDir === "string")
+                dir = parsed.dataDir
+        } catch (e) {
+            dir = ""
+        }
+        if (dir !== customDataDir)
+            customDataDir = dir
     }
 
     function consume(raw) {
@@ -77,6 +108,13 @@ Singleton {
         state = st
         projects = Array.isArray(st.projects) ? st.projects : []
         sched = st.sched && typeof st.sched === "object" ? st.sched : ({})
+        const sl = st.sleep && typeof st.sleep === "object" ? st.sleep : ({})
+        sleep = {
+            on: sl.on !== false,
+            start: typeof sl.start === "number" ? sl.start : 0,
+            end: typeof sl.end === "number" ? sl.end : 7,
+            open: sl.open === true
+        }
         lastRaw = raw
         loaded = true
         error = ""
@@ -155,22 +193,172 @@ Singleton {
         })
     }
 
-    function removeTask(taskId, callback) {
+    // ---- item actions ----
+    // Targets are "kind:id" strings ("task:abc", "module:def", "project:ghi").
+    // Removal always goes through bulk-remove / remove-project, so one
+    // selection is one read and one atomic write. Callers are responsible
+    // for asking first: nothing here confirms anything.
+
+    function target(kind, id) { return kind + ":" + id }
+
+    function removeItems(targets, callback) {
         actionError = ""
-        call(["remove-task", taskId], result => {
+        if (!targets || targets.length === 0) {
+            if (callback)
+                callback(false)
+            return
+        }
+        call(["bulk-remove"].concat(targets), result => {
+            const ok = finishAction(result)
+            if (ok && result.skipped && result.skipped.length > 0)
+                actionError = result.skipped.length + (result.skipped.length === 1
+                    ? " item was skipped (frozen or already gone)"
+                    : " items were skipped (frozen or already gone)")
+            if (callback)
+                callback(ok)
+        })
+    }
+
+    function removeProject(projectId, callback) {
+        actionError = ""
+        call(["remove-project", projectId], result => {
             const ok = finishAction(result)
             if (callback)
                 callback(ok)
         })
     }
 
-    function removeModule(projectId, moduleId, callback) {
+    function setStatus(kind, id, status, callback) {
         actionError = ""
-        call(["remove-module", projectId, moduleId], result => {
+        call(["set-status", kind, id, status], result => {
             const ok = finishAction(result)
             if (callback)
                 callback(ok)
         })
+    }
+
+    function bulkSetStatus(status, targets, callback) {
+        actionError = ""
+        if (!targets || targets.length === 0) {
+            if (callback)
+                callback(false)
+            return
+        }
+        call(["bulk-set-status", status].concat(targets), result => {
+            const ok = finishAction(result)
+            if (ok && result.skipped && result.skipped.length > 0)
+                actionError = result.skipped.length + (result.skipped.length === 1
+                    ? " item was skipped (frozen or already gone)"
+                    : " items were skipped (frozen or already gone)")
+            if (callback)
+                callback(ok)
+        })
+    }
+
+    // Edit name and description (and, for a task, its duration in minutes).
+    function updateItem(kind, id, name, desc, duration, callback) {
+        actionError = ""
+        const args = ["update-item", kind, id, name, desc || ""]
+        if (kind === "task" && duration > 0)
+            args.push(String(duration))
+        call(args, result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok)
+        })
+    }
+
+    // ---- settings, backup and restore ----
+    // These return the script's JSON result to `callback` ({ ok, error, ... });
+    // errors are shown by the Settings page itself, not in actionError.
+
+    function request(args, callback) {
+        call(args, result => {
+            if (callback)
+                callback(result && typeof result === "object"
+                    ? result : { ok: false, error: "Scheduler helper did not answer" })
+        })
+    }
+
+    function getSettings(callback) { request(["get-settings"], callback) }
+    function setDataDir(path, mode, callback) { request(["set-data-dir", path || "", mode || "use"], callback) }
+    function setBackupDir(path, callback) { request(["set-backup-dir", path || ""], callback) }
+    function backupNow(callback) { request(["backup"], callback) }
+    function listBackups(callback) { request(["list-backups"], callback) }
+    function restoreBackup(path, callback) { request(["restore", path], callback) }
+
+    function setSleep(on, start, end, callback) {
+        // Show the change at once; the file watcher confirms it a beat later.
+        sleep = { on: on, start: start, end: end, open: sleep.open }
+        request(["set-sleep", on ? "1" : "0", String(start), String(end)], callback)
+    }
+
+    // Folds or unfolds the sleep rows on the timeline. `open` is the same flag
+    // the Scheduler app uses, so both always agree.
+    function setSleepOpen(open, callback) {
+        sleep = { on: sleep.on, start: sleep.start, end: sleep.end, open: open }
+        request(["set-sleep-open", open ? "1" : "0"], callback)
+    }
+
+    // ---- timeline ----
+
+    // Adds a block for a task, module or project to a day. `day` is
+    // YYYY-MM-DD, `start` minutes since midnight. The callback gets the
+    // helper's result ({ ok, id, start, dur, moved } or { ok: false, error }).
+    function scheduleItem(day, kind, ref, start, dur, callback) {
+        actionError = ""
+        call(["schedule-item", day, kind, ref, String(Math.round(start)), String(Math.round(dur))], result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok ? result : { ok: false, error: actionError })
+        })
+    }
+
+    // Native chooser (zenity/kdialog/yad via the helper). Kept off the action
+    // queue because it waits for the person.
+    property bool picking: false
+
+    function pick(kind, callback) {
+        if (picker.running)
+            return
+        picker.callback = callback || null
+        picker.command = ["python3", script, kind === "folder" ? "pick-folder" : "pick-file"]
+        picking = true
+        picker.running = true
+    }
+
+    Process {
+        id: picker
+        property var callback: null
+
+        stdout: StdioCollector {
+            id: pickOutput
+            onStreamFinished: {
+                let parsed = null
+                try {
+                    parsed = JSON.parse(text)
+                } catch (e) {
+                    parsed = { ok: false, error: "No answer from the file chooser" }
+                }
+                const cb = picker.callback
+                picker.callback = null
+                root.picking = false
+                if (cb)
+                    cb(parsed)
+            }
+        }
+        onExited: root.picking = false
+    }
+
+    FileView {
+        id: settingsFile
+        path: root.settingsPath
+        watchChanges: true
+        printErrors: false
+
+        onLoaded: root.consumeSettings(settingsFile.text())
+        onFileChanged: settingsFile.reload()
+        onLoadFailed: root.customDataDir = ""
     }
 
     FileView {

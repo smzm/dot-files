@@ -13,29 +13,107 @@ backup copy and timestamp contract intact.
     scheduler-ctl.py add-module <project-id> <parent-module-id|""> <name> <desc> [color]
     scheduler-ctl.py remove-task <task-id>
     scheduler-ctl.py remove-module <project-id> <module-id>
+    scheduler-ctl.py remove-project <project-id>
+
+Item actions (menu, selection mode, bulk):
+
+    scheduler-ctl.py update-item <project|module|task> <id> <name> <desc> [duration]
+    scheduler-ctl.py set-status <task|module|project> <id> <todo|doing|done>
+    scheduler-ctl.py bulk-set-status <todo|doing|done> <kind:id> [<kind:id> ...]
+    scheduler-ctl.py bulk-remove <kind:id> [<kind:id> ...]
+
+Timeline:
+
+    scheduler-ctl.py schedule-item <YYYY-MM-DD> <task|module|project> <id> <start-minute> <duration>
+    scheduler-ctl.py set-sleep-open <1|0>
+
+Settings, backup and restore:
+
+    scheduler-ctl.py get-settings
+    scheduler-ctl.py set-data-dir <path|""> <copy|move|use>
+    scheduler-ctl.py set-backup-dir <path|"">
+    scheduler-ctl.py set-sleep <1|0> <start-hour> <end-hour>
+    scheduler-ctl.py backup [dest-dir]
+    scheduler-ctl.py list-backups [dir]
+    scheduler-ctl.py restore <backup-file>
+    scheduler-ctl.py pick-folder | pick-file
+
+Shell-only settings (custom data folder, backup folder) live in
+~/.config/Scheduler/shell-settings.json, which never moves. A custom data
+folder holds state.json directly; with none set, the data folder is
+$SCHEDULER_DATA_DIR/data or ~/.config/Scheduler/data as before.
 
 Every command prints one JSON object.
 """
 
+import calendar
 import json
 import os
 import re
 import secrets
+import shutil
 import string
+import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 COLORS = ["#5e6ad2", "#26b5ce", "#4cb782", "#f2994a", "#eb5757", "#a77be4"]
 STATUS = ["todo", "doing", "done"]
 
 
-def data_dir():
+def config_base():
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base)
+
+
+def settings_path():
+    override = os.environ.get("SCHEDULER_SHELL_SETTINGS")
+    if override:
+        return Path(override)
+    return config_base() / "Scheduler" / "shell-settings.json"
+
+
+def load_settings():
+    try:
+        data = json.loads(settings_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_json_atomic(path, payload):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / (".%s-%s.tmp" % (path.name, new_id()))
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def save_settings(data):
+    write_json_atomic(settings_path(), data)
+
+
+def default_data_dir():
     override = os.environ.get("SCHEDULER_DATA_DIR")
     if override:
         return Path(override) / "data"
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(base) / "Scheduler" / "data"
+    return config_base() / "Scheduler" / "data"
+
+
+def custom_dir(key):
+    value = load_settings().get(key)
+    if isinstance(value, str) and value.strip():
+        return Path(value).expanduser()
+    return None
+
+
+def data_dir():
+    return custom_dir("dataDir") or default_data_dir()
 
 
 def state_path():
@@ -262,8 +340,8 @@ def collect_branch_ids(module):
     return module_ids, task_ids
 
 
-def prune_schedule(state, module_ids, task_ids):
-    """Drop scheduled blocks that pointed at removed modules/tasks."""
+def prune_schedule(state, module_ids, task_ids, project_ids=()):
+    """Drop scheduled blocks that pointed at removed projects/modules/tasks."""
     sched = state.get("sched")
     if not isinstance(sched, dict):
         return 0
@@ -277,8 +355,10 @@ def prune_schedule(state, module_ids, task_ids):
         for block in blocks:
             if isinstance(block, dict):
                 ref = block.get("ref")
-                if (block.get("kind") == "module" and ref in module_ids) or (
-                    block.get("kind") == "task" and ref in task_ids
+                if (
+                    (block.get("kind") == "module" and ref in module_ids)
+                    or (block.get("kind") == "task" and ref in task_ids)
+                    or (block.get("kind") == "project" and ref in project_ids)
                 ):
                     day_removed += 1
                     continue
@@ -480,6 +560,701 @@ def cmd_remove_module(args):
     )
 
 
+# ------------------------------------------------------------ item actions
+#
+# Everything below works on "targets": (kind, id) pairs. The single-item and
+# the bulk commands share one code path, so a multi-selection is applied with
+# one read and one atomic write instead of many queued calls.
+
+TARGET_KINDS = ("project", "module", "task")
+
+
+def parse_target(text):
+    kind, _, ident = str(text).partition(":")
+    if kind not in TARGET_KINDS or not ident:
+        raise ValueError("Not a valid item: %s" % text)
+    return kind, ident
+
+
+def find_module_anywhere(state, module_id):
+    """Return (project, owner_list, index, module) or None."""
+    for project in state.get("projects", []):
+        if not isinstance(project, dict):
+            continue
+        hit = find_module_owner(project.get("modules"), module_id)
+        if hit:
+            return project, hit[0], hit[1], hit[2]
+    return None
+
+
+def target_project(state, kind, ident):
+    """The project that owns a target, or None when it no longer exists."""
+    if kind == "project":
+        return find_project(state, ident)
+    if kind == "module":
+        hit = find_module_anywhere(state, ident)
+        return hit[0] if hit else None
+    found = locate_task(state, ident)
+    return found[0] if found else None
+
+
+def apply_status(tasks, status):
+    changed = 0
+    for task in tasks:
+        task.pop("_schedulerPreviousStatus", None)
+        if task.get("status") != status:
+            task["status"] = status
+            changed += 1
+    return changed
+
+
+def tasks_of_target(state, kind, ident):
+    hit = resolve_schedulable(state, kind, ident)
+    return hit[1] if hit else []
+
+
+def apply_status_targets(state, status, targets):
+    """Set `status` on every task covered by the targets. Returns counts."""
+    if status not in STATUS:
+        raise ValueError("Status must be todo, doing or done")
+    seen = set()
+    changed = 0
+    skipped = []
+    for kind, ident in targets:
+        project = target_project(state, kind, ident)
+        if not project:
+            skipped.append("%s:%s" % (kind, ident))
+            continue
+        if project.get("frozen"):
+            skipped.append("%s:%s" % (kind, ident))
+            continue
+        for task in tasks_of_target(state, kind, ident):
+            if id(task) in seen:
+                continue
+            seen.add(id(task))
+            changed += apply_status([task], status)
+    return changed, len(seen), skipped
+
+
+def cmd_set_status(args):
+    if len(args) < 3:
+        return fail("Say which item and which status")
+    kind, ident, status = str(args[0]), str(args[1]), str(args[2])
+    if kind not in TARGET_KINDS:
+        return fail("Only projects, modules and tasks have a status")
+    rec = load_record()
+    state = normalize_state(rec["state"])
+    project = target_project(state, kind, ident)
+    if not project:
+        return fail("That %s no longer exists" % kind)
+    if project.get("frozen"):
+        return fail("Frozen projects are read-only")
+    changed, covered, _skipped = apply_status_targets(state, status, [(kind, ident)])
+    if covered == 0:
+        return fail("There are no tasks in that %s to change" % kind)
+    save_record(rec)
+    return emit({"ok": True, "id": ident, "status": status, "changed": changed, "tasks": covered}) or 0
+
+
+def cmd_bulk_set_status(args):
+    if len(args) < 2:
+        return fail("Say a status and at least one item")
+    status = str(args[0])
+    targets = [parse_target(a) for a in args[1:]]
+    rec = load_record()
+    state = normalize_state(rec["state"])
+    changed, covered, skipped = apply_status_targets(state, status, targets)
+    if covered == 0 and skipped:
+        return fail("Nothing changed: the items are frozen or no longer exist")
+    save_record(rec)
+    return emit({"ok": True, "status": status, "changed": changed, "tasks": covered, "skipped": skipped}) or 0
+
+
+def remove_targets(state, targets):
+    """Remove targets in place and prune their blocks. Returns a summary.
+
+    A selection can hold a parent and its own children. Whatever an earlier
+    target already took along is remembered in `taken`, so it is neither
+    counted twice nor reported as skipped.
+    """
+    removed = {"projects": 0, "modules": 0, "tasks": 0, "blocks": 0}
+    skipped = []
+    taken = set()
+    for kind, ident in targets:
+        if ident in taken:
+            continue
+        project = target_project(state, kind, ident)
+        if not project:
+            skipped.append("%s:%s" % (kind, ident))
+            continue
+        if project.get("frozen"):
+            skipped.append("%s:%s" % (kind, ident))
+            continue
+        if kind == "project":
+            m, t = count_branch(project)
+            mod_ids, task_ids = collect_branch_ids(project)
+            state["projects"] = [p for p in state["projects"] if p is not project]
+            removed["projects"] += 1
+            removed["modules"] += m
+            removed["tasks"] += t
+            removed["blocks"] += prune_schedule(state, mod_ids, task_ids, {ident})
+            taken |= mod_ids | task_ids
+            taken.add(ident)
+        elif kind == "module":
+            hit = find_module_owner(project.get("modules"), ident)
+            owner, index, module = hit
+            mod_ids, task_ids = collect_branch_ids(module)
+            del owner[index]
+            removed["modules"] += len(mod_ids)
+            removed["tasks"] += len(task_ids)
+            removed["blocks"] += prune_schedule(state, mod_ids, task_ids)
+            taken |= mod_ids | task_ids
+        else:
+            _project, owner, index, _task = locate_task_owner(state, ident)
+            del owner[index]
+            removed["tasks"] += 1
+            removed["blocks"] += prune_schedule(state, set(), {ident})
+            taken.add(ident)
+    return removed, skipped
+
+
+def cmd_remove_project(args):
+    ident = args[0] if args else ""
+    rec = load_record()
+    state = normalize_state(rec["state"])
+    project = find_project(state, ident)
+    if not project:
+        return fail("Project not found")
+    if project.get("frozen"):
+        return fail("Frozen projects are read-only")
+    removed, _skipped = remove_targets(state, [("project", ident)])
+    save_record(rec)
+    return emit({"ok": True, "id": ident, **removed}) or 0
+
+
+def cmd_bulk_remove(args):
+    if not args:
+        return fail("Say which items to remove")
+    targets = [parse_target(a) for a in args]
+    rec = load_record()
+    state = normalize_state(rec["state"])
+    removed, skipped = remove_targets(state, targets)
+    gone = removed["projects"] + removed["modules"] + removed["tasks"]
+    if gone == 0:
+        return fail("Nothing was removed: the items are frozen or no longer exist")
+    save_record(rec)
+    return emit({"ok": True, "skipped": skipped, **removed}) or 0
+
+
+def cmd_update_item(args):
+    if len(args) < 3:
+        return fail("Update needs a kind, an id and a name")
+    kind, ident = str(args[0]), str(args[1])
+    if kind not in TARGET_KINDS:
+        return fail("Only projects, modules and tasks can be edited")
+    name = clean_text(args[2], 160 if kind == "task" else 140)
+    if not name:
+        return fail("A name is required")
+    desc = args[3] if len(args) > 3 else None
+    rec = load_record()
+    state = normalize_state(rec["state"])
+    project = target_project(state, kind, ident)
+    if not project:
+        return fail("That %s no longer exists" % kind)
+    if project.get("frozen"):
+        return fail("Frozen projects are read-only")
+    if kind == "project":
+        item = project
+    elif kind == "module":
+        item = find_module(project.get("modules"), ident)
+    else:
+        item = locate_task(state, ident)[1]
+    item["name"] = name
+    if desc is not None:
+        item["desc"] = str(desc).strip()[:1000] if kind == "task" else clean_text(desc, 400)
+    if kind == "task" and len(args) > 4 and str(args[4]).strip() != "":
+        try:
+            duration = int(round(float(args[4]) / 5.0) * 5)
+        except ValueError:
+            return fail("Duration must be a number of minutes")
+        item["duration"] = max(5, min(1440, duration))
+    save_record(rec)
+    return emit({"ok": True, "id": ident, "kind": kind, "name": item["name"], "desc": item.get("desc", "")}) or 0
+
+
+# ---------------------------------------------------------------- settings
+
+
+def check_folder(raw):
+    """Turn user text into a usable, writable absolute folder or raise."""
+    text = str(raw or "").strip()
+    if not text:
+        raise ValueError("Folder path is empty")
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        raise ValueError("Use an absolute path, like /home/you/Scheduler")
+    if path.exists() and not path.is_dir():
+        raise ValueError("That path is a file, not a folder")
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / (".probe-%s.tmp" % new_id())
+        probe.write_text("ok")
+        probe.unlink()
+    except OSError as exc:
+        raise ValueError("Cannot write to that folder: %s" % (exc.strerror or exc))
+    return path.resolve()
+
+
+def backup_dir():
+    return custom_dir("backupDir") or (data_dir() / "backups")
+
+
+def sleep_of(state):
+    sleep = state.get("sleep") if isinstance(state, dict) else None
+    out = {"on": True, "start": 0, "end": 7, "open": False}
+    if isinstance(sleep, dict):
+        for key in out:
+            if key in sleep:
+                out[key] = sleep[key]
+    return out
+
+
+def cmd_get_settings(_args):
+    try:
+        sleep = sleep_of(load_record()["state"])
+    except ValueError:
+        sleep = sleep_of({})
+    return (
+        emit(
+            {
+                "ok": True,
+                "dataDir": str(data_dir()),
+                "defaultDataDir": str(default_data_dir()),
+                "customDataDir": custom_dir("dataDir") is not None,
+                "backupDir": str(backup_dir()),
+                "customBackupDir": custom_dir("backupDir") is not None,
+                "sleep": sleep,
+            }
+        )
+        or 0
+    )
+
+
+STATE_FILES = ("state.json", "state.json.bak")
+
+
+def cmd_set_data_dir(args):
+    raw = args[0] if args else ""
+    mode = args[1] if len(args) > 1 else "use"
+    if mode not in ("copy", "move", "use"):
+        return fail("Unknown mode")
+    settings = load_settings()
+    if not str(raw).strip():
+        settings.pop("dataDir", None)
+        save_settings(settings)
+        return emit({"ok": True, "dataDir": str(default_data_dir()), "mode": "reset"}) or 0
+
+    target = check_folder(raw)
+    source = data_dir()
+    try:
+        same = source.resolve() == target
+    except OSError:
+        same = False
+    if same:
+        return emit({"ok": True, "dataDir": str(target), "mode": "unchanged"}) or 0
+
+    copied = 0
+    if mode in ("copy", "move"):
+        if (target / "state.json").exists():
+            return fail(
+                "That folder already has Scheduler data. Use it as it is, or pick an empty folder."
+            )
+        for name in STATE_FILES:
+            src = source / name
+            if not src.exists():
+                continue
+            tmp = target / (".%s-%s.tmp" % (name, new_id()))
+            shutil.copy2(src, tmp)
+            os.replace(tmp, target / name)
+            if (target / name).stat().st_size != src.stat().st_size:
+                return fail("Copy could not be verified; nothing was changed")
+            copied += 1
+        if mode == "move":
+            for name in STATE_FILES:
+                try:
+                    (source / name).unlink()
+                except FileNotFoundError:
+                    pass
+
+    try:
+        is_default = target == default_data_dir().resolve()
+    except OSError:
+        is_default = False
+    if is_default:
+        settings.pop("dataDir", None)
+    else:
+        settings["dataDir"] = str(target)
+    save_settings(settings)
+    return emit({"ok": True, "dataDir": str(target), "mode": mode, "copied": copied}) or 0
+
+
+def cmd_set_backup_dir(args):
+    raw = args[0] if args else ""
+    settings = load_settings()
+    if not str(raw).strip():
+        settings.pop("backupDir", None)
+        save_settings(settings)
+        return emit({"ok": True, "backupDir": str(backup_dir())}) or 0
+    target = check_folder(raw)
+    settings["backupDir"] = str(target)
+    save_settings(settings)
+    return emit({"ok": True, "backupDir": str(target)}) or 0
+
+
+def cmd_set_sleep(args):
+    try:
+        on = str(args[0]) in ("1", "true", "True", "on")
+        start = int(args[1])
+        end = int(args[2])
+    except (IndexError, ValueError):
+        return fail("Sleep needs on/off, a start hour and an end hour")
+    if not (0 <= start <= 23 and 0 <= end <= 23):
+        return fail("Hours must be between 0 and 23")
+    if start == end:
+        return fail("Start and end hour must differ")
+    rec = load_record()
+    state = normalize_state(rec["state"])
+    sleep = dict(sleep_of(state))
+    sleep.update({"on": on, "start": start, "end": end})
+    state["sleep"] = sleep
+    save_record(rec)
+    return emit({"ok": True, "sleep": sleep}) or 0
+
+
+
+# ------------------------------------------------------------- timeline
+#
+# These mirror what the Scheduler app does when a block is added to a day, so
+# the app and the bar agree about statuses: scheduling an unfinished task moves
+# it to "doing" and remembers the status it had, and removing the last block
+# for it restores that status (the app does the restoring).
+
+DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+NOTIFY_KINDS = ("task", "module")
+
+
+def today_key():
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def schedule_cutoff(today=None):
+    """Oldest day that can still hold blocks: one calendar month back."""
+    now = datetime.strptime(today or today_key(), "%Y-%m-%d")
+    year, month = (now.year, now.month - 1) if now.month > 1 else (now.year - 1, 12)
+    day = min(now.day, calendar.monthrange(year, month)[1])  # Mar 31 -> Feb 28
+    return "%04d-%02d-%02d" % (year, month, day)
+
+
+def module_task_list(module, out=None):
+    out = [] if out is None else out
+    for task in module.get("tasks") or []:
+        if isinstance(task, dict):
+            out.append(task)
+    for child in module.get("modules") or []:
+        if isinstance(child, dict):
+            module_task_list(child, out)
+    return out
+
+
+def project_task_list(project):
+    out = [t for t in project.get("tasks") or [] if isinstance(t, dict)]
+    for module in project.get("modules") or []:
+        if isinstance(module, dict):
+            module_task_list(module, out)
+    return out
+
+
+def resolve_schedulable(state, kind, ref):
+    """Return (project, tasks) for the item a block would point at."""
+    if kind == "project":
+        project = find_project(state, ref)
+        return (project, project_task_list(project)) if project else None
+    if kind == "module":
+        for project in state.get("projects", []):
+            if isinstance(project, dict):
+                module = find_module(project.get("modules"), ref)
+                if module:
+                    return project, module_task_list(module)
+        return None
+    if kind == "task":
+        found = locate_task(state, ref)
+        return (found[0], [found[1]]) if found else None
+    return None
+
+
+def mark_scheduled(tasks):
+    changed = 0
+    for task in tasks:
+        if task.get("status") not in ("done", "doing"):
+            task.setdefault("_schedulerPreviousStatus", task.get("status"))
+            task["status"] = "doing"
+            changed += 1
+    return changed
+
+
+def cmd_schedule_item(args):
+    if len(args) < 5:
+        return fail("Schedule needs a day, a kind, an id, a start minute and a duration")
+    day, kind, ref = str(args[0]), str(args[1]), str(args[2])
+    if not DAY_RE.match(day):
+        return fail("Day must look like 2026-12-17")
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        return fail("That day does not exist")
+    if kind not in ("task", "module", "project"):
+        return fail("Only tasks, modules and projects can be scheduled")
+    try:
+        start = int(round(float(args[3])))
+        dur = int(round(float(args[4]) / 5.0) * 5)
+    except ValueError:
+        return fail("Start and duration must be numbers")
+    if day < schedule_cutoff():
+        return fail("Days older than one month are not kept, so nothing can be scheduled there.")
+    dur = max(5, min(1440, dur))
+    start = max(0, min(start, 1440 - dur))  # keep the block inside the day
+
+    rec = load_record()
+    state = normalize_state(rec["state"])
+    hit = resolve_schedulable(state, kind, ref)
+    if not hit:
+        return fail("That %s no longer exists" % kind)
+    project, tasks = hit
+    if project.get("frozen"):
+        return fail("This project is frozen. Unfreeze it to schedule it.")
+
+    block = {"id": new_id(), "kind": kind, "ref": ref, "start": start, "dur": dur}
+    alarms = state.get("alarms")
+    if (
+        isinstance(alarms, dict)
+        and alarms.get("auto")
+        and kind in NOTIFY_KINDS
+        and (alarms.get("start") or alarms.get("end"))
+    ):
+        block["notify"] = {"start": bool(alarms.get("start")), "end": bool(alarms.get("end"))}
+    blocks = state["sched"].get(day)
+    if not isinstance(blocks, list):
+        blocks = state["sched"][day] = []
+    blocks.append(block)
+    moved = mark_scheduled(tasks)
+    save_record(rec)
+    return emit({"ok": True, "id": block["id"], "day": day, "start": start, "dur": dur, "moved": moved}) or 0
+
+
+def cmd_set_sleep_open(args):
+    if not args or str(args[0]) not in ("1", "0", "true", "false"):
+        return fail("Say 1 to unfold the sleep hours or 0 to fold them")
+    rec = load_record()
+    state = normalize_state(rec["state"])
+    sleep = dict(sleep_of(state))
+    sleep["open"] = str(args[0]) in ("1", "true")
+    state["sleep"] = sleep
+    save_record(rec)
+    return emit({"ok": True, "sleep": sleep}) or 0
+
+
+# ------------------------------------------------------- backup / restore
+
+BACKUP_FORMAT = "scheduler-backup"
+BACKUP_VERSION = 1
+MAX_BACKUP_BYTES = 64 * 1024 * 1024
+
+
+def count_branch(owner):
+    modules = tasks = 0
+    tasks += len([t for t in owner.get("tasks") or [] if isinstance(t, dict)])
+    for module in owner.get("modules") or []:
+        if isinstance(module, dict):
+            modules += 1
+            m, t = count_branch(module)
+            modules += m
+            tasks += t
+    return modules, tasks
+
+
+def summarize(state):
+    projects = [p for p in state.get("projects") or [] if isinstance(p, dict)]
+    modules = tasks = 0
+    for project in projects:
+        m, t = count_branch(project)
+        modules += m
+        tasks += t
+    blocks = sum(len(v) for v in (state.get("sched") or {}).values() if isinstance(v, list))
+    return {"projects": len(projects), "modules": modules, "tasks": tasks, "scheduled": blocks}
+
+
+def stamp():
+    return datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+def unique_path(directory, stem):
+    candidate = directory / (stem + ".json")
+    n = 2
+    while candidate.exists():
+        candidate = directory / ("%s-%d.json" % (stem, n))
+        n += 1
+    return candidate
+
+
+def write_backup(rec, directory, stem):
+    directory.mkdir(parents=True, exist_ok=True)
+    target = unique_path(directory, stem)
+    now = datetime.now(timezone.utc)
+    write_json_atomic(
+        target,
+        {
+            "format": BACKUP_FORMAT,
+            "version": BACKUP_VERSION,
+            "createdAt": now.isoformat(timespec="seconds"),
+            "createdAtMs": int(now.timestamp() * 1000),
+            "summary": summarize(rec["state"]),
+            "record": rec,
+        },
+    )
+    return target
+
+
+def parse_backup(path):
+    """Read a backup (or a raw state.json) and return a valid record."""
+    path = Path(path).expanduser()
+    if not path.is_file():
+        raise ValueError("Backup file not found")
+    if path.stat().st_size > MAX_BACKUP_BYTES:
+        raise ValueError("File is too large to be a Scheduler backup")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ValueError("File is not valid JSON")
+    if not isinstance(data, dict):
+        raise ValueError("File is not a Scheduler backup")
+    if data.get("format") == BACKUP_FORMAT:
+        version = data.get("version")
+        if not isinstance(version, int) or version > BACKUP_VERSION:
+            raise ValueError("Backup was made by a newer version")
+        rec = data.get("record")
+    elif isinstance(data.get("state"), dict):
+        rec = data
+    elif isinstance(data.get("projects"), list):
+        rec = {"state": data}
+    else:
+        raise ValueError("File is not a Scheduler backup")
+    if not isinstance(rec, dict) or not isinstance(rec.get("state"), dict):
+        raise ValueError("Backup has no Scheduler data")
+    state = rec["state"]
+    if not isinstance(state.get("projects"), list) or not all(
+        isinstance(p, dict) for p in state["projects"]
+    ):
+        raise ValueError("Backup projects are damaged")
+    if not isinstance(state.get("sched"), dict):
+        raise ValueError("Backup schedule is damaged")
+    return rec
+
+
+def cmd_backup(args):
+    directory = Path(args[0]).expanduser() if args and args[0].strip() else backup_dir()
+    try:
+        rec = load_record()
+    except ValueError as exc:
+        return fail(str(exc))
+    target = write_backup(rec, directory, "scheduler-backup-" + stamp())
+    return emit({"ok": True, "path": str(target), "summary": summarize(rec["state"])}) or 0
+
+
+def cmd_list_backups(args):
+    directory = Path(args[0]).expanduser() if args and args[0].strip() else backup_dir()
+    found = []
+    if directory.is_dir():
+        for path in directory.glob("*.json"):
+            if path.name == "state.json":
+                continue
+            try:
+                rec = parse_backup(path)
+                meta = json.loads(path.read_text(encoding="utf-8"))
+            except (ValueError, OSError):
+                continue
+            made = meta.get("createdAtMs") if meta.get("format") == BACKUP_FORMAT else None
+            if not isinstance(made, int):
+                made = int(path.stat().st_mtime * 1000)
+            found.append(
+                {
+                    "name": path.name,
+                    "path": str(path),
+                    "createdAtMs": made,
+                    "size": path.stat().st_size,
+                    "auto": path.name.startswith("pre-restore-"),
+                    "summary": summarize(rec["state"]),
+                }
+            )
+    found.sort(key=lambda item: item["createdAtMs"], reverse=True)
+    return emit({"ok": True, "dir": str(directory), "backups": found[:30]}) or 0
+
+
+def cmd_restore(args):
+    if not args or not args[0].strip():
+        return fail("Choose a backup file")
+    try:
+        incoming = parse_backup(args[0])
+    except ValueError as exc:
+        return fail(str(exc))
+    try:
+        current = load_record()
+    except ValueError:
+        current = None
+    safety = ""
+    if current is not None and (
+        state_path().exists() or summarize(current["state"])["projects"]
+    ):
+        safety = str(write_backup(current, backup_dir(), "pre-restore-" + stamp()))
+    state = normalize_state(incoming["state"])
+    floor = int(current.get("savedAt") or 0) + 1 if current else 0
+    rec = {"savedAt": max(int(time.time() * 1000), floor), "state": state}
+    save_record(rec)
+    return emit({"ok": True, "safetyBackup": safety, "summary": summarize(state)}) or 0
+
+
+def run_picker(folder):
+    title = "Choose a folder" if folder else "Choose a backup file"
+    start = str(Path.home()) + "/"
+    if shutil.which("zenity"):
+        cmd = ["zenity", "--file-selection", "--title=" + title, "--filename=" + start]
+        if folder:
+            cmd.insert(2, "--directory")
+        else:
+            cmd += ["--file-filter=Scheduler backups | *.json"]
+    elif shutil.which("kdialog"):
+        cmd = ["kdialog", "--title", title]
+        cmd += ["--getexistingdirectory", start] if folder else ["--getopenfilename", start, "*.json"]
+    elif shutil.which("yad"):
+        cmd = ["yad", "--file", "--title=" + title, "--filename=" + start]
+        if folder:
+            cmd.insert(2, "--directory")
+    else:
+        return fail("No file chooser found. Install zenity or kdialog, or type the path.")
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    chosen = result.stdout.strip()
+    if result.returncode != 0 or not chosen:
+        return emit({"ok": False, "error": "cancelled"}) or 1
+    return emit({"ok": True, "path": chosen.splitlines()[0]}) or 0
+
+
+def cmd_pick_folder(_args):
+    return run_picker(True)
+
+
+def cmd_pick_file(_args):
+    return run_picker(False)
+
+
 COMMANDS = {
     "create-project": cmd_create_project,
     "cycle-task": cmd_cycle_task,
@@ -487,6 +1262,22 @@ COMMANDS = {
     "add-module": cmd_add_module,
     "remove-task": cmd_remove_task,
     "remove-module": cmd_remove_module,
+    "remove-project": cmd_remove_project,
+    "update-item": cmd_update_item,
+    "set-status": cmd_set_status,
+    "bulk-set-status": cmd_bulk_set_status,
+    "bulk-remove": cmd_bulk_remove,
+    "get-settings": cmd_get_settings,
+    "set-data-dir": cmd_set_data_dir,
+    "set-backup-dir": cmd_set_backup_dir,
+    "set-sleep": cmd_set_sleep,
+    "set-sleep-open": cmd_set_sleep_open,
+    "schedule-item": cmd_schedule_item,
+    "backup": cmd_backup,
+    "list-backups": cmd_list_backups,
+    "restore": cmd_restore,
+    "pick-folder": cmd_pick_folder,
+    "pick-file": cmd_pick_file,
 }
 
 

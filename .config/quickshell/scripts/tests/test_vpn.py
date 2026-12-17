@@ -4,6 +4,7 @@
 Nothing here needs root, NetworkManager or a network: the firewall text and
 routing commands are built as plain data, and external programs are mocked.
 """
+
 import importlib.util
 import json
 import tempfile
@@ -27,8 +28,14 @@ fw = load("vpn_fw", "vpn-fw.py")
 
 def cfg(**over):
     base = {
-        "ks": {"on": True, "iface": "wg0", "endpoints": ["203.0.113.7"], "lan": True,
-               "dns": True, "persist": False},
+        "ks": {
+            "on": True,
+            "iface": "wg0",
+            "endpoints": ["203.0.113.7"],
+            "lan": True,
+            "dns": True,
+            "persist": False,
+        },
         "split": {"mode": "off", "cidrs": [], "iface": "", "gw": "", "dev": ""},
         "bypass": {"on": False, "path": "", "gw": "", "dev": ""},
         "guard": {"on": False, "iface": "", "v6": False, "dns": False},
@@ -41,21 +48,27 @@ def cfg(**over):
 
 class ParsingTests(unittest.TestCase):
     def test_vpn_data_splits_keys_but_keeps_commas_inside_values(self):
-        d = ctl.parse_data("ca = /home/u/ca.pem, connection-type = password, "
-                           "remote = a.example:1194:udp, b.example:443:tcp, username = bob")
+        d = ctl.parse_data(
+            "ca = /home/u/ca.pem, connection-type = password, "
+            "remote = a.example:1194:udp, b.example:443:tcp, username = bob"
+        )
         self.assertEqual(d["connection-type"], "password")
         self.assertEqual(d["remote"], "a.example:1194:udp, b.example:443:tcp")
         self.assertEqual(d["username"], "bob")
 
     def test_openvpn_endpoints_use_defaults_for_missing_parts(self):
-        eps = ctl.ovpn_endpoints({"remote": "a.example, b.example:443:tcp", "port": "1195"})
+        eps = ctl.ovpn_endpoints(
+            {"remote": "a.example, b.example:443:tcp", "port": "1195"}
+        )
         self.assertEqual(eps[0], {"host": "a.example", "port": 1195, "proto": "udp"})
         self.assertEqual(eps[1], {"host": "b.example", "port": 443, "proto": "tcp"})
 
     def test_config_endpoints_for_both_kinds(self):
         wg = "[Interface]\nPrivateKey=x\n[Peer]\nEndpoint = [2001:db8::1]:51820\n"
-        self.assertEqual(ctl.config_endpoints(wg, "wireguard"),
-                         [{"host": "2001:db8::1", "port": 51820, "proto": "udp"}])
+        self.assertEqual(
+            ctl.config_endpoints(wg, "wireguard"),
+            [{"host": "2001:db8::1", "port": 51820, "proto": "udp"}],
+        )
         ov = "client\nproto tcp\nremote vpn.example 443\nremote 198.51.100.4\n"
         got = ctl.config_endpoints(ov, "openvpn")
         self.assertEqual(got[0], {"host": "vpn.example", "port": 443, "proto": "tcp"})
@@ -63,7 +76,10 @@ class ParsingTests(unittest.TestCase):
 
     def test_merge_keeps_known_addresses(self):
         old = [{"host": "a", "port": 1, "proto": "udp", "ips": ["1.2.3.4"]}]
-        new = [{"host": "a", "port": 1, "proto": "udp"}, {"host": "b", "port": 2, "proto": "udp"}]
+        new = [
+            {"host": "a", "port": 1, "proto": "udp"},
+            {"host": "b", "port": 2, "proto": "udp"},
+        ]
         merged = ctl.merge_endpoints(new, old)
         self.assertEqual(merged[0]["ips"], ["1.2.3.4"])
         self.assertEqual(merged[1]["ips"], [])
@@ -71,15 +87,29 @@ class ParsingTests(unittest.TestCase):
 
 class DesiredStateTests(unittest.TestCase):
     def state(self, **over):
-        s = {"settings": dict(ctl.DEFAULTS), "rules": [], "apps": [], "wanted": "", "last": "",
-             "profiles": {"u1": {"endpoints": [{"host": "h", "port": 1, "proto": "udp", "ips": ["203.0.113.7"]}]}}}
+        s = {
+            "settings": dict(ctl.DEFAULTS),
+            "rules": [],
+            "apps": [],
+            "wanted": "",
+            "last": "",
+            "profiles": {
+                "u1": {
+                    "endpoints": [
+                        {"host": "h", "port": 1, "proto": "udp", "ips": ["203.0.113.7"]}
+                    ]
+                }
+            },
+        }
         s["settings"].update(over.pop("settings", {}))
         s.update(over)
         return s
 
     def desired(self, s, act):
-        with patch.object(ctl, "physical_default", return_value=("192.168.1.1", "eth0")), \
-             patch.object(ctl, "bypass_path", return_value=""):
+        with (
+            patch.object(ctl, "physical_default", return_value=("192.168.1.1", "eth0")),
+            patch.object(ctl, "bypass_path", return_value=""),
+        ):
             return ctl.desired(s, act, [{"uuid": "u1"}])
 
     def test_off_means_nothing_to_apply(self):
@@ -93,7 +123,7 @@ class DesiredStateTests(unittest.TestCase):
         cfg_ = self.desired(s, {})
         self.assertTrue(cfg_["ks"]["on"])
         self.assertEqual(cfg_["ks"]["endpoints"], ["203.0.113.7"])
-        self.assertEqual(cfg_["ks"]["iface"], "")          # tunnel is not up yet
+        self.assertEqual(cfg_["ks"]["iface"], "")  # tunnel is not up yet
 
     def test_always_arms_without_a_wanted_server_and_persists(self):
         cfg_ = self.desired(self.state(settings={"killswitch": "always"}), {})
@@ -110,12 +140,18 @@ class DesiredStateTests(unittest.TestCase):
         self.assertEqual(self.desired(s, {})["split"]["mode"], "off")
         s["rules"] = ["10.0.0.0/8"]
         got = self.desired(s, {})["split"]
-        self.assertEqual((got["mode"], got["dev"], got["gw"]), ("exclude", "eth0", "192.168.1.1"))
+        self.assertEqual(
+            (got["mode"], got["dev"], got["gw"]), ("exclude", "eth0", "192.168.1.1")
+        )
 
     def test_include_only_applies_while_the_tunnel_is_up(self):
         s = self.state(settings={"split": "include"}, rules=["10.8.0.0/16"])
         self.assertTrue(ctl.is_empty(self.desired(s, {})))
-        self.assertFalse(ctl.is_empty(self.desired(s, {"u1": {"iface": "tun0", "state": "connected"}})))
+        self.assertFalse(
+            ctl.is_empty(
+                self.desired(s, {"u1": {"iface": "tun0", "state": "connected"}})
+            )
+        )
 
 
 class FirewallTextTests(unittest.TestCase):
@@ -127,7 +163,7 @@ class FirewallTextTests(unittest.TestCase):
         self.assertIn("policy drop", text)
         self.assertIn('oifname "wg0" accept', text)
         self.assertIn("ip daddr { 203.0.113.7 } accept", text)
-        self.assertIn("th dport { 53, 853 } drop", text)
+        self.assertIn("th dport { 53, 853 } reject", text)
         self.assertIn("192.168.0.0/16", text)
 
     def test_lan_and_dns_options_change_the_text(self):
@@ -140,17 +176,31 @@ class FirewallTextTests(unittest.TestCase):
 
     def test_exclude_networks_stay_reachable_under_the_kill_switch(self):
         text = self.rules(split={"mode": "exclude", "cidrs": ["203.0.113.0/24"]})
-        self.assertIn("ip daddr { 203.0.113.0/24 } accept", text)
+        self.assertIn("set split4", text)
+        self.assertIn("203.0.113.0/24", text)
+        self.assertIn("ip daddr @split4 accept", text)
 
     def test_include_mode_only_protects_the_listed_networks(self):
-        text = self.rules(split={"mode": "include", "cidrs": ["10.8.0.0/16"], "iface": "tun0"})
+        text = self.rules(
+            split={"mode": "include", "cidrs": ["10.8.0.0/16"], "iface": "tun0"}
+        )
         self.assertIn("policy accept", text)
-        self.assertIn("ip daddr { 10.8.0.0/16 } drop", text)
+        self.assertIn("set split4", text)
+        self.assertIn("ip daddr @split4 drop", text)
 
     def test_app_bypass_marks_by_cgroup_level(self):
-        text = self.rules(bypass={"on": True, "dev": "eth0", "gw": "192.168.1.1",
-                                  "path": "user.slice/user-1000.slice/user@1000.service/qsvpn-bypass.slice"})
-        self.assertIn('socket cgroupv2 level 4 "user.slice/user-1000.slice/user@1000.service/qsvpn-bypass.slice"', text)
+        text = self.rules(
+            bypass={
+                "on": True,
+                "dev": "eth0",
+                "gw": "192.168.1.1",
+                "path": "user.slice/user-1000.slice/user@1000.service/qsvpn-bypass.slice",
+            }
+        )
+        self.assertIn(
+            'socket cgroupv2 level 4 "user.slice/user-1000.slice/user@1000.service/qsvpn-bypass.slice"',
+            text,
+        )
         self.assertIn("meta mark 0x4a5f accept", text)
 
     def test_boot_rules_leave_out_the_app_chain(self):
@@ -173,57 +223,315 @@ class ValidationTests(unittest.TestCase):
         self.bad(ks={"iface": "a" * 16})
         self.bad(ks={"endpoints": ["1.2.3.4; drop"]})
         self.bad(split={"cidrs": ["0.0.0.0/0"]})
+        self.bad(split={"cidrs": ["not-a-network"]})
         self.bad(split={"mode": "everything"})
         self.bad(bypass={"on": True, "dev": "eth0", "path": "a/../../b"})
         self.bad(bypass={"on": True, "dev": "eth0", "path": 'x" accept; "'})
 
     def test_networks_are_normalised(self):
-        c = fw.normalise(cfg(split={"mode": "exclude", "cidrs": ["192.168.1.77/24", "10.1.2.3"]}))
-        self.assertEqual(c["split"]["cidrs"], ["192.168.1.0/24", "10.1.2.3/32"])
+        c = fw.normalise(
+            cfg(split={"mode": "exclude", "cidrs": ["192.168.1.77/24", "10.1.2.3"]})
+        )
+        self.assertEqual(c["split"]["cidrs"], ["10.1.2.3/32", "192.168.1.0/24"])
+        c = fw.normalise(
+            cfg(
+                split={
+                    "mode": "exclude",
+                    "cidrs": ["10.0.0.0/25", "10.0.0.128/25"],
+                }
+            )
+        )
+        self.assertEqual(c["split"]["cidrs"], ["10.0.0.0/24"])
+
+    def test_two_halves_cannot_collapse_into_a_blanket_rule(self):
+        with self.assertRaises(fw.Invalid):
+            fw.normalise(
+                cfg(split={"mode": "exclude", "cidrs": ["0.0.0.0/1", "128.0.0.0/1"]})
+            )
+        with self.assertRaises(fw.Invalid):
+            fw.normalise(cfg(split={"mode": "include", "cidrs": ["::/1", "8000::/1"]}))
 
 
 class RoutePlanTests(unittest.TestCase):
     def test_exclude_uses_its_own_table_and_rules(self):
-        c = fw.normalise(cfg(split={"mode": "exclude", "cidrs": ["203.0.113.0/24"],
-                                    "gw": "192.168.1.1", "dev": "eth0"}))
+        c = fw.normalise(
+            cfg(
+                split={
+                    "mode": "exclude",
+                    "cidrs": ["203.0.113.0/24"],
+                    "gw": "192.168.1.1",
+                    "dev": "eth0",
+                }
+            )
+        )
         cmds, _ = fw.route_plan(c)
-        self.assertIn(["ip", "-4", "route", "replace", "default", "via", "192.168.1.1",
-                       "dev", "eth0", "table", "47110"], cmds)
-        self.assertIn(["ip", "-4", "rule", "add", "pref", "50", "to", "203.0.113.0/24",
-                       "lookup", "47110"], cmds)
+        self.assertIn(
+            [
+                "ip",
+                "-4",
+                "route",
+                "replace",
+                "203.0.113.0/24",
+                "via",
+                "192.168.1.1",
+                "dev",
+                "eth0",
+                "table",
+                "47111",
+            ],
+            cmds,
+        )
+        rules = [x for x in cmds if x[2:4] == ["rule", "add"]]
+        self.assertEqual(
+            rules, [["ip", "-4", "rule", "add", "pref", "50", "lookup", "47111"]]
+        )
 
     def test_include_adds_routes_on_the_tunnel(self):
-        c = fw.normalise(cfg(split={"mode": "include", "cidrs": ["10.8.0.0/16"], "iface": "tun0"}))
+        c = fw.normalise(
+            cfg(split={"mode": "include", "cidrs": ["10.8.0.0/16"], "iface": "tun0"})
+        )
         cmds, _ = fw.route_plan(c)
-        self.assertEqual(cmds, [["ip", "-4", "route", "replace", "10.8.0.0/16", "dev", "tun0"]])
+        self.assertEqual(
+            cmds, [["ip", "-4", "route", "replace", "10.8.0.0/16", "dev", "tun0"]]
+        )
 
     def test_bypass_marks_get_a_rule(self):
-        c = fw.normalise(cfg(bypass={"on": True, "dev": "eth0", "gw": "192.168.1.1", "path": "a/b"}))
+        c = fw.normalise(
+            cfg(bypass={"on": True, "dev": "eth0", "gw": "192.168.1.1", "path": "a/b"})
+        )
         cmds, _ = fw.route_plan(c)
-        self.assertIn(["ip", "-4", "rule", "add", "pref", "49", "fwmark", "0x4a5f",
-                       "lookup", "47110"], cmds)
+        self.assertIn(
+            [
+                "ip",
+                "-4",
+                "rule",
+                "add",
+                "pref",
+                "49",
+                "fwmark",
+                "0x4a5f",
+                "lookup",
+                "47110",
+            ],
+            cmds,
+        )
+
+
+class PerTabSplitTests(unittest.TestCase):
+    def state(self, **over):
+        s = {
+            "settings": dict(
+                ctl.DEFAULTS, split="off", splitLists="off", splitApps="exclude"
+            ),
+            "rules": [],
+            "domains": [],
+            "domainIps": {},
+            "apps": [],
+            "lists": [],
+            "wanted": "u1",
+            "last": "",
+            "profiles": {
+                "u1": {
+                    "endpoints": [
+                        {"host": "h", "port": 1, "proto": "udp", "ips": ["203.0.113.7"]}
+                    ]
+                }
+            },
+        }
+        s["settings"].update(over.pop("settings", {}))
+        s.update(over)
+        return s
+
+    def desired(self, s, act=None, path=""):
+        act = act or {"u1": {"iface": "tun0", "state": "connected", "ip6": False}}
+        with (
+            patch.object(ctl, "physical_default", return_value=("192.168.1.1", "eth0")),
+            patch.object(ctl, "bypass_path", return_value=path),
+        ):
+            return ctl.desired(s, act, [{"uuid": "u1"}])
+
+    def test_setting_one_tab_mode_leaves_the_other_tabs_alone(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "snapshot"),
+        ):
+            ctl.cmd_split("mode", "networks", "include")
+            ctl.cmd_split("mode", "lists", "exclude")
+            ctl.cmd_split("mode", "apps", "off")
+            st = ctl.load()["settings"]
+            self.assertEqual(
+                (st["split"], st["splitLists"], st["splitApps"]),
+                ("include", "exclude", "off"),
+            )
+            with self.assertRaises(RuntimeError):
+                ctl.cmd_split("mode", "nope", "off")
+            with self.assertRaises(RuntimeError):
+                ctl.cmd_split("mode", "networks", "sometimes")
+
+    def test_load_carries_an_old_global_mode_into_networks_and_lists(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+        ):
+            ctl.STATE.write_text(
+                json.dumps({"settings": {"split": "include"}, "rules": ["10.0.0.0/8"]})
+            )
+            st = ctl.load()["settings"]
+        self.assertEqual(
+            (st["split"], st["splitLists"], st["splitApps"]),
+            ("include", "include", "exclude"),
+        )
+
+    def test_tab_modes_combine_into_the_effective_split(self):
+        s = self.state(
+            settings={"split": "include", "splitLists": "exclude"},
+            rules=["10.0.0.0/8"],
+            lists=[
+                {
+                    "id": "a",
+                    "enabled": True,
+                    "rules": ["10.1.0.0/16", "203.0.113.0/24"],
+                    "domains": [],
+                    "domainIps": {},
+                }
+            ],
+        )
+        eff = ctl.effective_split(s)
+        self.assertEqual(eff["mode"], "exclude")
+        # Through-the-VPN manual network wins over the overlapping exclusion.
+        self.assertEqual(eff["cidrs"], ["203.0.113.0/24"])
+        cfg_ = self.desired(s)["split"]
+        self.assertEqual(cfg_["mode"], "exclude")
+        self.assertEqual(cfg_["cidrs"], ["203.0.113.0/24"])
+
+    def test_only_include_tabs_keep_the_normal_connection_as_default(self):
+        s = self.state(
+            settings={"split": "include", "splitLists": "include"},
+            rules=["10.8.0.0/16"],
+            lists=[
+                {
+                    "id": "a",
+                    "enabled": True,
+                    "rules": ["198.51.100.0/24"],
+                    "domains": [],
+                    "domainIps": {},
+                }
+            ],
+        )
+        eff = ctl.effective_split(s)
+        self.assertEqual(eff["mode"], "include")
+        self.assertEqual(eff["cidrs"], ["10.8.0.0/16", "198.51.100.0/24"])
+
+    def test_a_tab_set_to_off_contributes_nothing(self):
+        s = self.state(
+            settings={"split": "exclude", "splitLists": "include"},
+            rules=["10.0.0.0/8"],
+            lists=[
+                {
+                    "id": "a",
+                    "enabled": True,
+                    "rules": ["198.51.100.0/24"],
+                    "domains": [],
+                    "domainIps": {},
+                }
+            ],
+        )
+        s["settings"]["splitLists"] = "off"
+        eff = ctl.effective_split(s)
+        self.assertEqual(eff["mode"], "exclude")
+        self.assertEqual(eff["cidrs"], ["10.0.0.0/8"])
+
+    def test_apps_through_the_vpn_get_their_own_tunnel_route_and_mark(self):
+        s = self.state(
+            settings={"split": "off", "splitLists": "off", "splitApps": "include"},
+            apps=[{"id": "a", "name": "firefox", "cmd": "firefox"}],
+        )
+        eff = ctl.effective_split(s)
+        self.assertEqual((eff["mode"], eff["cidrs"], eff["appsMode"]), ("include", [], "include"))
+        cfg_ = self.desired(s, path="user.slice/qsvpn-bypass.slice")
+        self.assertEqual(cfg_["split"]["mode"], "include")
+        self.assertEqual(cfg_["split"]["iface"], "tun0")
+        bp = cfg_["bypass"]
+        self.assertTrue(bp["on"])
+        self.assertEqual((bp["mode"], bp["iface"], bp["path"]), ("include", "tun0", "user.slice/qsvpn-bypass.slice"))
+        self.assertFalse(ctl.is_empty(cfg_))
+
+        c = fw.normalise(cfg_)
+        text = fw.build_ruleset(c)
+        self.assertIn("meta mark set 0x4a60", text)
+        self.assertIn("meta mark 0x4a60 drop", text)
+        self.assertNotIn("0x4a5f", text)
+        cmds, _ = fw.route_plan(c)
+        self.assertIn(
+            ["ip", "-4", "route", "replace", "default", "dev", "tun0", "table", "47112"],
+            cmds,
+        )
+        self.assertIn(
+            ["ip", "-4", "rule", "add", "pref", "48", "fwmark", "0x4a60", "lookup", "47112"],
+            cmds,
+        )
+
+    def test_apps_skipping_the_vpn_do_not_change_an_include_baseline(self):
+        s = self.state(
+            settings={"split": "include", "splitApps": "exclude"},
+            rules=["10.8.0.0/16"],
+            apps=[{"id": "a", "name": "firefox", "cmd": "firefox"}],
+        )
+        cfg_ = self.desired(s, path="user.slice/qsvpn-bypass.slice")
+        self.assertEqual(cfg_["split"]["mode"], "include")
+        self.assertEqual(cfg_["split"]["cidrs"], ["10.8.0.0/16"])
+        self.assertEqual(cfg_["bypass"]["mode"], "exclude")
+        self.assertTrue(cfg_["bypass"]["on"])
+
+    def test_helper_validates_the_app_routing_mode_and_tunnel_interface(self):
+        with self.assertRaises(fw.Invalid):
+            fw.normalise(cfg(bypass={"mode": "sideways", "on": False}))
+        through = fw.normalise(
+            cfg(
+                bypass={
+                    "on": True,
+                    "mode": "include",
+                    "path": "a/b",
+                    "iface": "tun0",
+                    "v6": True,
+                }
+            )
+        )
+        self.assertTrue(through["bypass"]["on"])
+        without = fw.normalise(
+            cfg(bypass={"on": True, "mode": "include", "path": "a/b"})
+        )
+        self.assertFalse(without["bypass"]["on"])
 
 
 class SyncTests(unittest.TestCase):
     def fresh(self):
         s = ctl.load.__wrapped__() if hasattr(ctl.load, "__wrapped__") else None
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ctl, "STATE", Path(tmp) / "vpn.json"):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+        ):
             return ctl.load()
 
     def test_helper_is_not_called_when_nothing_ever_needed_it(self):
         s = self.fresh()
-        with patch.object(ctl, "physical_default", return_value=("", "")), \
-             patch.object(ctl, "bypass_path", return_value=""), \
-             patch.object(ctl, "helper") as helper:
+        with (
+            patch.object(ctl, "physical_default", return_value=("", "")),
+            patch.object(ctl, "bypass_path", return_value=""),
+            patch.object(ctl, "helper") as helper,
+        ):
             ctl.sync(s, {}, [])
         helper.assert_not_called()
 
     def test_changes_are_applied_once_and_cleared_when_turned_off(self):
         s = self.fresh()
         s["settings"]["killswitch"] = "always"
-        with patch.object(ctl, "physical_default", return_value=("", "")), \
-             patch.object(ctl, "bypass_path", return_value=""), \
-             patch.object(ctl, "helper", return_value={"ok": True}) as helper:
+        with (
+            patch.object(ctl, "physical_default", return_value=("", "")),
+            patch.object(ctl, "bypass_path", return_value=""),
+            patch.object(ctl, "helper", return_value={"ok": True}) as helper,
+        ):
             ctl.sync(s, {}, [])
             ctl.sync(s, {}, [])
             self.assertEqual(helper.call_count, 1)
@@ -234,37 +542,73 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(helper.call_args[0][0], "clear")
             self.assertFalse(s["ksOn"])
 
+    def test_replacing_the_helper_forces_one_reapply(self):
+        s = self.fresh()
+        s["settings"]["killswitch"] = "always"
+        with (
+            patch.object(ctl, "physical_default", return_value=("", "")),
+            patch.object(ctl, "bypass_path", return_value=""),
+            patch.object(ctl, "helper_stamp", side_effect=["old", "new"]),
+            patch.object(
+                ctl, "helper", return_value={"ok": True, "version": fw.VERSION}
+            ) as helper,
+        ):
+            ctl.sync(s, {}, [])
+            ctl.sync(s, {}, [])
+            self.assertEqual(helper.call_count, 2)
+            self.assertEqual(s["helperStamp"], "new")
+
     def test_missing_helper_is_reported_not_raised(self):
         s = self.fresh()
         s["settings"]["killswitch"] = "always"
-        with patch.object(ctl, "physical_default", return_value=("", "")), \
-             patch.object(ctl, "bypass_path", return_value=""), \
-             patch.object(ctl, "helper", side_effect=RuntimeError("The firewall helper is not installed")):
+        with (
+            patch.object(ctl, "physical_default", return_value=("", "")),
+            patch.object(ctl, "bypass_path", return_value=""),
+            patch.object(
+                ctl,
+                "helper",
+                side_effect=RuntimeError("The firewall helper is not installed"),
+            ),
+        ):
             ctl.sync(s, {}, [])
         self.assertIn("not installed", s["fwError"])
         self.assertFalse(s["ksOn"])
 
     def test_state_round_trips_and_keeps_user_choices(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ctl, "STATE", Path(tmp) / "q/vpn.json"):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "q/vpn.json"),
+        ):
             with ctl.locked() as s:
                 s["settings"]["killswitch"] = "auto"
                 s["rules"] = ["10.0.0.0/8"]
             again = ctl.load()
             self.assertEqual(again["settings"]["killswitch"], "auto")
             self.assertEqual(again["rules"], ["10.0.0.0/8"])
-            self.assertTrue(again["settings"]["reconnect"])     # default filled in
+            self.assertTrue(again["settings"]["reconnect"])  # default filled in
 
 
 class HelperVersionTests(unittest.TestCase):
     UP = {"u1": {"iface": "tun0", "state": "connected", "ip6": False}}
 
     def run_sync(self, result):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ctl, "STATE", Path(tmp) / "vpn.json"):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+        ):
             s = ctl.load()
-        s["profiles"] = {"u1": {"endpoints": [{"host": "h", "port": 1, "proto": "udp", "ips": ["203.0.113.7"]}]}}
-        with patch.object(ctl, "physical_default", return_value=("192.168.1.1", "eth0")), \
-             patch.object(ctl, "bypass_path", return_value=""), \
-             patch.object(ctl, "helper", return_value=result):
+        s["profiles"] = {
+            "u1": {
+                "endpoints": [
+                    {"host": "h", "port": 1, "proto": "udp", "ips": ["203.0.113.7"]}
+                ]
+            }
+        }
+        with (
+            patch.object(ctl, "physical_default", return_value=("192.168.1.1", "eth0")),
+            patch.object(ctl, "bypass_path", return_value=""),
+            patch.object(ctl, "helper", return_value=result),
+        ):
             ctl.sync(s, self.UP, [{"uuid": "u1"}])
         return s
 
@@ -277,11 +621,93 @@ class HelperVersionTests(unittest.TestCase):
         self.assertEqual(s["fwError"], "")
         self.assertEqual(fw.VERSION, ctl.HELPER_VERSION)
 
+    def test_helper_version_is_checked_once_per_helper_file(self):
+        s = {"helperVersion": 0, "helperCheckStamp": ""}
+        with (
+            patch.object(ctl, "helper_stamp", return_value="stamp1"),
+            patch.object(
+                ctl, "helper", return_value={"ok": True, "version": 6}
+            ) as helper,
+        ):
+            self.assertEqual(ctl.helper_version(s), 6)
+            self.assertEqual(ctl.helper_version(s), 6)
+            self.assertEqual(helper.call_count, 1)
+        with (
+            patch.object(ctl, "helper_stamp", return_value="stamp2"),
+            patch.object(ctl, "helper", side_effect=RuntimeError("denied")) as helper,
+        ):
+            self.assertEqual(ctl.helper_version(s), 0)
+            self.assertEqual(helper.call_count, 1)
+            self.assertEqual(s["helperCheckStamp"], "stamp2")
+
+    def test_helper_install_asks_pkexec_for_the_current_copy(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "INSTALLER", HERE / "install-vpn-helper.sh"),
+            patch.object(ctl, "helper_stamp", return_value="newstamp"),
+            patch.dict(ctl.os.environ, {"USER": "alice"}),
+            patch.object(ctl.shutil, "which", return_value="/usr/bin/pkexec"),
+            patch.object(ctl, "ensure_polkit_agent"),
+            patch.object(ctl, "run", return_value=(0, "Installed", "")) as run,
+        ):
+            self.assertEqual(ctl.cmd_helper("install"), {"ok": True})
+            args = run.call_args[0][0]
+            self.assertEqual(args[:2], ["pkexec", "/usr/bin/env"])
+            self.assertIn("QS_VPN_USER=alice", args)
+            self.assertIn(str(ctl.INSTALLER), args)
+            s = ctl.load()
+            self.assertEqual(s["helperVersion"], ctl.HELPER_VERSION)
+            self.assertEqual(s["helperCheckStamp"], "newstamp")
+            self.assertEqual(s["helperAuto"], "")
+
+    def test_helper_install_reports_cancelled_or_missing_pkexec(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "INSTALLER", HERE / "install-vpn-helper.sh"),
+            patch.object(ctl.shutil, "which", return_value=None),
+        ):
+            with self.assertRaises(ctl.VpnError) as cm:
+                ctl.cmd_helper("install")
+            self.assertIn("pkexec", str(cm.exception))
+            self.assertIn("Manual fallback", cm.exception.detail)
+        with (
+            patch.object(ctl, "INSTALLER", HERE / "install-vpn-helper.sh"),
+            patch.object(ctl.shutil, "which", return_value="/usr/bin/pkexec"),
+            patch.object(ctl, "ensure_polkit_agent"),
+            patch.object(ctl, "run", return_value=(126, "", "dismissed")),
+        ):
+            with self.assertRaises(ctl.VpnError) as cm:
+                ctl.cmd_helper("update")
+            self.assertIn("cancelled", str(cm.exception))
+
+    def test_tick_auto_installs_an_outdated_helper_once_per_boot(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "INSTALLER", HERE / "install-vpn-helper.sh"),
+            patch.object(ctl, "read", return_value="boot-a"),
+            patch.object(ctl, "snapshot", return_value=([], {}, "", {})),
+            patch.object(ctl, "helper_version", return_value=0),
+            patch.object(ctl, "helper_stamp", return_value="oldstamp"),
+            patch.object(ctl.shutil, "which", return_value="/usr/bin/pkexec"),
+            patch.object(ctl.subprocess, "Popen") as popen,
+        ):
+            ctl.cmd_tick()
+            ctl.cmd_tick()
+            self.assertEqual(popen.call_count, 1)
+            args = popen.call_args[0][0]
+            self.assertEqual(args[-2:], ["helper", "install"])
+
 
 class ActionTests(unittest.TestCase):
     def test_split_add_validates_and_normalises(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ctl, "STATE", Path(tmp) / "vpn.json"), \
-             patch.object(ctl, "snapshot"):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "snapshot"),
+        ):
             ctl.cmd_split("add", "192.168.5.9/24")
             ctl.cmd_split("add", "192.168.5.0/24")
             self.assertEqual(ctl.load()["rules"], ["192.168.5.0/24"])
@@ -292,9 +718,25 @@ class ActionTests(unittest.TestCase):
             ctl.cmd_split("del", "192.168.5.0/24")
             self.assertEqual(ctl.load()["rules"], [])
 
+    def test_split_lan_adds_all_three_private_networks_once(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "snapshot"),
+        ):
+            ctl.cmd_split("lan")
+            ctl.cmd_split("lan")
+            self.assertEqual(
+                ctl.load()["rules"],
+                ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+            )
+
     def test_set_rejects_unknown_values(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ctl, "STATE", Path(tmp) / "vpn.json"), \
-             patch.object(ctl, "snapshot"):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "snapshot"),
+        ):
             ctl.cmd_set("killswitch", "always")
             self.assertEqual(ctl.load()["settings"]["killswitch"], "always")
             with self.assertRaises(RuntimeError):
@@ -303,15 +745,28 @@ class ActionTests(unittest.TestCase):
                 ctl.cmd_set("lan", "maybe")
 
     def test_geo_lookup_normalises_and_remembers_the_country_per_server(self):
-        reply = json.dumps({"success": True, "ip": "198.51.100.9", "country": "Switzerland",
-                            "country_code": "ch", "city": "Zurich", "connection": {"isp": "Example AG"}})
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ctl, "STATE", Path(tmp) / "vpn.json"):
+        reply = json.dumps(
+            {
+                "success": True,
+                "ip": "198.51.100.9",
+                "country": "Switzerland",
+                "country_code": "ch",
+                "city": "Zurich",
+                "connection": {"isp": "Example AG"},
+            }
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+        ):
             with ctl.locked() as s:
                 s["since"] = {"uuid": "u1", "t": 1}
                 s["profiles"]["u1"] = {}
             with patch.object(ctl, "run", return_value=(0, reply, "")):
                 got = ctl.cmd_geo("wg0")["geo"]
-            self.assertEqual((got["cc"], got["city"], got["isp"]), ("CH", "Zurich", "Example AG"))
+            self.assertEqual(
+                (got["cc"], got["city"], got["isp"]), ("CH", "Zurich", "Example AG")
+            )
             s = ctl.load()
             self.assertEqual(s["geo"]["uuid"], "u1")
             self.assertEqual(s["profiles"]["u1"]["cc"], "CH")
@@ -320,38 +775,168 @@ class ActionTests(unittest.TestCase):
         def fake_run(args, stdin=None, timeout=45):
             url = args[-1]
             if "ipwho" in url:
-                return 0, json.dumps({"success": True, "ip": "203.0.113.5", "country": "Netherlands",
-                                      "country_code": "NL", "city": "Amsterdam"}), ""
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "success": True,
+                            "ip": "203.0.113.5",
+                            "country": "Netherlands",
+                            "country_code": "NL",
+                            "city": "Amsterdam",
+                        }
+                    ),
+                    "",
+                )
             if "ipinfo" in url:
-                return 0, json.dumps({"ip": "203.0.113.5", "country": "DE", "city": "Frankfurt"}), ""
+                return (
+                    0,
+                    json.dumps(
+                        {"ip": "203.0.113.5", "country": "DE", "city": "Frankfurt"}
+                    ),
+                    "",
+                )
             if "ip-api" in url:
-                return 0, json.dumps({"status": "success", "query": "203.0.113.5", "country": "Germany",
-                                      "countryCode": "DE", "city": "Frankfurt", "isp": "Example"}), ""
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "status": "success",
+                            "query": "203.0.113.5",
+                            "country": "Germany",
+                            "countryCode": "DE",
+                            "city": "Frankfurt",
+                            "isp": "Example",
+                        }
+                    ),
+                    "",
+                )
             if "country.is" in url:
                 return 0, json.dumps({"ip": "203.0.113.5", "country": "DE"}), ""
             return 7, "", "unreachable"
+
         with patch.object(ctl, "run", side_effect=fake_run):
             got = ctl.geo_lookup("wg0")
-        self.assertEqual((got["cc"], got["country"], got["city"], got["votes"]),
-                         ("DE", "Germany", "Frankfurt", "3/4"))
+        self.assertEqual(
+            (got["cc"], got["country"], got["city"], got["votes"]),
+            ("DE", "Germany", "Frankfurt", "3/4"),
+        )
 
     def test_geo_lookup_ignores_answers_for_another_address_and_bad_codes(self):
         def fake_run(args, stdin=None, timeout=45):
             url = args[-1]
             if "ipwho" in url:
-                return 0, json.dumps({"success": True, "ip": "203.0.113.5", "country_code": "uk"}), ""
+                return (
+                    0,
+                    json.dumps(
+                        {"success": True, "ip": "203.0.113.5", "country_code": "uk"}
+                    ),
+                    "",
+                )
             if "ipinfo" in url:
                 return 0, json.dumps({"ip": "198.51.100.1", "country": "US"}), ""
             if "country.is" in url:
                 return 0, json.dumps({"ip": "203.0.113.5", "country": "XX"}), ""
             return 7, "", "unreachable"
+
         with patch.object(ctl, "run", side_effect=fake_run):
             got = ctl.geo_lookup("wg0")
         self.assertEqual((got["cc"], got["votes"]), ("GB", "1/1"))
 
+    def test_geo_that_saw_the_home_address_shows_the_servers_country(self):
+        def fake_run(args, stdin=None, timeout=45):
+            url = args[-1]
+            if (
+                "--interface" in args
+            ):  # the lookup "through the tunnel" leaked: it saw home
+                return (
+                    0,
+                    json.dumps({"ip": "5.6.7.8", "country": "IR", "city": "Tehran"}),
+                    "",
+                )
+            if "ipinfo.io/37.120.156.29" in url:
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "ip": "37.120.156.29",
+                            "country": "PL",
+                            "city": "Warsaw",
+                            "org": "AS9009 M247 Europe SRL",
+                        }
+                    ),
+                    "",
+                )
+            return 7, "", "unreachable"
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+        ):
+            with ctl.locked() as s:
+                s["since"] = {"uuid": "u1", "t": 1}
+                s["profiles"]["u1"] = {
+                    "endpoints": [
+                        {
+                            "host": "37.120.156.29",
+                            "port": 443,
+                            "proto": "udp",
+                            "ips": ["37.120.156.29"],
+                        }
+                    ]
+                }
+            with patch.object(ctl, "run", side_effect=fake_run):
+                got = ctl.cmd_geo("tun0")["geo"]
+            self.assertEqual((got["cc"], got["city"], got["ip"]), ("PL", "Warsaw", ""))
+            self.assertEqual(ctl.load()["profiles"]["u1"]["cc"], "PL")
+
+    def test_servers_replaces_a_wrong_saved_country_from_the_servers_address(self):
+        def fake_run(args, stdin=None, timeout=45):
+            if "ipinfo.io/37.120.156.29" in args[-1]:
+                return (
+                    0,
+                    json.dumps(
+                        {"ip": "37.120.156.29", "country": "PL", "city": "Warsaw"}
+                    ),
+                    "",
+                )
+            return 7, "", "unreachable"
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+        ):
+            with ctl.locked() as s:
+                s["profiles"]["u1"] = {
+                    "cc": "IR",
+                    "country": "Iran",
+                    "endpoints": [
+                        {
+                            "host": "37.120.156.29",
+                            "port": 443,
+                            "proto": "udp",
+                            "ips": [],
+                        }
+                    ],
+                }
+                s["profiles"]["u2"] = {}  # no known server: left alone
+            with patch.object(ctl, "run", side_effect=fake_run):
+                self.assertEqual(ctl.cmd_servers()["updated"], 1)
+            s = ctl.load()
+            self.assertEqual(
+                (s["profiles"]["u1"]["cc"], s["profiles"]["u1"]["city"]),
+                ("PL", "Warsaw"),
+            )
+            self.assertNotIn("cc", s["profiles"]["u2"])
+
     def test_geo_answer_for_a_server_that_was_replaced_is_not_shown(self):
-        reply = json.dumps({"success": True, "ip": "198.51.100.9", "country_code": "CH"})
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ctl, "STATE", Path(tmp) / "vpn.json"):
+        reply = json.dumps(
+            {"success": True, "ip": "198.51.100.9", "country_code": "CH"}
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+        ):
             with ctl.locked() as s:
                 s["since"] = {"uuid": "u1", "t": 1}
                 s["profiles"]["u1"] = {}
@@ -361,6 +946,7 @@ class ActionTests(unittest.TestCase):
                 with ctl.locked() as st:
                     st["since"] = {"uuid": "u2", "t": 2}
                 return 0, reply, ""
+
             with patch.object(ctl, "run", side_effect=switch_then_answer):
                 ctl.cmd_geo("wg0", "10.0.0.2")
             s = ctl.load()
@@ -381,14 +967,16 @@ class LoginTests(unittest.TestCase):
                 raise RuntimeError(up_error)
             return ""
 
-        with patch.object(ctl, "STATE", Path(tmp) / "vpn.json"), \
-             patch.object(ctl, "scan_profiles", return_value=[profile or self.PROFILE]), \
-             patch.object(ctl, "scan_active", return_value={}), \
-             patch.object(ctl, "snapshot", return_value=([], {}, "", {})), \
-             patch.object(ctl, "run", return_value=(0, "", "")), \
-             patch.object(ctl, "endpoint_ips", return_value=[]), \
-             patch.object(ctl, "failure_lines", return_value=[hint] if hint else []), \
-             patch.object(ctl, "nm", side_effect=fake_nm):
+        with (
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "scan_profiles", return_value=[profile or self.PROFILE]),
+            patch.object(ctl, "scan_active", return_value={}),
+            patch.object(ctl, "snapshot", return_value=([], {}, "", {})),
+            patch.object(ctl, "run", return_value=(0, "", "")),
+            patch.object(ctl, "endpoint_ips", return_value=[]),
+            patch.object(ctl, "failure_lines", return_value=[hint] if hint else []),
+            patch.object(ctl, "nm", side_effect=fake_nm),
+        ):
             try:
                 ctl.cmd_connect("u1", creds)
                 error = None
@@ -401,16 +989,23 @@ class LoginTests(unittest.TestCase):
         # The card writes the login and keeps its end of the pipe open.
         # Reading until end of file would wait forever.
         import subprocess, sys
-        code = ("import importlib.util,sys;"
-                "spec=importlib.util.spec_from_file_location('c',sys.argv[1]);"
-                "m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);"
-                "print(m.read_credentials())")
-        p = subprocess.Popen([sys.executable, "-c", code, str(HERE / "vpn-ctl.py")],
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+        code = (
+            "import importlib.util,sys;"
+            "spec=importlib.util.spec_from_file_location('c',sys.argv[1]);"
+            "m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);"
+            "print(m.read_credentials())"
+        )
+        p = subprocess.Popen(
+            [sys.executable, "-c", code, str(HERE / "vpn-ctl.py")],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
         p.stdin.write("alice\np@ss word\n")
-        p.stdin.flush()                      # the pipe stays open, like the card's
+        p.stdin.flush()  # the pipe stays open, like the card's
         try:
-            out = p.stdout.readline()        # a hang here would time the test out
+            out = p.stdout.readline()  # a hang here would time the test out
         finally:
             p.stdin.close()
             p.wait(timeout=5)
@@ -419,6 +1014,7 @@ class LoginTests(unittest.TestCase):
 
     def test_empty_or_partial_input_means_no_login(self):
         import io
+
         self.assertIsNone(ctl.read_credentials(io.StringIO("\n")))
         self.assertIsNone(ctl.read_credentials(io.StringIO("alice\n\n")))
         self.assertIsNone(ctl.read_credentials(io.StringIO("")))
@@ -446,8 +1042,13 @@ class LoginTests(unittest.TestCase):
                 with ctl.locked() as s:
                     s["profiles"]["u1"] = {"authSaved": True}
             saved = dict(self.PROFILE, needsAuth=False)
-            _, error, s = self.connect(tmp, None, up_error="Connection activation failed",
-                                       hint="AUTH_FAILED", profile=saved)
+            _, error, s = self.connect(
+                tmp,
+                None,
+                up_error="Connection activation failed",
+                hint="AUTH_FAILED",
+                profile=saved,
+            )
             self.assertEqual(error, "Connection activation failed (AUTH_FAILED)")
             self.assertFalse(s["profiles"]["u1"]["authSaved"])
 
@@ -458,11 +1059,15 @@ class LoginTests(unittest.TestCase):
             self.assertFalse(any("up" in c for c in calls))
 
     def test_failure_hint_picks_the_last_openvpn_problem(self):
-        log = ("Dec 16 10:00:01 pc nm-openvpn[12]: Options error: Unrecognized option or missing parameter(s)\n"
-               "Dec 16 10:00:02 pc NetworkManager[1]: <info>  something unrelated\n"
-               "Dec 16 10:00:03 pc nm-openvpn[12]: AUTH: Received control message: AUTH_FAILED\n")
+        log = (
+            "Dec 16 10:00:01 pc nm-openvpn[12]: Options error: Unrecognized option or missing parameter(s)\n"
+            "Dec 16 10:00:02 pc NetworkManager[1]: <info>  something unrelated\n"
+            "Dec 16 10:00:03 pc nm-openvpn[12]: AUTH: Received control message: AUTH_FAILED\n"
+        )
         with patch.object(ctl, "run", return_value=(0, log, "")):
-            self.assertEqual(ctl.failure_hint(), "AUTH: Received control message: AUTH_FAILED")
+            self.assertEqual(
+                ctl.failure_hint(), "AUTH: Received control message: AUTH_FAILED"
+            )
         with patch.object(ctl, "run", return_value=(1, "", "no access")):
             self.assertEqual(ctl.failure_hint(), "")
 
@@ -471,9 +1076,14 @@ class EmbeddedLoginTests(unittest.TestCase):
     def test_login_file_next_to_the_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "creds.txt").write_text("bob\nhunter2\n")
-            self.assertEqual(ctl.embedded_login("client\nauth-user-pass creds.txt\n", tmp),
-                             ("bob", "hunter2"))
-            self.assertEqual(ctl.embedded_login('auth-user-pass "creds.txt"', tmp), ("bob", "hunter2"))
+            self.assertEqual(
+                ctl.embedded_login("client\nauth-user-pass creds.txt\n", tmp),
+                ("bob", "hunter2"),
+            )
+            self.assertEqual(
+                ctl.embedded_login('auth-user-pass "creds.txt"', tmp),
+                ("bob", "hunter2"),
+            )
 
     def test_inline_block(self):
         text = "client\n<auth-user-pass>\nbob\nhunter2\n</auth-user-pass>\n"
@@ -497,11 +1107,15 @@ class EmbeddedLoginTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             conf = Path(tmp) / "work.ovpn"
             (Path(tmp) / "pw.txt").write_text("bob\nhunter2\n")
-            conf.write_text("client\nremote vpn.example.com 1194\nauth-user-pass pw.txt\n")
-            with patch.object(ctl, "STATE", Path(tmp) / "vpn.json"), \
-                 patch.object(ctl, "plugins", return_value={"openvpn": True}), \
-                 patch.object(ctl, "ensure_password_type"), \
-                 patch.object(ctl, "nm", side_effect=fake_nm):
+            conf.write_text(
+                "client\nremote vpn.example.com 1194\nauth-user-pass pw.txt\n"
+            )
+            with (
+                patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+                patch.object(ctl, "plugins", return_value={"openvpn": True}),
+                patch.object(ctl, "ensure_password_type"),
+                patch.object(ctl, "nm", side_effect=fake_nm),
+            ):
                 got = ctl.cmd_import(str(conf))
                 s = ctl.load()
         self.assertTrue(got["login"])
@@ -513,46 +1127,77 @@ class EmbeddedLoginTests(unittest.TestCase):
 
 class SplitSiteTests(unittest.TestCase):
     def test_site_names_are_cleaned_up(self):
-        self.assertEqual(ctl.clean_domain("https://www.Example.com/page?x=1"), "www.example.com")
+        self.assertEqual(
+            ctl.clean_domain("https://www.Example.com/page?x=1"), "www.example.com"
+        )
         self.assertEqual(ctl.clean_domain("*.example.com"), "example.com")
         self.assertEqual(ctl.clean_domain("example.com:8443"), "example.com")
         self.assertEqual(ctl.clean_domain("bücher.de"), "xn--bcher-kva.de")
-        for bad in ("", "everything", "10.0.0.256", "1.2.3.4", "exa mple.com", "-a.com"):
+        for bad in (
+            "",
+            "everything",
+            "10.0.0.256",
+            "1.2.3.4",
+            "exa mple.com",
+            "-a.com",
+        ):
             self.assertEqual(ctl.clean_domain(bad), "", bad)
 
     def test_lookup_returns_host_networks_and_skips_useless_answers(self):
-        answers = [(2, 1, 6, "", ("93.184.216.34", 0)), (2, 1, 6, "", ("93.184.216.34", 0)),
-                   (10, 1, 6, "", ("2606:2800:220:1::1", 0, 0, 0)),
-                   (2, 1, 6, "", ("0.0.0.0", 0)), (2, 1, 6, "", ("127.0.0.1", 0))]
+        answers = [
+            (2, 1, 6, "", ("93.184.216.34", 0)),
+            (2, 1, 6, "", ("93.184.216.34", 0)),
+            (10, 1, 6, "", ("2606:2800:220:1::1", 0, 0, 0)),
+            (2, 1, 6, "", ("0.0.0.0", 0)),
+            (2, 1, 6, "", ("127.0.0.1", 0)),
+        ]
         with patch.object(ctl.socket, "getaddrinfo", return_value=answers):
-            self.assertEqual(ctl.lookup("example.com"), ["2606:2800:220:1::1/128", "93.184.216.34/32"])
+            self.assertEqual(
+                ctl.lookup("example.com"),
+                ["2606:2800:220:1::1/128", "93.184.216.34/32"],
+            )
         with patch.object(ctl.socket, "getaddrinfo", side_effect=OSError):
             self.assertEqual(ctl.lookup("nope.example"), [])
 
     def test_adding_a_site_stores_it_and_its_addresses_become_split_rules(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ctl, "STATE", Path(tmp) / "vpn.json"), \
-             patch.object(ctl, "snapshot"), patch.object(ctl, "lookup", return_value=["93.184.216.34/32"]):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "snapshot"),
+            patch.object(ctl, "lookup", return_value=["93.184.216.34/32"]),
+        ):
             ctl.cmd_split("add", "https://Example.com/x")
             ctl.cmd_split("add", "192.168.5.9/24")
             s = ctl.load()
             self.assertEqual(s["domains"], ["example.com"])
-            self.assertEqual(ctl.split_networks(s), ["192.168.5.0/24", "93.184.216.34/32"])
+            self.assertEqual(
+                ctl.split_networks(s), ["93.184.216.34/32", "192.168.5.0/24"]
+            )
             self.assertTrue(ctl.has_split(s))
             ctl.cmd_split("del", "example.com")
             s = ctl.load()
             self.assertEqual((s["domains"], s["domainIps"]), ([], {}))
 
     def test_a_name_that_does_not_resolve_is_refused(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ctl, "STATE", Path(tmp) / "vpn.json"), \
-             patch.object(ctl, "snapshot"), patch.object(ctl, "lookup", return_value=[]):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "snapshot"),
+            patch.object(ctl, "lookup", return_value=[]),
+        ):
             with self.assertRaises(RuntimeError):
                 ctl.cmd_split("add", "no-such-site.example")
             self.assertEqual(ctl.load()["domains"], [])
             with self.assertRaises(RuntimeError):
                 ctl.cmd_split("add", "not a site")
 
-    def test_addresses_are_looked_up_again_when_old_and_kept_when_the_lookup_fails(self):
-        s = {"domains": ["example.com"], "domainIps": {"example.com": {"ips": ["1.1.1.1/32"], "t": 0}}}
+    def test_addresses_are_looked_up_again_when_old_and_kept_when_the_lookup_fails(
+        self,
+    ):
+        s = {
+            "domains": ["example.com"],
+            "domainIps": {"example.com": {"ips": ["1.1.1.1/32"], "t": 0}},
+        }
         with patch.object(ctl, "lookup", return_value=["2.2.2.2/32"]):
             ctl.refresh_domains(s)
         self.assertEqual(s["domainIps"]["example.com"]["ips"], ["2.2.2.2/32"])
@@ -560,19 +1205,558 @@ class SplitSiteTests(unittest.TestCase):
         with patch.object(ctl, "lookup", return_value=[]):
             ctl.refresh_domains(s)
         self.assertEqual(s["domainIps"]["example.com"]["ips"], ["2.2.2.2/32"])
-        with patch.object(ctl, "lookup") as fresh:       # recent enough: no new lookup
+        with patch.object(ctl, "lookup") as fresh:  # recent enough: no new lookup
             ctl.refresh_domains(s)
             fresh.assert_not_called()
 
     def test_split_mode_turns_on_with_only_a_site(self):
-        s = {"settings": dict(ctl.DEFAULTS, split="include"), "rules": [], "apps": [], "wanted": "", "last": "",
-             "domains": ["example.com"], "domainIps": {"example.com": {"ips": ["93.184.216.34/32"], "t": 1}},
-             "profiles": {}}
-        with patch.object(ctl, "physical_default", return_value=("192.168.1.1", "eth0")), \
-             patch.object(ctl, "bypass_path", return_value=""):
+        s = {
+            "settings": dict(ctl.DEFAULTS, split="include"),
+            "rules": [],
+            "apps": [],
+            "wanted": "",
+            "last": "",
+            "domains": ["example.com"],
+            "domainIps": {"example.com": {"ips": ["93.184.216.34/32"], "t": 1}},
+            "profiles": {},
+        }
+        with (
+            patch.object(ctl, "physical_default", return_value=("192.168.1.1", "eth0")),
+            patch.object(ctl, "bypass_path", return_value=""),
+        ):
             cfg_ = ctl.desired(s, {"u1": {"iface": "tun0"}}, [])
         self.assertEqual(cfg_["split"]["mode"], "include")
         self.assertEqual(cfg_["split"]["cidrs"], ["93.184.216.34/32"])
+
+
+class RuleListTests(unittest.TestCase):
+    def test_parse_list_reads_common_formats_and_refuses_blanket_rules(self):
+        text = """
+        # comment
+        payload:
+          - '203.0.113.0/24'
+          - IP-CIDR,198.51.100.0/24,no-resolve
+          - DOMAIN-SUFFIX,Example.com
+          - DOMAIN,www.example.org
+        2001:db8::/32
+        example.net
+        0.0.0.0/0
+        ::/0
+        domain:0-100khodro.com
+        full:full.example.net
+        https://www.site.example/path
+        keyword:ads
+        regexp:.*\\.example
+        include:other
+        1.2.3.4 # trailing note
+        """
+        got = ctl.parse_list(text)
+        self.assertEqual(
+            got["rules"],
+            [
+                "203.0.113.0/24",
+                "198.51.100.0/24",
+                "2001:db8::/32",
+                "1.2.3.4/32",
+            ],
+        )
+        self.assertEqual(
+            got["domains"],
+            [
+                "example.com",
+                "www.example.org",
+                "example.net",
+                "0-100khodro.com",
+                "full.example.net",
+                "www.site.example",
+            ],
+        )
+        self.assertEqual(got["skipped"], 5)
+
+    def test_parse_list_skips_damaged_lines_and_caps_large_lists(self):
+        text = (
+            "\ufeff203.0.113.0/24\r\n"
+            "203.0.113.0/24\r\n"
+            "0.0.0.0/0\r\n"
+            "::/0\r\n"
+            "0.0.0.0/1\r\n"
+            "::/1\r\n"
+            "10.0.0.0/8\r\n"
+            "192.0.2.0/33\r\n"
+            "not a rule\r\n"
+            + "1" * 5000 + "\r\n"
+            "\ufffd\ufffd\ufffd\r\n"
+            "2001:db8::/32\r\n"
+            "DOMAIN-SUFFIX,site.example\r\n"
+        )
+        got = ctl.parse_list(text)
+        self.assertEqual(
+            got["rules"], ["203.0.113.0/24", "10.0.0.0/8", "2001:db8::/32"]
+        )
+        self.assertEqual(got["domains"], ["site.example"])
+        self.assertEqual(got["skipped"], 8)
+
+        many = "\n".join(
+            f"198.18.{i // 128}.{(i % 128) * 2}" for i in range(ctl.MAX_SPLIT_NETWORKS + 5)
+        )
+        got = ctl.parse_list(many)
+        self.assertEqual(len(got["rules"]), ctl.MAX_SPLIT_NETWORKS)
+        self.assertEqual(got["skipped"], 5)
+
+    def test_clean_networks_drops_damaged_entries_and_merges_prefixes(self):
+        s = {
+            "rules": [
+                "192.168.1.77/24",
+                "10.0.0.0/25",
+                "10.0.0.128/25",
+                "broken",
+                "0.0.0.0/0",
+                "::/0",
+            ],
+            "domains": ["site.example"],
+            "domainIps": {"site.example": {"ips": ["93.184.216.34/32"]}},
+            "lists": [
+                {
+                    "enabled": True,
+                    "rules": ["2001:db8::/32", "10.0.0.42/32"],
+                    "domains": [],
+                    "domainIps": {},
+                }
+            ],
+        }
+        self.assertEqual(
+            ctl.split_networks(s),
+            ["10.0.0.0/24", "93.184.216.34/32", "192.168.1.0/24", "2001:db8::/32"],
+        )
+
+    def test_fetch_list_survives_non_utf8_bytes(self):
+        class P:
+            returncode = 0
+            stderr = b""
+            stdout = b"203.0.113.0/24\n\xff\xfe\n"
+
+        with patch.object(ctl.subprocess, "run", return_value=P()):
+            text = ctl.fetch_list("https://rules.example/list.txt")
+        got = ctl.parse_list(text)
+        self.assertEqual(got["rules"], ["203.0.113.0/24"])
+        self.assertEqual(got["domains"], [])
+        self.assertGreaterEqual(got["skipped"], 1)
+
+    def test_a_list_of_only_bad_rules_keeps_the_last_good_entries(self):
+        url = "https://rules.example/list.txt"
+        payload = {"text": "203.0.113.0/24\n"}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "snapshot"),
+            patch.object(
+                ctl, "fetch_list", side_effect=lambda u: payload["text"]
+            ),
+        ):
+            added = ctl.cmd_list("add", url)
+            payload["text"] = "0.0.0.0/0\n::/0\ngarbage\n" + "x" * 5000
+            with self.assertRaises(RuntimeError):
+                ctl.cmd_list("update", added["id"])
+            s = ctl.load()
+            self.assertEqual(s["lists"][0]["rules"], ["203.0.113.0/24"])
+            self.assertIn("no addresses", s["lists"][0]["error"])
+
+    def test_load_cleans_damaged_list_state(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+        ):
+            ctl.STATE.write_text(json.dumps({"lists": [
+                "bad-entry",
+                {"id": "a", "rules": "oops", "domains": None, "domainIps": []},
+            ]}))
+            s = ctl.load()
+        self.assertEqual(len(s["lists"]), 1)
+        self.assertEqual(s["lists"][0]["rules"], [])
+        self.assertEqual(s["lists"][0]["domains"], [])
+        self.assertEqual(s["lists"][0]["domainIps"], {})
+
+    def test_list_urls_must_be_web_addresses(self):
+        for bad in (
+            "",
+            "file:///etc/passwd",
+            "ftp://example.com/list.txt",
+            "https://example.com/a b",
+            "example.com/list.txt",
+        ):
+            with self.assertRaises(RuntimeError):
+                ctl.valid_list_url(bad)
+        self.assertEqual(
+            ctl.valid_list_url(" https://example.com/list.txt "),
+            "https://example.com/list.txt",
+        )
+
+    def test_adding_enabling_updating_and_removing_a_list(self):
+        url = "https://rules.example/list.txt"
+        payload = {"text": "203.0.113.0/24\ndomain:site.example\n"}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "snapshot"),
+            patch.object(
+                ctl, "fetch_list", side_effect=lambda u: payload["text"]
+            ),
+        ):
+            added = ctl.cmd_list("add", url)
+            s = ctl.load()
+            self.assertEqual(len(s["lists"]), 1)
+            item = s["lists"][0]
+            self.assertEqual(item["id"], added["id"])
+            self.assertFalse(item["enabled"])
+            self.assertEqual(item["rules"], ["203.0.113.0/24"])
+            self.assertEqual(item["domains"], ["site.example"])
+            self.assertFalse(ctl.has_split(s))
+            with self.assertRaises(RuntimeError):
+                ctl.cmd_list("add", url)
+
+            ctl.cmd_list("enable", added["id"], "yes")
+            s = ctl.load()
+            self.assertTrue(s["lists"][0]["enabled"])
+            self.assertEqual(s["settings"]["splitLists"], "exclude")
+            self.assertEqual(s["settings"]["split"], "off")
+            self.assertTrue(ctl.has_split(s))
+            with patch.object(ctl, "lookup", return_value=["93.184.216.34/32"]):
+                ctl.refresh_domains(s, force=True)
+            self.assertEqual(
+                ctl.split_networks(s), ["93.184.216.34/32", "203.0.113.0/24"]
+            )
+
+            payload["text"] = "198.51.100.0/24\n"
+            got = ctl.cmd_list("update", added["id"])
+            self.assertTrue(got["changed"])
+            s = ctl.load()
+            self.assertEqual(s["lists"][0]["rules"], ["198.51.100.0/24"])
+            self.assertEqual(s["lists"][0]["domains"], [])
+            self.assertEqual(s["lists"][0]["error"], "")
+            self.assertNotIn("site.example", s["lists"][0]["domainIps"])
+
+            payload["text"] = "not a list\n"
+            with self.assertRaises(RuntimeError):
+                ctl.cmd_list("update", added["id"])
+            s = ctl.load()
+            self.assertEqual(s["lists"][0]["rules"], ["198.51.100.0/24"])
+            self.assertIn("no addresses", s["lists"][0]["error"])
+
+            ctl.cmd_list("enable", added["id"], "no")
+            self.assertFalse(ctl.load()["lists"][0]["enabled"])
+            ctl.cmd_list("del", added["id"])
+            s = ctl.load()
+            self.assertEqual(s["lists"], [])
+            self.assertFalse(ctl.has_split(s))
+
+    def test_refresh_updates_only_enabled_due_lists_and_keeps_old_entries_on_error(
+        self,
+    ):
+        now = 1_700_000_000.0
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "snapshot"),
+        ):
+            with ctl.locked() as s:
+                s["lists"] = [
+                    {
+                        "id": "due",
+                        "url": "https://one.example/list.txt",
+                        "enabled": True,
+                        "rules": ["10.0.0.0/8"],
+                        "domains": [],
+                        "domainIps": {},
+                        "skipped": 0,
+                        "updated": 0,
+                        "checked": 0,
+                        "error": "",
+                    },
+                    {
+                        "id": "off",
+                        "url": "https://two.example/list.txt",
+                        "enabled": False,
+                        "rules": ["10.1.0.0/16"],
+                        "domains": [],
+                        "domainIps": {},
+                        "skipped": 0,
+                        "updated": 0,
+                        "checked": 0,
+                        "error": "",
+                    },
+                    {
+                        "id": "fresh",
+                        "url": "https://three.example/list.txt",
+                        "enabled": True,
+                        "rules": ["10.2.0.0/16"],
+                        "domains": [],
+                        "domainIps": {},
+                        "skipped": 0,
+                        "updated": now,
+                        "checked": now,
+                        "error": "",
+                    },
+                ]
+            seen = []
+
+            def fake_fetch(url):
+                seen.append(url)
+                if url.startswith("https://one."):
+                    return "192.0.2.0/24\n"
+                raise RuntimeError("offline")
+
+            with (
+                patch.object(ctl, "fetch_list", side_effect=fake_fetch),
+                patch.object(ctl.time, "time", return_value=now),
+            ):
+                got = ctl.cmd_list("refresh")
+            self.assertEqual(got["updated"], 1)
+            s = ctl.load()
+            one, off, fresh = (x for x in s["lists"])
+            self.assertEqual(one["rules"], ["192.0.2.0/24"])
+            self.assertEqual(one["error"], "")
+            self.assertEqual(seen, ["https://one.example/list.txt"])
+            self.assertEqual(off["rules"], ["10.1.0.0/16"])
+            self.assertEqual(fresh["rules"], ["10.2.0.0/16"])
+
+            with ctl.locked() as s:
+                s["lists"][0]["checked"] = 1
+                s["lists"][1]["enabled"] = True
+            with (
+                patch.object(
+                    ctl,
+                    "fetch_list",
+                    side_effect=RuntimeError("Could not fetch the list: offline"),
+                ),
+                patch.object(ctl.time, "time", return_value=now),
+            ):
+                got = ctl.cmd_list("refresh")
+            self.assertEqual(got["updated"], 0)
+            s = ctl.load()
+            self.assertEqual(s["lists"][0]["rules"], ["192.0.2.0/24"])
+            self.assertIn("offline", s["lists"][0]["error"])
+            self.assertEqual(s["lists"][1]["rules"], ["10.1.0.0/16"])
+            self.assertIn("offline", s["lists"][1]["error"])
+
+    def test_an_enabled_list_feeds_the_split_and_a_disabled_one_does_not(self):
+        s = {
+            "settings": dict(ctl.DEFAULTS, split="exclude", killswitch="off"),
+            "rules": [],
+            "domains": [],
+            "domainIps": {},
+            "apps": [],
+            "wanted": "",
+            "last": "",
+            "profiles": {},
+            "lists": [
+                {
+                    "id": "a",
+                    "url": "https://one.example/list.txt",
+                    "enabled": True,
+                    "rules": ["203.0.113.0/24"],
+                    "domains": ["site.example"],
+                    "domainIps": {
+                        "site.example": {"ips": ["93.184.216.34/32"], "t": 1}
+                    },
+                },
+                {
+                    "id": "b",
+                    "url": "https://two.example/list.txt",
+                    "enabled": False,
+                    "rules": ["198.51.100.0/24"],
+                    "domains": [],
+                    "domainIps": {},
+                },
+            ],
+        }
+        concert = {"u1": {"iface": "tun0", "state": "connected"}}
+        with (
+            patch.object(ctl, "physical_default", return_value=("192.168.1.1", "eth0")),
+            patch.object(ctl, "bypass_path", return_value=""),
+        ):
+            cfg_ = ctl.desired(s, concert, [])
+        self.assertEqual(
+            cfg_["split"]["cidrs"],
+            ["93.184.216.34/32", "203.0.113.0/24"],
+        )
+        self.assertEqual(cfg_["split"]["mode"], "exclude")
+        s["lists"][0]["enabled"] = False
+        self.assertFalse(ctl.has_split(s))
+        self.assertEqual(ctl.split_networks(s), [])
+
+
+class LargeSplitListTests(unittest.TestCase):
+    def test_helper_accepts_hundreds_of_split_networks_and_refuses_too_many(self):
+        # Sparse /32s so collapsing cannot reduce the count.
+        many = [f"198.18.{i // 128}.{(i % 128) * 2}" for i in range(300)]
+        c = fw.normalise(
+            cfg(
+                split={
+                    "mode": "exclude",
+                    "cidrs": many,
+                    "gw": "192.168.1.1",
+                    "dev": "eth0",
+                }
+            )
+        )
+        self.assertEqual(len(c["split"]["cidrs"]), 300)
+        cmds, _ = fw.route_plan(c)
+        rules = [x for x in cmds if x[2:4] == ["rule", "add"]]
+        self.assertEqual(len(rules), 1)
+        self.assertEqual(rules[0][-2:], ["lookup", "47111"])
+        routes = [x for x in cmds if x[2:4] == ["route", "replace"]]
+        self.assertEqual(len(routes), 300)
+        self.assertTrue(all(x[-2:] == ["table", "47111"] for x in routes))
+        # Adjacent networks are merged so the kernel has fewer routes.
+        merged = fw.normalise(cfg(split={"cidrs": [f"10.0.0.{i}/24" for i in range(0)]}))
+        self.assertEqual(merged["split"]["cidrs"], [])
+        block = [f"10.0.{i}.0/24" for i in range(4)]
+        self.assertEqual(
+            fw.normalise(cfg(split={"cidrs": block}))["split"]["cidrs"], ["10.0.0.0/22"]
+        )
+        too_many = [
+            f"198.18.{i // 128}.{(i % 128) * 2}" for i in range(fw.MAX_CIDRS + 1)
+        ]
+        with self.assertRaises(fw.Invalid):
+            fw.normalise(cfg(split={"cidrs": too_many}))
+
+    def test_clearing_routes_removes_more_than_the_old_cap_in_one_batch(self):
+        calls = []
+
+        def fake_sh(*args, stdin=None):
+            calls.append((args, stdin))
+            if args[:2] == ("ip", "-j") and args[3:] == ("rule", "show"):
+                fam = args[2]
+                n = 300 if fam == "-4" else 2
+                rules = [{"priority": 50}] * n + [{"priority": 49}, {"priority": 0}]
+                return type(
+                    "P", (), {"returncode": 0, "stdout": json.dumps(rules), "stderr": ""}
+                )()
+            return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(fw, "SAVE", Path(tmp)),
+            patch.object(fw, "sh", side_effect=fake_sh),
+        ):
+            fw.clear_routes()
+        b4 = [c for c in calls if c[0][:3] == ("ip", "-4", "-batch")]
+        b6 = [c for c in calls if c[0][:3] == ("ip", "-6", "-batch")]
+        self.assertEqual(len(b4), 1)
+        self.assertEqual(b4[0][1].count("rule del pref 50"), 300)
+        self.assertEqual(b4[0][1].count("rule del pref 49"), 1)
+        self.assertEqual(len(b6), 1)
+        self.assertEqual(b6[0][1].count("rule del pref 50"), 2)
+        flushed = {tuple(c[0]) for c in calls if c[0][0] == "ip" and "flush" in c[0]}
+        self.assertIn(("ip", "-4", "route", "flush", "table", "47110"), flushed)
+        self.assertIn(("ip", "-4", "route", "flush", "table", "47111"), flushed)
+        self.assertIn(("ip", "-6", "route", "flush", "table", "47110"), flushed)
+        self.assertIn(("ip", "-6", "route", "flush", "table", "47111"), flushed)
+
+    def test_apply_runs_routes_as_ip_batches(self):
+        calls = []
+
+        def fake_sh(*args, stdin=None):
+            calls.append((args, stdin))
+            if args[:2] == ("ip", "-j") and args[3:] == ("rule", "show"):
+                return type(
+                    "P", (), {"returncode": 0, "stdout": "[]", "stderr": ""}
+                )()
+            return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        c = fw.normalise(
+            cfg(
+                split={
+                    "mode": "include",
+                    "cidrs": ["10.0.0.0/24", "10.1.0.0/24"],
+                    "iface": "tun0",
+                }
+            )
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(fw, "SAVE", Path(tmp)),
+            patch.object(fw, "load_ruleset"),
+            patch.object(fw, "tunnel_dns", return_value=[]),
+            patch.object(fw, "sh", side_effect=fake_sh),
+        ):
+            got = fw.apply(c)
+        self.assertTrue(got["ok"])
+        batches = [
+            x for x in calls if x[0][:2] == ("ip", "-4") and "-batch" in x[0]
+        ]
+        self.assertEqual(len(batches), 1)
+        self.assertIn("route replace 10.0.0.0/24 dev tun0", batches[0][1])
+        self.assertIn("route replace 10.1.0.0/24 dev tun0", batches[0][1])
+        self.assertIn("-force", batches[0][0])
+        self.assertNotIn("route replace", " ".join(
+            " ".join(x[0]) for x in calls if x[0][2:4] == ("route", "replace")
+        ))
+
+    def test_exclude_apply_installs_one_table_rule_in_a_batch(self):
+        calls = []
+
+        def fake_sh(*args, stdin=None):
+            calls.append((args, stdin))
+            if args[:2] == ("ip", "-j") and args[3:] == ("rule", "show"):
+                return type(
+                    "P", (), {"returncode": 0, "stdout": "[]", "stderr": ""}
+                )()
+            return type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        c = fw.normalise(
+            cfg(
+                split={
+                    "mode": "exclude",
+                    "cidrs": ["203.0.113.0/24", "198.51.100.0/24"],
+                    "gw": "192.168.1.1",
+                    "dev": "eth0",
+                }
+            )
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(fw, "SAVE", Path(tmp)),
+            patch.object(fw, "load_ruleset"),
+            patch.object(fw, "tunnel_dns", return_value=[]),
+            patch.object(fw, "sh", side_effect=fake_sh),
+        ):
+            got = fw.apply(c)
+        self.assertTrue(got["ok"])
+        batches = [
+            x for x in calls if x[0][:2] == ("ip", "-4") and "-batch" in x[0]
+        ]
+        self.assertEqual(len(batches), 1)
+        self.assertIn(
+            "route replace 203.0.113.0/24 via 192.168.1.1 dev eth0 table 47111",
+            batches[0][1],
+        )
+        self.assertIn(
+            "route replace 198.51.100.0/24 via 192.168.1.1 dev eth0 table 47111",
+            batches[0][1],
+        )
+        self.assertEqual(batches[0][1].count("rule add"), 1)
+        self.assertIn("rule add pref 50 lookup 47111", batches[0][1])
+
+    def test_an_old_helper_is_called_out_for_a_large_split_list(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+        ):
+            s = ctl.load()
+        s["settings"]["split"] = "exclude"
+        s["settings"]["killswitch"] = "off"
+        s["rules"] = [f"198.18.{i // 128}.{(i % 128) * 2}" for i in range(300)]
+        up = {"u1": {"iface": "tun0", "state": "connected"}}
+        with (
+            patch.object(ctl, "physical_default", return_value=("192.168.1.1", "eth0")),
+            patch.object(ctl, "bypass_path", return_value=""),
+            patch.object(
+                ctl, "helper", return_value={"ok": True, "warnings": [], "version": 4}
+            ),
+        ):
+            ctl.sync(s, up, [{"uuid": "u1"}])
+        self.assertIn("large split list", s["fwError"])
 
 
 class ErrorReportTests(unittest.TestCase):
@@ -581,12 +1765,16 @@ class ErrorReportTests(unittest.TestCase):
         with patch.object(ctl, "run", return_value=(1, "", err)):
             with self.assertRaises(ctl.VpnError) as got:
                 ctl.nm("connection", "import")
-        self.assertEqual(str(got.exception), "Error: Failed to import 'x.ovpn': unsupported option")
+        self.assertEqual(
+            str(got.exception), "Error: Failed to import 'x.ovpn': unsupported option"
+        )
         self.assertEqual(got.exception.detail, "Warning: something odd")
 
     def test_failed_connection_explains_server_and_log(self):
         prof = {"name": "work", "type": "openvpn", "endpoint": "vpn.example.com:1194"}
-        text = ctl.failure_detail(prof, ["TLS Error: handshake failed", "Exiting due to fatal error"])
+        text = ctl.failure_detail(
+            prof, ["TLS Error: handshake failed", "Exiting due to fatal error"]
+        )
         self.assertIn("Server: work (openvpn)", text)
         self.assertIn("Address: vpn.example.com:1194", text)
         self.assertIn("TLS Error: handshake failed", text)
@@ -596,8 +1784,14 @@ class ErrorReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             conf = Path(tmp) / "bad.ovpn"
             conf.write_text("client\nremote x 1194\n")
-            with patch.object(ctl, "plugins", return_value={"openvpn": True}), \
-                 patch.object(ctl, "nm", side_effect=ctl.VpnError("Error: not valid", "line 2 unknown")):
+            with (
+                patch.object(ctl, "plugins", return_value={"openvpn": True}),
+                patch.object(
+                    ctl,
+                    "nm",
+                    side_effect=ctl.VpnError("Error: not valid", "line 2 unknown"),
+                ),
+            ):
                 with self.assertRaises(ctl.VpnError) as got:
                     ctl.cmd_import(str(conf))
         self.assertIn("bad.ovpn", got.exception.detail)
@@ -610,16 +1804,29 @@ class FullTunnelTests(unittest.TestCase):
     UP = {"u1": {"iface": "tun0", "state": "connected", "ip6": False}}
 
     def state(self, **over):
-        s = {"settings": dict(ctl.DEFAULTS), "rules": [], "apps": [], "wanted": "u1", "last": "",
-             "profiles": {"u1": {"endpoints": [{"host": "h", "port": 1, "proto": "udp",
-                                                "ips": ["203.0.113.7"]}]}}}
+        s = {
+            "settings": dict(ctl.DEFAULTS),
+            "rules": [],
+            "apps": [],
+            "wanted": "u1",
+            "last": "",
+            "profiles": {
+                "u1": {
+                    "endpoints": [
+                        {"host": "h", "port": 1, "proto": "udp", "ips": ["203.0.113.7"]}
+                    ]
+                }
+            },
+        }
         s["settings"].update(over.pop("settings", {}))
         s.update(over)
         return s
 
     def desired(self, s, act):
-        with patch.object(ctl, "physical_default", return_value=("192.168.1.1", "eth0")), \
-             patch.object(ctl, "bypass_path", return_value=""):
+        with (
+            patch.object(ctl, "physical_default", return_value=("192.168.1.1", "eth0")),
+            patch.object(ctl, "bypass_path", return_value=""),
+        ):
             return ctl.desired(s, act, [{"uuid": "u1"}])
 
     def text(self, **over):
@@ -643,8 +1850,10 @@ class FullTunnelTests(unittest.TestCase):
     def test_default_route_is_forced_only_for_a_tunnel_that_does_not_carry_it(self):
         self.assertFalse(self.desired(self.state(), self.UP)["fix"]["on"])
         got = self.desired(self.state(fixed="tun0"), self.UP)["fix"]
-        self.assertEqual((got["on"], got["iface"], got["dev"], got["gw"]),
-                         (True, "tun0", "eth0", "192.168.1.1"))
+        self.assertEqual(
+            (got["on"], got["iface"], got["dev"], got["gw"]),
+            (True, "tun0", "eth0", "192.168.1.1"),
+        )
         self.assertFalse(self.desired(self.state(fixed="wg9"), self.UP)["fix"]["on"])
 
     def test_the_decision_sticks_until_the_tunnel_is_gone(self):
@@ -652,7 +1861,7 @@ class FullTunnelTests(unittest.TestCase):
         with patch.object(ctl, "leaks", return_value=True):
             ctl.update_fixed(s, self.UP)
         self.assertEqual(s["fixed"], "tun0")
-        with patch.object(ctl, "leaks", return_value=False):    # routes now in place
+        with patch.object(ctl, "leaks", return_value=False):  # routes now in place
             ctl.update_fixed(s, self.UP)
             self.assertEqual(s["fixed"], "tun0")
             ctl.update_fixed(s, {})
@@ -684,69 +1893,151 @@ class FullTunnelTests(unittest.TestCase):
         self.assertEqual(flat[flat.index("ipv4.dns-priority") + 1], "0")
 
     def test_guard_blocks_ipv6_and_plain_dns_outside_the_tunnel(self):
-        text = self.text(ks={"on": False}, guard={"on": True, "iface": "tun0", "dns": True})
+        text = self.text(
+            ks={"on": False}, guard={"on": True, "iface": "tun0", "dns": True}
+        )
         self.assertIn("chain guard", text)
         self.assertIn('oifname "tun0" accept', text)
-        self.assertIn("meta nfproto ipv6 drop", text)
-        self.assertIn("th dport { 53, 853 } drop", text)
+        # Refused, not dropped: programs fall back to IPv4 or to the tunnel's
+        # resolver at once instead of waiting for a timeout.
+        self.assertIn("meta nfproto ipv6 reject", text)
+        self.assertIn("th dport { 53, 853 } reject", text)
+
+    def test_guard_refuses_everything_else_even_with_the_kill_switch_off(self):
+        text = self.text(
+            ks={"on": False, "lan": True},
+            guard={"on": True, "iface": "tun0", "v6": True},
+        )
+        chain = text[text.index("chain guard") : text.index("chain forward")]
+        self.assertTrue(
+            chain.rstrip()
+            .rstrip("}")
+            .rstrip()
+            .endswith("reject with icmpx type admin-prohibited")
+        )
+        # The local network and DHCP are still allowed, before the final refusal.
+        self.assertLess(chain.index("192.168.0.0/16"), chain.rindex("reject"))
+        self.assertLess(chain.index("udp dport 67"), chain.rindex("reject"))
+        # Without the local network option, the LAN is refused too.
+        text = self.text(
+            ks={"on": False, "lan": False}, guard={"on": True, "iface": "tun0"}
+        )
+        self.assertNotIn(
+            "192.168.0.0/16",
+            text[text.index("chain guard") : text.index("chain forward")],
+        )
 
     def test_guard_leaves_ipv6_alone_when_the_tunnel_has_it(self):
-        text = self.text(ks={"on": False}, guard={"on": True, "iface": "tun0", "v6": True})
+        text = self.text(
+            ks={"on": False}, guard={"on": True, "iface": "tun0", "v6": True}
+        )
         self.assertNotIn("nfproto ipv6", text)
 
     def test_guard_lets_the_excluded_networks_and_bypassed_apps_out(self):
-        text = self.text(ks={"on": False}, guard={"on": True, "iface": "tun0", "dns": True},
-                         split={"mode": "exclude", "cidrs": ["203.0.113.0/24", "2001:db8::/32"]},
-                         bypass={"on": True, "dev": "eth0", "path": "a/b"})
-        chain = text[text.index("chain guard"):]
-        self.assertLess(chain.index("203.0.113.0/24"), chain.index("nfproto ipv6 drop"))
-        self.assertLess(chain.index("2001:db8::/32"), chain.index("nfproto ipv6 drop"))
+        text = self.text(
+            ks={"on": False},
+            guard={"on": True, "iface": "tun0", "dns": True},
+            split={"mode": "exclude", "cidrs": ["203.0.113.0/24", "2001:db8::/32"]},
+            bypass={"on": True, "dev": "eth0", "path": "a/b"},
+        )
+        chain = text[text.index("chain guard") :]
+        self.assertIn("ip daddr @split4 accept", chain)
+        self.assertIn("ip6 daddr @split6 accept", chain)
+        self.assertLess(chain.index("ip daddr @split4 accept"), chain.index("nfproto ipv6 reject"))
+        self.assertLess(chain.index("ip6 daddr @split6 accept"), chain.index("nfproto ipv6 reject"))
         self.assertLess(chain.index("meta mark 0x4a5f accept"), chain.index("th dport"))
 
     def test_forwarded_traffic_may_only_leave_through_the_tunnel(self):
         text = self.text()
-        chain = text[text.index("chain forward"):]
+        chain = text[text.index("chain forward") :]
         self.assertIn("hook forward", chain)
         self.assertIn('oifname "wg0" accept', chain)
         self.assertIn("    drop\n  }", chain)
-        self.assertNotIn("chain forward", self.text(split={"mode": "include", "cidrs": ["10.8.0.0/16"],
-                                                          "iface": "tun0"}))
+        self.assertNotIn(
+            "chain forward",
+            self.text(
+                split={"mode": "include", "cidrs": ["10.8.0.0/16"], "iface": "tun0"}
+            ),
+        )
 
     def test_guard_is_not_part_of_the_boot_rules(self):
         c = fw.normalise(cfg(guard={"on": True, "iface": "tun0"}))
         self.assertNotIn("chain guard", fw.build_ruleset(c, boot=True))
 
     def test_forced_default_route_keeps_the_servers_outside_and_splits_the_rest(self):
-        c = fw.normalise(cfg(fix={"on": True, "iface": "tun0", "gw": "192.168.1.1", "dev": "eth0"}))
+        c = fw.normalise(
+            cfg(fix={"on": True, "iface": "tun0", "gw": "192.168.1.1", "dev": "eth0"})
+        )
         cmds, _ = fw.route_plan(c)
-        host = ["ip", "-4", "route", "replace", "203.0.113.7/32", "via", "192.168.1.1", "dev", "eth0"]
+        host = [
+            "ip",
+            "-4",
+            "route",
+            "replace",
+            "203.0.113.7/32",
+            "via",
+            "192.168.1.1",
+            "dev",
+            "eth0",
+        ]
         low = ["ip", "-4", "route", "replace", "0.0.0.0/1", "dev", "tun0"]
         high = ["ip", "-4", "route", "replace", "128.0.0.0/1", "dev", "tun0"]
-        self.assertEqual(cmds, [host, low, high])       # the server first, or the tunnel would loop
+        self.assertEqual(
+            cmds, [host, low, high]
+        )  # the server first, or the tunnel would loop
 
     def test_default_route_is_never_forced_without_a_way_to_reach_the_server(self):
-        no_servers = fw.normalise(cfg(ks={"endpoints": []},
-                                      fix={"on": True, "iface": "tun0", "dev": "eth0"}))
+        no_servers = fw.normalise(
+            cfg(ks={"endpoints": []}, fix={"on": True, "iface": "tun0", "dev": "eth0"})
+        )
         self.assertFalse(no_servers["fix"]["on"])
         no_dev = fw.normalise(cfg(fix={"on": True, "iface": "tun0"}))
         self.assertFalse(no_dev["fix"]["on"])
         self.assertEqual(fw.route_plan(no_dev)[0], [])
 
     def test_ipv6_default_halves_only_when_the_tunnel_has_ipv6(self):
-        c = fw.normalise(cfg(fix={"on": True, "iface": "tun0", "dev": "eth0"},
-                             guard={"on": True, "iface": "tun0", "v6": True}))
+        c = fw.normalise(
+            cfg(
+                fix={"on": True, "iface": "tun0", "dev": "eth0"},
+                guard={"on": True, "iface": "tun0", "v6": True},
+            )
+        )
         cmds, _ = fw.route_plan(c)
         self.assertIn(["ip", "-6", "route", "replace", "::/1", "dev", "tun0"], cmds)
         self.assertIn(["ip", "-6", "route", "replace", "8000::/1", "dev", "tun0"], cmds)
 
     def test_ipv6_networks_can_be_excluded(self):
-        c = fw.normalise(cfg(split={"mode": "exclude", "cidrs": ["2001:db8::/32"],
-                                    "gw6": "fe80::1", "dev6": "eth0"}))
+        c = fw.normalise(
+            cfg(
+                split={
+                    "mode": "exclude",
+                    "cidrs": ["2001:db8::/32"],
+                    "gw6": "fe80::1",
+                    "dev6": "eth0",
+                }
+            )
+        )
         cmds, warn = fw.route_plan(c)
-        self.assertIn(["ip", "-6", "route", "replace", "default", "via", "fe80::1",
-                       "dev", "eth0", "table", "47110"], cmds)
-        self.assertIn(["ip", "-6", "rule", "add", "pref", "50", "to", "2001:db8::/32",
-                       "lookup", "47110"], cmds)
+        self.assertIn(
+            [
+                "ip",
+                "-6",
+                "route",
+                "replace",
+                "2001:db8::/32",
+                "via",
+                "fe80::1",
+                "dev",
+                "eth0",
+                "table",
+                "47111",
+            ],
+            cmds,
+        )
+        self.assertIn(
+            ["ip", "-6", "rule", "add", "pref", "50", "lookup", "47111"],
+            cmds,
+        )
         self.assertEqual(warn, [])
 
     def test_ipv6_exclusion_without_an_outside_route_says_so(self):
@@ -755,9 +2046,569 @@ class FullTunnelTests(unittest.TestCase):
 
     def test_hostile_values_are_still_refused(self):
         with self.assertRaises(fw.Invalid):
-            fw.normalise(cfg(fix={"on": True, "iface": 'tun0"; flush ruleset; "', "dev": "eth0"}))
+            fw.normalise(
+                cfg(fix={"on": True, "iface": 'tun0"; flush ruleset; "', "dev": "eth0"})
+            )
         with self.assertRaises(fw.Invalid):
             fw.normalise(cfg(guard={"on": True, "iface": "a" * 16}))
+
+
+class LeakProtectionTests(unittest.TestCase):
+    """DNS on the tunnel, a kill switch that is checked and fails closed, the leak test."""
+
+    UP = {"u1": {"iface": "tun0", "state": "connected", "ip6": False, "dns": []}}
+
+    def state(self, **over):
+        s = {
+            "settings": dict(ctl.DEFAULTS),
+            "rules": [],
+            "apps": [],
+            "wanted": "u1",
+            "last": "",
+            "profiles": {
+                "u1": {
+                    "endpoints": [
+                        {"host": "h", "port": 1, "proto": "udp", "ips": ["203.0.113.7"]}
+                    ]
+                }
+            },
+        }
+        s["settings"].update(over.pop("settings", {}))
+        s.update(over)
+        return s
+
+    def desired(self, s, act):
+        with (
+            patch.object(ctl, "physical_default", return_value=("192.168.1.1", "eth0")),
+            patch.object(ctl, "bypass_path", return_value=""),
+        ):
+            return ctl.desired(s, act, [{"uuid": "u1"}])
+
+    # ---- DNS on the tunnel
+    def test_a_tunnel_without_dns_gets_the_fallback_servers(self):
+        got = self.desired(self.state(), self.UP)["guard"]
+        self.assertEqual(got["dns_servers"], list(ctl.FALLBACK_DNS))
+
+    def test_a_tunnel_with_its_own_dns_keeps_it(self):
+        up = {"u1": dict(self.UP["u1"], dns=["10.8.0.1"])}
+        self.assertEqual(self.desired(self.state(), up)["guard"]["dns_servers"], [])
+
+    def test_nothing_is_added_when_plain_dns_is_not_blocked(self):
+        s = self.state(settings={"dns": False})
+        self.assertEqual(self.desired(s, self.UP)["guard"]["dns_servers"], [])
+
+    def test_scan_active_reads_the_tunnels_dns_servers(self):
+        def fake_show(*args):
+            return {
+                "GENERAL.IP-IFACE": ["tun0"],
+                "IP4.ADDRESS": ["10.8.0.2/24"],
+                "IP4.DNS": ["10.8.0.1", "10.8.0.2"],
+                "IP6.DNS": [],
+            }
+
+        with (
+            patch.object(ctl, "table", return_value=[["u1", "vpn", "activated"]]),
+            patch.object(ctl, "show", side_effect=fake_show),
+        ):
+            got = ctl.scan_active()["u1"]
+        self.assertEqual(got["dns"], ["10.8.0.1", "10.8.0.2"])
+
+    def test_scan_active_finds_the_real_tunnel_device_by_its_address(self):
+        # NetworkManager may report the physical parent interface as the
+        # VPN's device while IP4.ADDRESS belongs to tun0.
+        def fake_show(*args):
+            return {
+                "GENERAL.IP-IFACE": ["wlp4s0"],
+                "GENERAL.DEVICES": ["wlp4s0"],
+                "IP4.ADDRESS": ["10.8.0.2/24"],
+                "IP4.GATEWAY": ["10.8.0.1"],
+                "IP4.DNS": ["10.8.0.1"],
+                "IP6.DNS": [],
+            }
+
+        addrs = json.dumps(
+            [
+                {
+                    "ifname": "wlp4s0",
+                    "addr_info": [{"family": "inet", "local": "192.168.1.5"}],
+                },
+                {
+                    "ifname": "tun0",
+                    "addr_info": [{"family": "inet", "local": "10.8.0.2"}],
+                },
+            ]
+        )
+        with (
+            patch.object(ctl, "table", return_value=[["u1", "vpn", "activated"]]),
+            patch.object(ctl, "show", side_effect=fake_show),
+            patch.object(ctl, "run", return_value=(0, addrs, "")),
+        ):
+            got = ctl.scan_active()["u1"]
+        self.assertEqual(got["iface"], "tun0")
+
+    def test_a_server_that_brings_no_dns_is_remembered(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+        ):
+            with ctl.locked() as s:
+                s["profiles"]["u1"] = {"endpoints": []}
+                s["settings"]["killswitch"] = "off"
+            with ctl.locked() as s:
+                with (
+                    patch.object(ctl, "scan_profiles", return_value=[{"uuid": "u1"}]),
+                    patch.object(ctl, "scan_active", return_value=self.UP),
+                    patch.object(ctl, "update_fixed"),
+                    patch.object(ctl, "sync"),
+                    patch.object(ctl, "learn_endpoints"),
+                    patch.object(ctl, "bypass_path", return_value=""),
+                ):
+                    ctl.snapshot(s)
+            self.assertTrue(ctl.load()["profiles"]["u1"]["noDns"])
+
+    def test_profile_gets_dns_servers_only_when_it_has_none(self):
+        def changes(read_answer, **kw):
+            calls = []
+            with patch.object(
+                ctl, "nm", side_effect=lambda *a, **k: calls.append(a) or read_answer
+            ):
+                ctl.prepare_split("u1", "openvpn", "off", False, **kw)
+            return [c for c in calls if "modify" in c and "ipv4.dns" in c]
+
+        # The profile has no servers: the fallback is written.
+        written = changes("", fallback_dns=True)
+        self.assertEqual(len(written), 1)
+        self.assertEqual(
+            written[0][written[0].index("ipv4.dns") + 1], ",".join(ctl.FALLBACK_DNS)
+        )
+        # The profile has servers of its own: left alone.
+        self.assertEqual(changes("10.8.0.1", fallback_dns=True), [])
+        # Not asked for: left alone.
+        self.assertEqual(changes(""), [])
+
+    def test_helper_accepts_only_real_dns_addresses(self):
+        good = fw.normalise(
+            {
+                "guard": {
+                    "on": True,
+                    "iface": "tun0",
+                    "dns_servers": ["1.1.1.1", "2606:4700:4700::1111"],
+                }
+            }
+        )
+        self.assertEqual(
+            good["guard"]["dns_servers"], ["1.1.1.1", "2606:4700:4700::1111"]
+        )
+        with self.assertRaises(fw.Invalid):
+            fw.normalise(
+                {
+                    "guard": {
+                        "on": True,
+                        "iface": "tun0",
+                        "dns_servers": ["1.1.1.1; reboot"],
+                    }
+                }
+            )
+        gone = fw.normalise(
+            {"guard": {"on": True, "iface": "", "dns_servers": ["1.1.1.1"]}}
+        )
+        self.assertEqual(gone["guard"]["dns_servers"], [])
+
+    def test_helper_sets_dns_and_the_routing_domain_on_the_tunnel(self):
+        c = fw.normalise(
+            cfg(
+                guard={
+                    "on": True,
+                    "iface": "tun0",
+                    "dns": True,
+                    "dns_servers": ["1.1.1.1", "9.9.9.9"],
+                }
+            )
+        )
+        calls = []
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(fw, "SAVE", Path(tmp)),
+            patch.object(fw.shutil, "which", return_value="/usr/bin/resolvectl"),
+            patch.object(
+                fw,
+                "sh",
+                side_effect=lambda *a, **k: (
+                    calls.append(a)
+                    or type("P", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+                ),
+            ),
+        ):
+            self.assertEqual(fw.tunnel_dns(c), [])
+            self.assertTrue((Path(tmp) / "dns.json").exists())
+        self.assertIn(("resolvectl", "dns", "tun0", "1.1.1.1", "9.9.9.9"), calls)
+        self.assertIn(("resolvectl", "domain", "tun0", "~."), calls)
+        self.assertIn(("resolvectl", "default-route", "tun0", "yes"), calls)
+
+    def test_helper_reports_when_the_tunnel_cannot_get_dns(self):
+        c = fw.normalise(
+            cfg(
+                guard={
+                    "on": True,
+                    "iface": "tun0",
+                    "dns": True,
+                    "dns_servers": ["1.1.1.1"],
+                }
+            )
+        )
+        with patch.object(fw.shutil, "which", return_value=None):
+            self.assertIn("resolvectl is not installed", fw.tunnel_dns(c)[0])
+        failing = type(
+            "P", (), {"returncode": 1, "stdout": "", "stderr": "Failed to set DNS"}
+        )()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(fw, "SAVE", Path(tmp)),
+            patch.object(fw.shutil, "which", return_value="/usr/bin/resolvectl"),
+            patch.object(fw, "sh", return_value=failing),
+        ):
+            self.assertTrue(any("Failed to set DNS" in w for w in fw.tunnel_dns(c)))
+            self.assertFalse((Path(tmp) / "dns.json").exists())
+
+    def test_helper_does_nothing_for_dns_when_none_is_asked(self):
+        c = fw.normalise(cfg(guard={"on": True, "iface": "tun0", "dns": True}))
+        with patch.object(fw, "sh") as sh:
+            self.assertEqual(fw.tunnel_dns(c), [])
+        sh.assert_not_called()
+
+    # ---- plain DNS is redirected into the tunnel, whatever the system resolver is
+    def test_dns_that_would_leave_the_tunnel_is_sent_to_the_tunnels_resolver(self):
+        got = self.desired(self.state(), self.UP)["guard"]
+        self.assertEqual(got["redirect"], [ctl.FALLBACK_DNS[0]])
+        up = {"u1": dict(self.UP["u1"], dns=["fd00::1", "10.8.0.1"])}
+        self.assertEqual(
+            self.desired(self.state(), up)["guard"]["redirect"], ["10.8.0.1"]
+        )  # IPv4 only
+        self.assertEqual(
+            self.desired(self.state(settings={"dns": False}), self.UP)["guard"][
+                "redirect"
+            ],
+            [],
+        )
+
+    def test_helper_takes_one_ipv4_redirect_address(self):
+        got = fw.normalise(
+            {
+                "guard": {
+                    "on": True,
+                    "iface": "tun0",
+                    "redirect": ["fd00::1", "10.8.0.1", "9.9.9.9"],
+                }
+            }
+        )
+        self.assertEqual(got["guard"]["redirect"], ["10.8.0.1"])
+        with self.assertRaises(fw.Invalid):
+            fw.normalise(
+                {"guard": {"on": True, "iface": "tun0", "redirect": ["1.1.1.1;x"]}}
+            )
+        self.assertEqual(
+            fw.normalise({"guard": {"on": True, "iface": "", "redirect": ["1.1.1.1"]}})[
+                "guard"
+            ]["redirect"],
+            [],
+        )
+
+    def test_the_redirect_rewrites_marks_and_is_checked_at_the_last_hook(self):
+        text = fw.build_ruleset(
+            fw.normalise(
+                cfg(
+                    guard={
+                        "on": True,
+                        "iface": "tun0",
+                        "dns": True,
+                        "redirect": ["10.8.0.1"],
+                    }
+                )
+            )
+        )
+        nat = text[text.index("chain dnsredirect") : text.index("chain dnssnat")]
+        self.assertIn("hook output priority -100", nat)
+        self.assertIn("th dport 53 ct mark set 0x4a5e dnat ip to 10.8.0.1", nat)
+        self.assertLess(
+            nat.index('oifname "tun0" accept'), nat.index("dnat")
+        )  # the tunnel's own DNS is left alone
+        self.assertIn('ct mark 0x4a5e oifname "tun0" masquerade', text)
+        self.assertIn(
+            'ct mark 0x4a5e oifname != "tun0" drop', text
+        )  # a redirected query can not use another interface
+        for chain in ("chain killswitch", "chain guard"):
+            self.assertIn("ct mark 0x4a5e accept", text[text.index(chain) :])
+        plain = fw.build_ruleset(
+            fw.normalise(cfg(guard={"on": True, "iface": "tun0", "dns": True}))
+        )
+        self.assertNotIn("dnsredirect", plain)
+        self.assertNotIn("0x4a5e", plain)
+
+    def test_no_redirect_in_the_boot_rules_or_in_include_mode(self):
+        c = fw.normalise(
+            cfg(
+                guard={
+                    "on": True,
+                    "iface": "tun0",
+                    "dns": True,
+                    "redirect": ["10.8.0.1"],
+                }
+            )
+        )
+        self.assertNotIn("dnsredirect", fw.build_ruleset(c, boot=True))
+        inc = fw.normalise(
+            cfg(
+                guard={
+                    "on": True,
+                    "iface": "tun0",
+                    "dns": True,
+                    "redirect": ["10.8.0.1"],
+                },
+                split={"mode": "include", "cidrs": ["10.0.0.0/8"], "iface": "tun0"},
+            )
+        )
+        self.assertNotIn("dnsredirect", fw.build_ruleset(inc))
+
+    # ---- kill switch is checked and fails closed
+    def test_block_all_closes_everything_but_loopback_and_dhcp(self):
+        text = fw.block_all_ruleset()
+        self.assertIn("policy drop", text)
+        self.assertIn('oifname "lo" accept', text)
+        self.assertNotIn("daddr", text)
+
+    def test_a_kill_switch_that_fails_to_load_closes_the_computer(self):
+        c = fw.normalise(cfg())
+        loaded = []
+
+        def fake_nft(script):
+            loaded.append(script)
+            if len(loaded) == 1:
+                raise RuntimeError("nft: syntax error")
+
+        with patch.object(fw, "nft", side_effect=fake_nft):
+            with self.assertRaises(RuntimeError) as cm:
+                fw.load_ruleset(c)
+        self.assertIn("syntax error", str(cm.exception))
+        self.assertIn("blocked", str(cm.exception))
+        self.assertEqual(loaded[1], fw.block_all_ruleset())
+
+    def test_a_kill_switch_that_is_not_in_force_after_loading_is_an_error(self):
+        c = fw.normalise(cfg())
+        silent = type(
+            "P",
+            (),
+            {
+                "returncode": 0,
+                "stdout": "chain killswitch { policy accept; }",
+                "stderr": "",
+            },
+        )()
+        with patch.object(fw, "nft"), patch.object(fw, "sh", return_value=silent):
+            with self.assertRaises(RuntimeError) as cm:
+                fw.load_ruleset(c)
+        self.assertIn("not in force", str(cm.exception))
+
+    def test_without_a_kill_switch_a_failure_is_just_an_error(self):
+        c = fw.normalise(cfg(ks={"on": False}, guard={"on": True, "iface": "tun0"}))
+        calls = []
+        with patch.object(
+            fw,
+            "nft",
+            side_effect=lambda t: (
+                calls.append(t) or (_ for _ in ()).throw(RuntimeError("nft: bad"))
+            ),
+        ):
+            with self.assertRaises(RuntimeError):
+                fw.load_ruleset(c)
+        self.assertEqual(
+            len(calls), 1
+        )  # nothing was closed that the user did not ask to close
+
+    def test_connecting_is_refused_when_the_installed_helper_cannot_load_the_kill_switch(
+        self,
+    ):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+        ):
+            helper_file = Path(tmp) / "vpn-fw"
+            helper_file.write_text("")
+            prof = {
+                "uuid": "u1",
+                "name": "x",
+                "type": "openvpn",
+                "needsAuth": False,
+                "endpoint": "",
+            }
+
+            def broken_snapshot(s, force=False):
+                s["fwError"] = (
+                    "nft: syntax error. All traffic is blocked until this is fixed"
+                )
+                return [], {}, "", {}
+
+            ups = []
+            with (
+                patch.object(ctl, "HELPER", str(helper_file)),
+                patch.object(ctl, "scan_profiles", return_value=[prof]),
+                patch.object(ctl, "endpoint_ips", return_value=[]),
+                patch.object(ctl, "prepare_split", return_value=False),
+                patch.object(ctl, "scan_active", return_value={}),
+                patch.object(ctl, "snapshot", side_effect=broken_snapshot),
+                patch.object(ctl, "failure_lines", return_value=[]),
+                patch.object(
+                    ctl, "nm", side_effect=lambda *a, **k: ups.append(a) or ""
+                ),
+            ):
+                with self.assertRaises(RuntimeError) as cm:
+                    ctl.cmd_connect("u1")
+            self.assertIn("Not connecting without the kill switch", str(cm.exception))
+            self.assertEqual(ups, [])  # no tunnel was started
+
+    # ---- the generated rules are valid nftables
+    def test_every_generated_ruleset_passes_nft_check(self):
+        import shutil
+        import subprocess
+
+        if shutil.which("nft") is None:
+            self.skipTest("nft is not installed")
+        configs = [
+            cfg(
+                guard={
+                    "on": True,
+                    "iface": "tun0",
+                    "dns": True,
+                    "dns_servers": ["1.1.1.1"],
+                    "redirect": ["1.1.1.1"],
+                }
+            ),
+            cfg(
+                ks={"on": False},
+                guard={
+                    "on": True,
+                    "iface": "tun0",
+                    "dns": True,
+                    "redirect": ["10.8.0.1"],
+                },
+                split={
+                    "mode": "exclude",
+                    "cidrs": ["192.168.50.0/24"],
+                    "gw": "192.168.1.1",
+                    "dev": "eth0",
+                },
+            ),
+            cfg(
+                ks={"on": True, "iface": "tun0", "dns": True},
+                split={
+                    "mode": "exclude",
+                    "cidrs": ["192.168.50.0/24"],
+                    "gw": "192.168.1.1",
+                    "dev": "eth0",
+                },
+                guard={"on": True, "iface": "tun0", "dns": True},
+            ),
+            cfg(ks={"on": False}, guard={"on": True, "iface": "tun0", "v6": True}),
+        ]
+        scripts = [fw.build_ruleset(fw.normalise(c)) for c in configs] + [
+            fw.block_all_ruleset()
+        ]
+        for script in scripts:
+            with tempfile.NamedTemporaryFile("w", suffix=".nft") as f:
+                f.write(script)
+                f.flush()
+                p = subprocess.run(
+                    ["nft", "-c", "-f", f.name], capture_output=True, text=True
+                )
+            if p.returncode != 0 and "Operation not permitted" in p.stderr:
+                self.skipTest("nft cannot check rules without privileges here")
+            self.assertEqual(p.returncode, 0, p.stderr + script)
+
+    # ---- the leak test
+    def leak_env(
+        self,
+        forced=("", "refused"),
+        v6=("", "unreachable"),
+        side=(),
+        names=(0, "93.184.216.34 example.com\n", ""),
+        plain=("198.51.100.9", ""),
+        tunnel=("198.51.100.9", ""),
+        routes="tun0",
+        ip6=False,
+    ):
+        def fake_trace(family, dev=None):
+            if family == 6:
+                return v6
+            return tunnel if dev == "tun0" else forced if dev == "eth0" else plain
+
+        up = {
+            "u1": {
+                "iface": "tun0",
+                "state": "connected",
+                "ip6": ip6,
+                "dns": ["10.8.0.1"],
+            }
+        }
+        return [
+            patch.object(ctl, "scan_active", return_value=up),
+            patch.object(ctl, "physical_default", return_value=("192.168.1.1", "eth0")),
+            patch.object(ctl, "trace_ip", side_effect=fake_trace),
+            patch.object(ctl, "route_dev", return_value=routes),
+            patch.object(ctl, "dns_a", return_value=list(side)),
+            patch.object(ctl, "run", return_value=names),
+        ]
+
+    def run_leaktest(self, **kw):
+        patches = self.leak_env(**kw)
+        for p in patches:
+            p.start()
+        try:
+            return ctl.cmd_leaktest()
+        finally:
+            for p in patches:
+                p.stop()
+
+    def test_leaktest_passes_when_everything_goes_through_the_tunnel(self):
+        got = self.run_leaktest()
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(len(got["checks"]), 6)
+
+    def test_leaktest_catches_a_route_that_misses_the_tunnel(self):
+        got = self.run_leaktest(routes="eth0")
+        self.assertFalse(got["ok"])
+        self.assertFalse(got["checks"][0]["ok"])
+
+    def test_leaktest_catches_a_connection_that_can_bypass_the_tunnel(self):
+        got = self.run_leaktest(forced=("203.0.113.99", ""))
+        bad = [c for c in got["checks"] if not c["ok"]]
+        self.assertEqual(len(bad), 1)
+        self.assertIn("203.0.113.99", bad[0]["detail"])
+
+    def test_leaktest_catches_the_normal_exit_not_being_the_tunnel(self):
+        got = self.run_leaktest(plain=("203.0.113.99", ""))
+        self.assertFalse(got["ok"])
+
+    def test_leaktest_catches_dns_leaving_through_the_physical_interface(self):
+        got = self.run_leaktest(side=["93.184.216.34"])
+        bad = [c["name"] for c in got["checks"] if not c["ok"]]
+        self.assertEqual(bad, ["DNS cannot leave through eth0"])
+
+    def test_leaktest_catches_dead_dns(self):
+        got = self.run_leaktest(names=(2, "", ""))
+        self.assertEqual(
+            [c["name"] for c in got["checks"] if not c["ok"]], ["Names can be resolved"]
+        )
+
+    def test_leaktest_catches_ipv6_bypassing_a_tunnel_without_ipv6(self):
+        got = self.run_leaktest(v6=("2001:db8::5", ""))
+        self.assertFalse(got["ok"])
+        self.assertIn(
+            "2001:db8::5", [c for c in got["checks"] if not c["ok"]][0]["detail"]
+        )
+
+    def test_leaktest_needs_a_connection(self):
+        with patch.object(ctl, "scan_active", return_value={}):
+            with self.assertRaises(RuntimeError):
+                ctl.cmd_leaktest()
 
 
 if __name__ == "__main__":

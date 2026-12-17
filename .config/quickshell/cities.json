@@ -1,6 +1,5 @@
 {
     "cities": [
-        "Asia/Tehran|Mashhad",
         "America/New_York|New York",
         "Asia/Dubai|Dubai",
         "Asia/Tokyo|Tokyo"
@@ -10,5 +9,5 @@
     "showGregorianHolidays": true,
     "showJalaliCalendar": true,
     "showJalaliHolidays": true,
-    "weatherCity": "Asia/Tehran|Mashhad"
+    "weatherCity": "Europe/Warsaw|Warsaw"
 }

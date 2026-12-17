@@ -224,7 +224,24 @@ fi
 
 # Log in with the browser's cookies (age limits, private or members-only media)
 cookie_args=()
-[ -n "$browser" ] && cookie_args=(--cookies-from-browser "$browser")
+cookie_missing=""
+if [ -n "$browser" ]; then
+    # <browser> is the player's identity (dbus name|desktop entry|name). The
+    # helper finds the process that owns it and the profile that process has
+    # open, so any Firefox- or Chromium-based browser works.
+    cookie_out="$(python3 -I "$script_dir/cookie-spec.py" "$browser" 2>/dev/null)"
+    cookie_spec="${cookie_out%%$'\t'*}"
+    cookie_note="${cookie_out#*$'\t'}"
+    if [ -n "$cookie_spec" ]; then
+        echo "QSPHASE|Using the browser login: $cookie_note"
+        cookie_args=(--cookies-from-browser "$cookie_spec")
+        browser="${cookie_spec%%:*}"
+    else
+        echo "QSPHASE|No browser login used: ${cookie_note:-no browser found}"
+        cookie_missing="$cookie_note"
+        browser=""
+    fi
+fi
 args+=("${cookie_args[@]}")
 
 if [ "$kind" = "video" ]; then
@@ -389,18 +406,22 @@ elif ! started; then
             resolve_error="X did not give up this video: yt-dlp could not read the browser's login ($real). Close the browser or use Firefox, then try again."
         elif [[ "$real" == *"age"* || "$real" == *"nsfw"* || "$real" == *"sensitive"* || "$real" == *"adult"* || "$real" == *"protected"* || "$real" == *"log in"* || "$real" == *"login"* || "$real" == *"authorized"* || "$real" == *"cookies"* ]]; then
             if [ -z "$browser" ]; then
-                resolve_error="X did not give up this video: it needs a logged-in account. Turn on \"Use browser login\" in the download sheet (and be logged in to X in that browser), then try again. yt-dlp said: $real"
+                if [ -n "$cookie_missing" ]; then
+                    resolve_error="X did not give up this video: it needs a logged-in account, and no browser login could be used ($cookie_missing). Play it in a browser that is running and logged in to X, then try again. yt-dlp said: $real"
+                else
+                    resolve_error="X did not give up this video: it needs a logged-in account. Turn on \"Use browser login\" in the download sheet (and be logged in to X in that browser), then try again. yt-dlp said: $real"
+                fi
             else
-                resolve_error="X did not give up this video even with the $browser login. Check you are logged in to X in $browser and that your X account allows sensitive media (Settings > Privacy and safety > Content you see). yt-dlp said: $real"
+                resolve_error="X did not give up this video even with the browser login ($cookie_spec). Check you are logged in to X in that browser profile and that your X account allows sensitive media (Settings > Privacy and safety > Content you see). yt-dlp said: $real"
             fi
         elif [[ "$real" == *"no video could be found"* ]]; then
             # yt-dlp finds no video attached to this exact post. Usually the
             # video sits in a quoted or replied-to post, the post only has an
             # image or link card, or X hides the media from logged-out visitors.
             if [ -z "$browser" ]; then
-                resolve_error="X did not give up a video for this post. It may have no video (only an image or link), the video may belong to a quoted or replied-to post (open that one and download from there), or X may hide it from visitors who are not logged in: turn on \"Use browser login\" in the download sheet and try again. yt-dlp said: $real"
+                resolve_error="X did not give up a video for this post${cookie_missing:+ (no browser login could be used: $cookie_missing)}. It may have no video (only an image or link), the video may belong to a quoted or replied-to post (open that one and download from there), or X may hide it from visitors who are not logged in: turn on \"Use browser login\" in the download sheet and try again. yt-dlp said: $real"
             else
-                resolve_error="X did not give up a video for this post even with the $browser login. It may have no video, or the video may belong to a quoted or replied-to post (open that one and download from there). If it should have one, update yt-dlp (yt-dlp -U, or your package manager). yt-dlp said: $real"
+                resolve_error="X did not give up a video for this post even with the browser login ($cookie_spec). It may have no video, or the video may belong to a quoted or replied-to post (open that one and download from there). If it should have one, update yt-dlp (yt-dlp -U, or your package manager). yt-dlp said: $real"
             fi
         elif [ -n "$real" ]; then
             resolve_error="X did not give up this video. yt-dlp said: $real"
