@@ -18,7 +18,8 @@ PanelWindow {
     id: root
 
     // "weather", "calendar", "clock", "media", "monitor", "system",
-    // "bluetooth", "power", "reminder", "notification", or "" to close.
+    // "bluetooth", "power", "reminder", "notes", "feeds", "notification",
+    // or "" to close.
     property string target: ""
     property bool fullscreenActive: false
 
@@ -66,7 +67,9 @@ PanelWindow {
     readonly property bool holdOpen: open && (shown === "reminder" && reminderCard.typing
         || shown === "network" && networkCard.typing
         || shown === "scheduler" && schedulerCard.typing
-        || shown === "vpn" && vpnCard.typing)
+        || shown === "vpn" && vpnCard.typing
+        || shown === "notes" && notesCard.typing
+        || shown === "feeds" && feedsCard.typing)
     // Bluetooth's device context menu is a separate native PopupWindow, so
     // hovering it does not count as hovering this window. Keep the shared
     // popup alive for as long as that menu is open.
@@ -153,6 +156,8 @@ PanelWindow {
     readonly property int powerWidth: 392
     readonly property int utilityWidth: 340
     readonly property int schedulerWidth: 424
+    readonly property int notesWidth: 380
+    readonly property int feedsWidth: 400
 
     // Every popup has its own horizontal anchor, expressed as an X coordinate
     // in the screen-sized host window. Anchors are supplied by Bar.qml from
@@ -163,6 +168,8 @@ PanelWindow {
     property real clockAnchorX: 0
     property real mediaAnchorX: 0
     property real reminderAnchorX: 0
+    property real notesAnchorX: 0
+    property real feedsAnchorX: 0
     property real notificationAnchorX: 0
     property real monitorAnchorX: 0
     property real systemAnchorX: 0
@@ -182,6 +189,8 @@ PanelWindow {
             : name === "bluetooth" ? bluetoothWidth
             : name === "power" ? powerWidth
             : name === "scheduler" ? schedulerWidth
+            : name === "notes" ? notesWidth
+            : name === "feeds" ? feedsWidth
             : name === "reminder" || name === "notification" ? utilityWidth
             : cardWidth
     }
@@ -194,6 +203,8 @@ PanelWindow {
             : name === "clock" ? clockAnchorX
             : name === "media" ? mediaAnchorX
             : name === "reminder" ? reminderAnchorX
+            : name === "notes" ? notesAnchorX
+            : name === "feeds" ? feedsAnchorX
             : name === "notification" ? notificationAnchorX
             : name === "monitor" ? monitorAnchorX
             : name === "system" ? systemAnchorX
@@ -219,6 +230,8 @@ PanelWindow {
         : shown === "bluetooth" ? bluetoothCard.implicitHeight
         : shown === "power" ? powerCard.implicitHeight
         : shown === "reminder" ? reminderCard.implicitHeight
+        : shown === "notes" ? notesCard.implicitHeight
+        : shown === "feeds" ? feedsCard.implicitHeight
         : shown === "notification" ? notificationCard.implicitHeight
         : shown === "scheduler" ? schedulerCard.implicitHeight
         : weather.implicitHeight)
@@ -263,6 +276,10 @@ PanelWindow {
             powerCard.reset()
         else if (name === "reminder")
             reminderCard.reset()
+        else if (name === "notes")
+            notesCard.reset()
+        else if (name === "feeds")
+            feedsCard.reset()
         else if (name === "notification")
             notificationCard.reset()
         else if (name === "scheduler")
@@ -287,7 +304,8 @@ PanelWindow {
         calendar.implicitHeight, worldClock.implicitHeight,
         Math.max(media.implicitHeight, media.libraryHeight), monitorCard.windowHeight,
         systemCard.implicitHeight, bluetoothCard.windowHeight,
-        powerCard.windowHeight, reminderCard.windowHeight,
+        powerCard.windowHeight, reminderCard.windowHeight, notesCard.implicitHeight,
+        feedsCard.implicitHeight,
         notificationCard.implicitHeight, networkCard.implicitHeight,
         schedulerCard.implicitHeight, vpnCard.implicitHeight)) + 10
 
@@ -330,7 +348,8 @@ PanelWindow {
     // The reminder card needs it for its text boxes too, again only on click.
     WlrLayershell.keyboardFocus: open && (worldClock.editing >= 0 || weather.choosing || media.searching
         || powerCard.editing || shown === "reminder" || shown === "network"
-        || shown === "scheduler" || shown === "vpn")
+        || shown === "scheduler" || shown === "vpn" || shown === "notes"
+        || shown === "feeds")
         ? WlrKeyboardFocus.OnDemand
         : WlrKeyboardFocus.None
 
@@ -602,6 +621,45 @@ PanelWindow {
             }
 
             // Escape, Cancel, the close button and adding a reminder.
+            onCloseRequested: root.dismiss()
+        }
+
+        NotesCard {
+            id: notesCard
+            z: root.shown === "notes" ? 2 : 0
+            width: root.notesWidth
+            height: implicitHeight
+
+            color: "transparent"
+            border.width: 0
+
+            active: root.open && root.shown === "notes"
+            opacity: root.shown === "notes" ? 1 : 0
+            visible: opacity > 0.01
+
+            Behavior on opacity {
+                NumberAnimation { duration: 220; easing.type: Easing.InOutQuad }
+            }
+
+            onCloseRequested: root.dismiss()
+        }
+
+        FeedCard {
+            id: feedsCard
+            z: root.shown === "feeds" ? 2 : 0
+            width: root.feedsWidth
+
+            color: "transparent"
+            border.width: 0
+
+            active: root.open && root.shown === "feeds"
+            opacity: root.shown === "feeds" ? 1 : 0
+            visible: opacity > 0.01
+
+            Behavior on opacity {
+                NumberAnimation { duration: 220; easing.type: Easing.InOutQuad }
+            }
+
             onCloseRequested: root.dismiss()
         }
 

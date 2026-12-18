@@ -1,0 +1,432 @@
+"""Tests for rss-ctl.py against a small local web server."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import tempfile
+import threading
+import time
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+
+def load(name, file):
+    path = Path(__file__).resolve().parents[1] / file
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+rss = load("rss_ctl", "rss-ctl.py")
+
+PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00" * 40)
+
+RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>
+<title>Example &amp; News</title><link>{base}/</link>
+<item><title>First &lt;b&gt;post&lt;/b&gt; &amp;amp; more</title><link>/a</link>
+<guid>a-1</guid><pubDate>Mon, 02 Jan 2023 10:00:00 GMT</pubDate></item>
+<item><title>خبر فارسی</title><link>{base}/b</link><guid>b-1</guid>
+<dc:date>2023-01-03T10:00:00Z</dc:date></item>
+<item><title>No guid, no date</title><link>{base}/c</link></item>
+</channel></rss>"""
+
+ATOM = """<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom Blog</title>
+<link rel="self" href="{base}/atom.xml"/><link rel="alternate" href="{base}/"/>
+<entry><title>Entry one</title><id>urn:1</id>
+<link rel="alternate" href="{base}/e1"/><updated>2023-02-01T08:00:00+02:00</updated></entry>
+<entry><title>עברית</title><id>urn:2</id><link href="{base}/e2"/>
+<published>2023-02-02T08:00:00Z</published></entry></feed>"""
+
+RDF = """<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+ xmlns="http://purl.org/rss/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel><title>RDF Feed</title><link>{base}/</link></channel>
+<item><title>RDF item</title><link>{base}/r1</link><dc:date>2023-03-01T00:00:00Z</dc:date></item>
+</rdf:RDF>"""
+
+PAGE = """<html><head>
+<link rel="icon" type="image/png" sizes="32x32" href="/icon.png">
+<link rel="alternate" type="application/rss+xml" href="/rss.xml"></head></html>"""
+
+ARTICLE_PAGE = """<html><head><title>Readable Paper | Example</title></head><body>
+<nav>Navigation should not appear</nav>
+<main><article><h1>Readable Paper</h1>
+<p>This is the first paragraph of the research paper. It contains enough text to
+show that the article extraction keeps the main content rather than page chrome.</p>
+<p>This second paragraph should be preserved as a separate paragraph inside the
+feed reader, with the original wording and punctuation intact.</p></article></main>
+<aside>Related stories should not appear</aside><footer>Footer should not appear</footer>
+<script>secretPageCode()</script></body></html>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    hits = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        base = "http://127.0.0.1:%d" % self.server.server_port
+        Handler.hits.append((self.path, self.headers.get("If-None-Match")))
+        routes = {
+            "/rss.xml": ("application/rss+xml", RSS.format(base=base).encode()),
+            "/atom.xml": ("application/atom+xml", ATOM.format(base=base).encode()),
+            "/rdf.xml": ("application/rdf+xml", RDF.format(base=base).encode()),
+            "/": ("text/html", PAGE.encode()),
+            "/a": ("text/html", ARTICLE_PAGE.encode()),
+            "/paper.pdf": ("application/pdf", b"%PDF-1.7 placeholder bytes"),
+            "/icon.png": ("image/png", PNG),
+            "/broken.xml": ("text/xml", b"<rss><channel>"),
+            "/big": ("text/xml", b"x" * (rss.MAX_BYTES + 10)),
+        }
+        if self.path == "/etag.xml":
+            if self.headers.get("If-None-Match") == '"v1"':
+                self.send_response(304)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("ETag", '"v1"')
+            self.send_header("Content-Type", "application/rss+xml")
+            self.end_headers()
+            self.wfile.write(RSS.format(base=base).encode())
+            return
+        if self.path == "/redirect-file":
+            self.send_response(302)
+            self.send_header("Location", "file:///etc/passwd")
+            self.end_headers()
+            return
+        if self.path not in routes:
+            self.send_response(404)
+            self.end_headers()
+            return
+        kind, body = routes[self.path]
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base = "http://127.0.0.1:%d" % cls.server.server_port
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        rss.STATE_DIR = root / "state"
+        rss.STORE = rss.STATE_DIR / "feeds.json"
+        rss.LOCK = rss.STATE_DIR / "feeds.lock"
+        rss.CACHE_DIR = root / "icons"
+        Handler.hits.clear()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_cmd(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = rss.main(list(argv))
+        data = json.loads(out.getvalue())
+        return code, data
+
+    def ok(self, *argv):
+        code, data = self.run_cmd(*argv)
+        self.assertEqual(code, 0, data)
+        self.assertTrue(data["ok"], data)
+        return data
+
+
+class ParseTests(unittest.TestCase):
+    def test_rss_entities_dates_and_relative_links(self):
+        title, site, posts = rss.parse_feed(
+            RSS.format(base="http://x.test").encode(), "http://x.test/rss.xml")
+        self.assertEqual(title, "Example & News")
+        self.assertEqual(site, "http://x.test/")
+        self.assertEqual(posts[0]["title"], "First post & more")
+        self.assertEqual(posts[0]["link"], "http://x.test/a")
+        self.assertEqual(posts[0]["date"], 1672653600000)
+        self.assertEqual(posts[1]["date"], 1672740000000)
+        self.assertEqual(posts[2]["guid"], "http://x.test/c")
+        self.assertEqual(posts[2]["date"], 0)
+
+    def test_atom_prefers_alternate_and_handles_offsets(self):
+        title, site, posts = rss.parse_feed(
+            ATOM.format(base="http://x.test").encode(), "http://x.test/atom.xml")
+        self.assertEqual(title, "Atom Blog")
+        self.assertEqual(site, "http://x.test/")
+        self.assertEqual(posts[0]["link"], "http://x.test/e1")
+        self.assertEqual(posts[0]["date"], 1675231200000)
+        self.assertEqual(posts[1]["link"], "http://x.test/e2")
+
+    def test_rdf(self):
+        title, _, posts = rss.parse_feed(
+            RDF.format(base="http://x.test").encode(), "http://x.test/rdf.xml")
+        self.assertEqual((title, len(posts)), ("RDF Feed", 1))
+
+    def test_rejects_non_feeds(self):
+        with self.assertRaises(rss.FeedError):
+            rss.parse_feed(b"<html><body/></html>", "http://x.test")
+        with self.assertRaises(rss.FeedError):
+            rss.parse_feed(b"<rss><channel>", "http://x.test")
+
+    def test_javascript_links_are_dropped(self):
+        xml = b"<rss><channel><item><title>t</title><link>javascript:alert(1)</link></item></channel></rss>"
+        _, _, posts = rss.parse_feed(xml, "http://x.test/")
+        self.assertEqual(posts[0]["link"], "")
+
+    def test_article_extractor_prefers_main_content_and_skips_page_chrome(self):
+        parser = rss.ArticleTextExtractor()
+        parser.feed(ARTICLE_PAGE)
+        parser.close()
+        self.assertEqual(parser.title, "Readable Paper | Example")
+        self.assertIn("first paragraph of the research paper", parser.text)
+        self.assertIn("second paragraph should be preserved", parser.text)
+        for excluded in ("Navigation", "Related stories", "Footer", "secretPageCode"):
+            self.assertNotIn(excluded, parser.text)
+
+
+class StoreTests(Base):
+    def test_article_command_returns_readable_content_for_a_saved_post(self):
+        state = self.ok("add-feed", self.base + "/rss.xml")
+        post = next(p for p in state["posts"] if p["link"].endswith("/a"))
+        article = self.ok("article", post["id"])
+        self.assertEqual(article["id"], post["id"])
+        self.assertEqual(article["title"], "Readable Paper | Example")
+        self.assertEqual(article["url"], self.base + "/a")
+        self.assertIn("first paragraph of the research paper", article["content"])
+        self.assertNotIn("Navigation", article["content"])
+
+    def test_article_command_rejects_unknown_post_ids(self):
+        code, result = self.run_cmd("article", "missing-post")
+        self.assertEqual(code, 1)
+        self.assertEqual(result["id"], "missing-post")
+        self.assertIn("no longer available", result["error"])
+
+    def test_article_command_extracts_text_from_pdf_papers_when_poppler_is_available(self):
+        state = self.ok("add-feed", self.base + "/rss.xml")
+        post = state["posts"][0]
+        store = rss.load()
+        saved = next(p for p in store["posts"] if p["id"] == post["id"])
+        saved["link"] = self.base + "/paper.pdf"
+        rss.save(store)
+        with mock.patch.object(rss.shutil, "which", return_value="/usr/bin/pdftotext"), \
+             mock.patch.object(rss.subprocess, "run", return_value=SimpleNamespace(
+                 returncode=0, stdout=b"Extracted paper body with enough readable text to display in the reader.",
+                 stderr=b"")):
+            article = self.ok("article", post["id"])
+        self.assertIn("Extracted paper body", article["content"])
+
+    def test_add_feed_by_page_discovers_feed_and_icon(self):
+        data = self.ok("add-feed", self.base + "/")
+        feed = data["feeds"][0]
+        self.assertEqual(feed["title"], "Example & News")
+        self.assertTrue(feed["url"].endswith("/rss.xml"))
+        self.assertTrue(feed["icon"].endswith(".png"))
+        self.assertTrue(Path(feed["icon"]).exists())
+        self.assertEqual(len(data["posts"]), 3)
+        self.assertTrue(all(not p["read"] for p in data["posts"]))
+
+    def test_duplicate_and_bad_addresses(self):
+        self.ok("add-feed", self.base + "/rss.xml")
+        code, data = self.run_cmd("add-feed", self.base + "/rss.xml")
+        self.assertEqual((code, data["error"]), (1, "That feed is already added"))
+        for bad, why in (("file:///etc/passwd", "not a web address"),
+                         (self.base + "/missing", "HTTP 404"),
+                         (self.base + "/broken.xml", "Not a valid feed")):
+            code, data = self.run_cmd("add-feed", bad)
+            self.assertEqual(code, 1)
+            self.assertIn(why.lower(), data["error"].lower())
+
+    def test_redirect_to_file_is_refused(self):
+        code, data = self.run_cmd("add-feed", self.base + "/redirect-file")
+        self.assertEqual(code, 1)
+
+    def test_oversized_feed_is_refused(self):
+        code, data = self.run_cmd("add-feed", self.base + "/big")
+        self.assertEqual((code, data["error"]), (1, "The feed is too large"))
+
+    def test_posts_sorted_newest_first_with_stable_ids(self):
+        self.ok("add-feed", self.base + "/rss.xml")
+        first = self.ok("refresh")
+        again = self.ok("refresh")
+        self.assertEqual([p["id"] for p in first["posts"]], [p["id"] for p in again["posts"]])
+        self.assertEqual(len(again["posts"]), 3)
+        dates = [p["date"] for p in again["posts"]]
+        self.assertEqual(dates, sorted(dates, reverse=True))
+
+    def test_read_state_survives_refresh(self):
+        data = self.ok("add-feed", self.base + "/rss.xml")
+        pid = data["posts"][0]["id"]
+        data = self.ok("read", pid)
+        self.assertTrue(next(p for p in data["posts"] if p["id"] == pid)["read"])
+        data = self.ok("refresh")
+        self.assertTrue(next(p for p in data["posts"] if p["id"] == pid)["read"])
+        data = self.ok("unread", pid)
+        self.assertFalse(next(p for p in data["posts"] if p["id"] == pid)["read"])
+
+    def test_conditional_get_uses_etag(self):
+        self.ok("add-feed", self.base + "/etag.xml")
+        Handler.hits.clear()
+        data = self.ok("refresh")
+        self.assertIn(("/etag.xml", '"v1"'), Handler.hits)
+        self.assertEqual(len(data["posts"]), 3)
+        self.assertEqual(data["feeds"][0]["error"], "")
+
+    def test_failed_feed_keeps_posts_and_shows_error(self):
+        data = self.ok("add-feed", self.base + "/rss.xml")
+        store = rss.load()
+        store["feeds"][0]["url"] = self.base + "/missing"
+        rss.save(store)
+        data = self.ok("refresh")
+        self.assertEqual(data["feeds"][0]["error"], "HTTP 404")
+        self.assertEqual(len(data["posts"]), 3)
+
+    def test_per_feed_limit_drops_oldest(self):
+        self.ok("add-feed", self.base + "/rss.xml")
+        self.ok("set", "maxPerFeed", "10")
+        store = rss.load()
+        feed = store["feeds"][0]
+        rss.merge_posts(store, feed, [
+            {"guid": "g%d" % i, "title": "t%d" % i, "link": "", "date": 1000 + i}
+            for i in range(20)], rss.now_ms())
+        self.assertEqual(len(store["posts"]), 10)
+
+    def test_remove_feed_removes_posts_and_icon(self):
+        data = self.ok("add-feed", self.base + "/")
+        icon = Path(data["feeds"][0]["icon"])
+        data = self.ok("remove-feed", data["feeds"][0]["id"])
+        self.assertEqual((data["feeds"], data["posts"]), ([], []))
+        self.assertFalse(icon.exists())
+
+
+class GroupTests(Base):
+    def test_groups_filtering_and_read_all_scopes(self):
+        self.ok("add-group", "News")
+        data = self.ok("add-group", "فارسی")
+        news, fa = data["groups"]
+        self.assertEqual(fa["name"], "فارسی")
+        a = self.ok("add-feed", self.base + "/rss.xml", news["id"])["feeds"][0]
+        b = self.ok("add-feed", self.base + "/atom.xml")["feeds"][1]
+        self.assertEqual((a["group"], b["group"]), (news["id"], ""))
+
+        data = self.ok("read-all", "group:" + news["id"])
+        read = {p["feed"]: p["read"] for p in data["posts"]}
+        self.assertTrue(read[a["id"]])
+        self.assertFalse(read[b["id"]])
+        data = self.ok("read-all", "none")
+        self.assertTrue(all(p["read"] for p in data["posts"]))
+        self.ok("unread", data["posts"][0]["id"])
+        data = self.ok("read-all", "all")
+        self.assertTrue(all(p["read"] for p in data["posts"]))
+
+    def test_move_rename_and_delete_group_keeps_feeds(self):
+        gid = self.ok("add-group", "Tech")["groups"][0]["id"]
+        fid = self.ok("add-feed", self.base + "/rss.xml")["feeds"][0]["id"]
+        data = self.ok("move-feed", fid, gid)
+        self.assertEqual(data["feeds"][0]["group"], gid)
+        data = self.ok("rename-group", gid, "Technology")
+        self.assertEqual(data["groups"][0]["name"], "Technology")
+        data = self.ok("remove-group", gid)
+        self.assertEqual((data["groups"], data["feeds"][0]["group"]), ([], ""))
+        code, data = self.run_cmd("move-feed", fid, "nope")
+        self.assertEqual(code, 1)
+
+    def test_group_names_are_unique_and_required(self):
+        self.ok("add-group", "News")
+        self.assertEqual(self.run_cmd("add-group", "news")[0], 1)
+        self.assertEqual(self.run_cmd("add-group", "   ")[0], 1)
+
+    def test_custom_feed_title_is_kept_on_refresh(self):
+        fid = self.ok("add-feed", self.base + "/rss.xml")["feeds"][0]["id"]
+        self.ok("rename-feed", fid, "My name")
+        self.assertEqual(self.ok("refresh")["feeds"][0]["title"], "My name")
+        self.ok("rename-feed", fid, "")
+        self.assertEqual(self.ok("refresh")["feeds"][0]["title"], "Example & News")
+
+    def test_last_group_resets_when_group_removed(self):
+        gid = self.ok("add-group", "A")["groups"][0]["id"]
+        self.ok("set", "lastGroup", gid)
+        data = self.ok("remove-group", gid)
+        self.assertEqual(data["settings"]["lastGroup"], "")
+
+
+class AutoReadTests(Base):
+    def seed(self, hours_old):
+        self.ok("add-feed", self.base + "/rss.xml")
+        store = rss.load()
+        for i, post in enumerate(store["posts"]):
+            post["seen"] = rss.now_ms() - int(hours_old[i] * 3600 * 1000)
+        rss.save(store)
+
+    def test_old_unread_posts_are_marked_read(self):
+        self.seed([1, 30, 80])
+        data = self.ok("set", "autoReadHours", "24")
+        flags = sorted((p["seen"], p["read"]) for p in data["posts"])
+        self.assertEqual([r for _, r in flags], [True, True, False])
+
+    def test_off_by_default_and_with_zero(self):
+        self.seed([500, 500, 500])
+        self.assertTrue(all(not p["read"] for p in self.ok("sweep")["posts"]))
+        self.ok("set", "autoReadHours", "24")
+        self.assertTrue(all(p["read"] for p in self.ok("sweep")["posts"]))
+        self.ok("set", "autoReadHours", "0")
+
+    def test_state_command_also_sweeps(self):
+        self.seed([100, 100, 100])
+        self.ok("set", "autoReadHours", "48")
+        store = rss.load()
+        for post in store["posts"]:
+            post["read"] = False
+            post["seen"] = rss.now_ms() - 50 * 3600 * 1000
+        rss.save(store)
+        self.assertTrue(all(p["read"] for p in self.ok("state")["posts"]))
+
+    def test_marking_unread_restarts_the_clock(self):
+        self.seed([100, 100, 100])
+        self.ok("set", "autoReadHours", "48")
+        pid = self.ok("state")["posts"][0]["id"]
+        data = self.ok("unread", pid)
+        self.assertFalse(next(p for p in data["posts"] if p["id"] == pid)["read"])
+
+    def test_new_posts_are_not_swept_immediately(self):
+        self.ok("set", "autoReadHours", "1")
+        data = self.ok("add-feed", self.base + "/rss.xml")
+        self.assertTrue(all(not p["read"] for p in data["posts"]))
+
+
+class SettingsTests(Base):
+    def test_limits_booleans_and_unknown_keys(self):
+        self.assertEqual(self.ok("set", "refreshMinutes", "1")["settings"]["refreshMinutes"], 5)
+        self.assertEqual(self.ok("set", "autoReadHours", "-5")["settings"]["autoReadHours"], 0)
+        self.assertEqual(self.ok("set", "refreshMinutes", "abc")["settings"]["refreshMinutes"], 5)
+        self.assertTrue(self.ok("set", "unreadOnly", "true")["settings"]["unreadOnly"])
+        self.assertFalse(self.ok("set", "unreadOnly", "false")["settings"]["unreadOnly"])
+        self.assertEqual(self.run_cmd("set", "nope", "1")[0], 1)
+        self.assertEqual(self.run_cmd("bogus")[0], 1)
+        self.assertEqual(self.run_cmd("read")[0], 1)
+
+    def test_corrupt_store_is_replaced_not_fatal(self):
+        rss.STATE_DIR.mkdir(parents=True)
+        rss.STORE.write_text("{not json")
+        self.assertEqual(self.ok("state")["feeds"], [])
+        rss.STORE.write_text(json.dumps({"feeds": "x", "posts": [1, {"id": "p"}]}))
+        self.assertEqual(self.ok("state")["feeds"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

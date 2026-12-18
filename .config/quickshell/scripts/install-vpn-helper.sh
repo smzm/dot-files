@@ -47,7 +47,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     exit 0
 fi
 
-command -v nft >/dev/null 2>&1 || echo "Warning: nftables (nft) is not installed. Install it for the kill switch." >&2
+command -v nft >/dev/null 2>&1 || { echo "nftables (nft) is required for the kill switch and proxy leak protection." >&2; exit 1; }
 command -v ip  >/dev/null 2>&1 || { echo "iproute2 (ip) is required." >&2; exit 1; }
 
 install -d -m 755 -o root -g root /usr/local/lib/quickshell

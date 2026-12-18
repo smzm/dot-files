@@ -7,6 +7,10 @@ connections (nm-applet shows them too).
 
     sudo pacman -S networkmanager-openvpn nftables curl iproute2 wl-clipboard zenity
 
+Proxy profiles also need sing-box. Install it separately when you use that feature:
+
+    sudo pacman -S sing-box
+
 - `networkmanager-openvpn`: only for OpenVPN. WireGuard is built into NetworkManager.
 - `nftables`: the kill switch.
 - `zenity` (or `kdialog`): the Browse button in the import panel. Optional, you can type the path instead.
@@ -71,7 +75,86 @@ networks, sites and apps you put on the Split page. What enforces this:
   nftables refuses as a chain name, which made the whole firewall load fail while an app was
   on the Split page.
 
-## Leak protection (helper version 4)
+## System-wide proxy profiles (helper version 10)
+
+The Server section can save a SOCKS5 or HTTPS CONNECT proxy alongside the
+NetworkManager VPN profiles. Press Connect on a proxy profile to route traffic
+through a local dual-stack sing-box TUN (`qsproxy0`). With Split mode Off, this
+is a full-system proxy: ordinary applications, command-line tools and DNS use
+the proxy. Existing Split network/site rules and per-application bypass/force
+rules retain their selected semantics.
+
+The root-owned `vpn-fw.py` helper remains the sole authority for nftables,
+policy routing and application routing. It arms the blocking policy before
+starting sing-box, installs routes through the TUN, pins the proxy server
+connection to the physical interface selected by `ip route get`, and verifies
+the resulting dual-stack TUN and policy rules. The proxy forces the kill switch
+on during hostname bootstrap, startup, operation and failure—even when the
+Shield setting is Off. A failed start does not fall back to the physical
+connection; the firewall remains in force until the proxy is recovered or
+explicitly disconnected.
+
+Install the current stable sing-box package for your distribution. The helper
+currently requires exactly sing-box **1.14.9** (the latest stable release
+verified for this implementation) and refuses an unverified version or a
+user-writable binary. On Arch Linux:
+
+    sudo pacman -S sing-box
+
+Other distributions should use the official sing-box package-manager
+instructions: <https://sing-box.sagernet.org/installation/package-manager/>.
+The executable must be root-owned and installed in a standard system path.
+Proxy profiles require the root firewall helper to be installed and updated
+from the Shield/Split page.
+
+Security and protocol details:
+
+- **HTTPS CONNECT** uses an HTTP CONNECT outbound wrapped in TLS. Certificate
+  verification is enabled, uses the system trust store and checks the configured
+  host name; the configuration never enables insecure certificate acceptance.
+  Stable sing-box 1.14.9 supports TCP through this outbound. UDP (including
+  QUIC) is not tunneled by this stable HTTP CONNECT implementation and is
+  blocked rather than sent directly. CONNECT-UDP support belongs to the newer
+  prerelease line and is deliberately not used here.
+- **SOCKS5** supports TCP and UDP ASSOCIATE when the upstream server supports it.
+  SOCKS5 itself does not encrypt the transport: proxy credentials are not
+  protected on the network by the SOCKS5 protocol. Use it only over a trusted
+  network or a separately protected path. For firewall containment, UDP relay
+  traffic is allowed only to the configured proxy server address; a server that
+  advertises a different relay address will have its UDP relay blocked (TCP
+  remains available).
+- Proxy host names are resolved before sing-box starts using certificate-
+  verified HTTPS DNS to a pinned Cloudflare DoH address. The bootstrap permits
+  only TCP/443 to that pinned IP, never uses the system resolver, and supports
+  an IPv6-only uplink. Once connected, system DNS and DNS-over-TLS are routed
+  into the TUN; sing-box's own DoH queries are explicitly detoured through the
+  proxy. If DNS cannot use the proxy, name resolution fails closed.
+- The proxy's upstream socket is bound to the selected physical interface and
+  the numeric proxy address has a host route on that interface, preventing the
+  proxy connection from re-entering its own TUN. There is no `direct` sing-box
+  outbound or direct fallback. Split-network and application bypass exceptions
+  are deliberate user policy, not fallback behavior.
+- User credentials are kept in a separate user-state secrets file with mode
+  `0600`; they are not stored in the regular VPN profile state or command-line
+  arguments. The helper's active sing-box configuration, process state and log
+  are root-only (`0600`) inside a root-only state directory (`0700`). Error
+  details are redacted before being shown in the UI.
+
+For a system-wide check, connect the proxy with Split mode Off and run:
+
+    python3 ~/.config/quickshell/scripts/vpn-ctl.py leaktest
+
+The test checks tunnel routes, matching public exit addresses, an attempted
+physical-interface bypass, DNS resolution, forced-physical DNS and IPv6. With
+Split mode set to include/exclude or with app bypasses active, direct traffic
+is intentional for the matching entries; review the split-specific routes and
+firewall policy rather than interpreting the full-tunnel exit-address checks
+as a failure. The automated test suite also covers proxy routing, bootstrap,
+DNS marking, split include/exclude, application marks and cleanup. The live
+network-namespace test still needs root, `nft`, `iproute2` and a Linux kernel
+that permits namespaces.
+
+## Leak protection
 
 The card installs the updated helper automatically after an app update (asking for
 administrator approval through the desktop dialog); the Update button in the helper
@@ -105,7 +188,7 @@ What versions 3 and 4 add:
   counts the packets that reach the "ISP" side. The control run without rules must leak, every protected run
   must show 0.
 
-## Rule lists (helper version 6)
+## Rule lists
 
 The Split page has a Rule lists tab. Add the address of a plain text list (for
 example a raw GitHub address); nothing is built in or added for you. A list can
@@ -173,6 +256,7 @@ in a terminal.
   because address databases often disagree about VPN servers. The answer is
   dropped when the tunnel is lost or remade and asked again every ten minutes.
 - Settings are saved in `~/.local/state/quickshell/vpn.json`.
+- **Start on boot** on the Shield page connects the last server that connected successfully when your Quickshell desktop session starts. It makes a bounded set of startup attempts even when Auto-reconnect is off; disabling Start on boot prevents the next session from starting a tunnel.
 - OpenVPN user name and password: the card asks once, the first time you
   connect, and keeps them in the NetworkManager profile (root-only file), so
   later connections and automatic reconnects need no typing. If the server

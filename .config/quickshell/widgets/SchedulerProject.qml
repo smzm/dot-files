@@ -43,6 +43,97 @@ Item {
         ? (module ? module.name : "") : (project ? project.name : "")
     readonly property string dayKey: controller ? controller.selectedDayKey : SchedulerUtils.keyForOffset(0)
 
+    // ---- hero transition ----
+    // When a timeline block is opened, the card flies a copy of the block to
+    // the element that stands for it on this page (a task row, or the summary
+    // card for a module or project). While it flies, that element is held
+    // invisible (`heroReveal` 0) and then revealed as the copy lands.
+    property string heroTask: ""
+    property bool heroSummary: false
+    property real heroReveal: 1
+
+    // The item that represents (kind, ref) on this page, scrolled into view, or
+    // null when this page has no such element.
+    function heroTarget(kind, ref) {
+        if (!ready)
+            return null
+        if (kind === "project")
+            return isModule ? null : summaryCard
+        if (kind === "module")
+            return (isModule && moduleId === ref) ? summaryCard : null
+        if (kind !== "task")
+            return null
+        listColumn.forceLayout()
+        for (let i = 0; i < taskRepeater.count; i++) {
+            const it = taskRepeater.itemAt(i)
+            if (!it || !it.taskData || it.taskData.id !== ref)
+                continue
+            const top = listColumn.y + it.y
+            const view = flick.height
+            const maxY = Math.max(0, flick.contentHeight - view)
+            const onScreen = top - flick.contentY >= 8 && top + it.height - flick.contentY <= view - 8
+            if (!onScreen)
+                flick.contentY = Math.max(0, Math.min(maxY, top - (view - it.height) / 2))
+            return it
+        }
+        return null
+    }
+
+    // How `item` (what heroTarget returned) looks and where each piece of text
+    // sits in it, so the card's copy can carry the words to their places while
+    // the box morphs. Coordinates are the item's own.
+    function heroStyle(kind, item) {
+        if (!item)
+            return null
+        const isTask = kind === "task"
+        const titleItem = isTask ? item.titleItem : summaryDesc
+        const subItem = isTask ? item.subItem : summaryMeta
+        function textOf(it, px, weight, strike) {
+            if (!it || String(it.text) === "")
+                return null
+            const p = it.mapToItem(item, 0, 0)
+            return { text: String(it.text), x: p.x, y: p.y, w: it.width, px: px,
+                     color: it.color, weight: weight, strike: strike }
+        }
+        if (isTask) {
+            return {
+                radius: 13,
+                c0: Theme.surface, c1: Theme.surface,
+                border: Theme.alpha(Theme.text, 0.06),
+                opacity: item.done ? 0.82 : 1,
+                bar: { x: 1, w: 2, top: 13, color: Theme.accent, on: item.scheduled },
+                title: textOf(titleItem, 12, Font.DemiBold, item.done),
+                sub: textOf(subItem, 10, Font.Normal, false),
+                lead: null, bell: null
+            }
+        }
+        return {
+            radius: 16,
+            c0: SchedulerUtils.colorAlpha(root.tint, 0.24),
+            c1: SchedulerUtils.colorAlpha(root.tint, 0.07),
+            border: SchedulerUtils.colorAlpha(root.tint, 0.38),
+            opacity: 1,
+            bar: { x: 1, w: 3, top: 6, color: SchedulerUtils.lighten(root.tint, 0.12), on: false },
+            title: textOf(titleItem, 10, Font.Normal, false),
+            sub: textOf(subItem, 10, Font.Normal, false),
+            lead: null, bell: null
+        }
+    }
+
+    function heroHold(kind, ref) {
+        heroReveal = 0
+        if (kind === "task")
+            heroTask = ref
+        else
+            heroSummary = true
+    }
+
+    function heroRelease() {
+        heroTask = ""
+        heroSummary = false
+        heroReveal = 1
+    }
+
     property string composerMode: ""
     property int composerDuration: 60
     property bool composerSubmitting: false
@@ -614,6 +705,10 @@ Item {
         id: taskCard
         property var taskData: null
 
+        // The two lines of text, for the hero transition (see heroStyle).
+        readonly property Item titleItem: taskTitleText
+        readonly property Item subItem: taskSubText
+
         readonly property bool hovered: taskHover.hovered
         readonly property bool done: taskData && taskData.status === "done"
         readonly property bool doing: taskData && taskData.status === "doing"
@@ -635,13 +730,14 @@ Item {
         border.width: 1
         border.color: picked ? SchedulerUtils.colorAlpha(root.tint, 0.7)
             : hovered ? SchedulerUtils.colorAlpha(root.tint, 0.4) : Theme.alpha(Theme.text, 0.06)
-        opacity: removing ? 0 : (done ? 0.82 : 1)
+        readonly property bool held: root.heroTask !== "" && !!taskData && taskData.id === root.heroTask
+        opacity: held ? root.heroReveal : (removing ? 0 : (done ? 0.82 : 1))
         scale: removing ? 0.96 : 1
         enabled: !removing
 
         Behavior on color { ColorAnimation { duration: 130 } }
         Behavior on border.color { ColorAnimation { duration: 150 } }
-        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Behavior on opacity { enabled: !taskCard.held; NumberAnimation { duration: 180 } }
         Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
         // Right-click opens the item menu; in selection mode a click toggles
@@ -733,6 +829,7 @@ Item {
                 spacing: 6
 
                 Text {
+                    id: taskTitleText
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width
                         - (taskDue.visible ? taskDue.width + 6 : 0)
@@ -775,6 +872,7 @@ Item {
             }
 
             Text {
+                id: taskSubText
                 anchors { left: parent.left; right: parent.right; top: taskTopRow.bottom; topMargin: 4 }
                 text: {
                     if (!taskCard.taskData)
@@ -822,6 +920,7 @@ Item {
 
         Rectangle {
             id: summaryCard
+            opacity: root.heroSummary ? root.heroReveal : 1
             x: 14
             y: 10
             width: parent.width - 28
@@ -1087,6 +1186,7 @@ Item {
             }
 
             Repeater {
+                id: taskRepeater
                 model: root.ready ? root.tasks : []
                 delegate: TaskCard {
                     taskData: modelData

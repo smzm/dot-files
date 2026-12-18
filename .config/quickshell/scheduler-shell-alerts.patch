@@ -1,0 +1,36 @@
+--- a/src/main.rs	2026-12-18 08:29:57.239025954 +0000
++++ b/src/main.rs	2026-12-18 08:29:57.250870638 +0000
+@@ -114,6 +114,20 @@
+     Icon::from_rgba(rgba, w, h).ok()
+ }
+ 
++/// True while the Quickshell bar is showing the Scheduler's alerts itself.
++/// The shell touches `shell-alerts-alive` in the config folder every 10 s; a
++/// file touched in the last 30 s means "leave these to the shell", and no
++/// file, or a stale one, means the shell is not running and the system
++/// notification is the only way the person would hear about it.
++fn shell_shows_alerts() -> bool {
++    let path = config_dir().join("shell-alerts-alive");
++    std::fs::metadata(path)
++        .and_then(|m| m.modified())
++        .ok()
++        .and_then(|t| t.elapsed().ok())
++        .map_or(false, |age| age < std::time::Duration::from_secs(30))
++}
++
+ fn notify(title: String, body: String) {
+     std::thread::spawn(move || {
+         let _ = notify_rust::Notification::new().appname("Scheduler").summary(&title).body(&body).show();
+@@ -284,6 +298,12 @@
+             let Ok(v) = serde_json::from_str::<serde_json::Value>(req.body()) else { return };
+             match v["t"].as_str() {
+                 Some("notify") => {
++                    // Task and module bells: the shell draws these itself
++                    // while it is running. ("Saved" below still goes to the
++                    // system, because the shell knows nothing about it.)
++                    if shell_shows_alerts() {
++                        return;
++                    }
+                     let _ = p_ipc.send_event(UserEvent::Notify(
+                         v["title"].as_str().unwrap_or("").to_string(),
+                         v["body"].as_str().unwrap_or("").to_string(),

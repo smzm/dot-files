@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Headless UI tests for the Scheduler card (Milestone 5: item actions).
+"""Headless UI tests for the Scheduler card (Milestone 5: item actions) and
+the feed reader card.
 
 Builds a throw-away copy of widgets/ next to stub singletons (Theme,
-SchedulerData, CityStore) so the real QML runs without Quickshell, then drives
-it with Qt Quick Test: right-click menus, selection mode, bulk actions, the
-confirmed-delete cross, the update sheet and the frozen-project rules.
+SchedulerData, CityStore, and FeedData made from the real FeedData.qml with
+its processes faked) so the real QML runs without Quickshell, then drives it
+with Qt Quick Test: right-click menus, selection mode, bulk actions, the
+confirmed-delete cross, the update sheet and the frozen-project rules; the
+feed list, its right-to-left rows, groups, read state and the manage page.
 
     pip install PySide6-Essentials
     python3 scripts/tests/qml/run_qml_tests.py
@@ -20,6 +23,30 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SHELL = HERE.parents[2]
+
+
+def feed_data_stub(source):
+    """The real FeedData.qml, minus Quickshell: its two Process objects become
+    plain recorders, and opening a link is written to `opened`. A test plays
+    the script's part by calling FeedData.apply() with its answer."""
+    import re
+
+    text = source.replace("import Quickshell\nimport Quickshell.Io\n", "")
+    text = text.replace("Singleton {", "Item {", 1)
+    text = text.replace('Quickshell.shellPath("scripts/rss-ctl.py")', '"rss-ctl.py"')
+    text = text.replace("Quickshell.execDetached(", "root.opened.push(")
+    # Each Process { id: x ... } block, up to its closing brace at column 4.
+    for name in ("storeProc", "refreshProc", "articleProc"):
+        text, n = re.subn(
+            r"    Process \{\n        id: " + name + r"\n.*?\n    \}\n",
+            "    QtObject { id: " + name + "; property bool running: false;"
+            " property var command: [] }\n",
+            text, flags=re.S)
+        assert n == 1, name
+    text = text.replace("    property var queue: []",
+                        "    property var opened: []\n    property var proc: storeProc\n"
+                        "    property var queue: []", 1)
+    return text
 
 
 def main():
@@ -39,13 +66,18 @@ def main():
         (work / "Theme.qml").write_text(theme)
         shutil.copy(HERE / "SchedulerDataStub.qml", work / "SchedulerData.qml")
         shutil.copy(HERE / "CityStoreStub.qml", work / "CityStore.qml")
+        (work / "FeedData.qml").write_text(feed_data_stub((SHELL / "FeedData.qml").read_text()))
         (work / "qmldir").write_text(
             "singleton Theme 1.0 Theme.qml\n"
             "singleton SchedulerData 1.0 SchedulerData.qml\n"
             "singleton CityStore 1.0 CityStore.qml\n"
+            "singleton FeedData 1.0 FeedData.qml\n"
         )
+        # QML_TESTS=feeds runs only the files whose name contains "feeds".
+        only = os.environ.get("QML_TESTS", "")
         for test in HERE.glob("tst_*.qml"):
-            shutil.copy(test, work / test.name)
+            if only in test.name:
+                shutil.copy(test, work / test.name)
         return QUICK_TEST_MAIN("scheduler", sys.argv, str(work))
 
 

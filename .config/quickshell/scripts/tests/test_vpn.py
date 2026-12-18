@@ -6,6 +6,7 @@ routing commands are built as plain data, and external programs are mocked.
 """
 
 import importlib.util
+import io
 import json
 import tempfile
 import unittest
@@ -40,6 +41,11 @@ def cfg(**over):
         "bypass": {"on": False, "path": "", "gw": "", "dev": ""},
         "guard": {"on": False, "iface": "", "v6": False, "dns": False},
         "fix": {"on": False, "iface": "", "gw": "", "dev": "", "gw6": "", "dev6": ""},
+        "proxy": {
+            "on": False, "bootstrap": False, "iface": "", "type": "", "host": "",
+            "port": 0, "server": "", "upstream_iface": "", "upstream_gw": "",
+            "bootstrap_iface": "", "bootstrap_server": "", "bootstrap_gw": "", "username": "", "password": "",
+        },
     }
     for k, v in over.items():
         base[k].update(v)
@@ -701,6 +707,76 @@ class HelperVersionTests(unittest.TestCase):
             self.assertEqual(args[-2:], ["helper", "install"])
 
 
+class BootReconnectTests(unittest.TestCase):
+    def run_tick(self, *, autoconnect, reconnect, last="u-last", profiles=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(ctl, "STATE", Path(tmp) / "vpn.json"):
+                with ctl.locked() as state:
+                    state["settings"]["autoconnect"] = autoconnect
+                    state["settings"]["reconnect"] = reconnect
+                    state["last"] = last
+                with (
+                    patch.object(ctl, "read", return_value="boot-new"),
+                    patch.object(
+                        ctl,
+                        "snapshot",
+                        return_value=(profiles if profiles is not None else [{"uuid": "u-last"}], {}, "", {}),
+                    ),
+                    patch.object(ctl, "helper_version", return_value=ctl.HELPER_VERSION),
+                    patch.object(ctl, "helper_stamp", return_value="stamp"),
+                    patch.object(ctl.subprocess, "Popen") as popen,
+                ):
+                    ctl.cmd_tick()
+                    saved = ctl.load()
+                    return saved, popen
+
+    def test_start_on_boot_connects_last_success_even_when_auto_reconnect_is_off(self):
+        saved, popen = self.run_tick(autoconnect=True, reconnect=False)
+        self.assertEqual(saved["wanted"], "u-last")
+        self.assertEqual(saved["bootPending"], "u-last")
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(popen.call_args.args[0][-1], "reconnect")
+
+    def test_start_on_boot_off_does_not_connect_the_remembered_server(self):
+        saved, popen = self.run_tick(autoconnect=False, reconnect=True)
+        self.assertEqual(saved["wanted"], "")
+        self.assertEqual(saved["bootPending"], "")
+        popen.assert_not_called()
+
+    def test_missing_remembered_profile_is_cleared_without_starting_a_connection(self):
+        saved, popen = self.run_tick(autoconnect=True, reconnect=False, profiles=[])
+        self.assertEqual(saved["wanted"], "")
+        self.assertEqual(saved["last"], "")
+        self.assertEqual(saved["bootPending"], "")
+        popen.assert_not_called()
+
+    def test_disabling_start_on_boot_cancels_a_pending_boot_connection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(ctl, "STATE", Path(tmp) / "vpn.json"):
+                with ctl.locked() as state:
+                    state["settings"]["autoconnect"] = True
+                    state["last"] = "u-last"
+                    state["wanted"] = "u-last"
+                    state["bootPending"] = "u-last"
+                with patch.object(ctl, "snapshot"):
+                    ctl.cmd_set("autoconnect", "no")
+                saved = ctl.load()
+                self.assertEqual(saved["wanted"], "")
+                self.assertEqual(saved["bootPending"], "")
+
+    def test_queued_boot_request_cannot_connect_after_it_was_cancelled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(ctl, "STATE", Path(tmp) / "vpn.json"):
+                with ctl.locked() as state:
+                    state["settings"]["autoconnect"] = False
+                    state["settings"]["reconnect"] = False
+                    state["last"] = "u-last"
+                    state["wanted"] = ""
+                    state["bootPending"] = ""
+                self.assertEqual(ctl.cmd_connect("u-last", quiet=True), {"ok": True})
+                self.assertEqual(ctl.load()["wanted"], "")
+
+
 class ActionTests(unittest.TestCase):
     def test_split_add_validates_and_normalises(self):
         with (
@@ -957,7 +1033,7 @@ class ActionTests(unittest.TestCase):
 class LoginTests(unittest.TestCase):
     PROFILE = {"uuid": "u1", "name": "work", "type": "openvpn", "needsAuth": True}
 
-    def connect(self, tmp, creds, up_error=None, hint="", profile=None):
+    def connect(self, tmp, creds, up_error=None, hint="", profile=None, last=""):
         """Run cmd_connect against a fake NetworkManager."""
         calls = []
 
@@ -977,6 +1053,9 @@ class LoginTests(unittest.TestCase):
             patch.object(ctl, "failure_lines", return_value=[hint] if hint else []),
             patch.object(ctl, "nm", side_effect=fake_nm),
         ):
+            if last:
+                with ctl.locked() as state:
+                    state["last"] = last
             try:
                 ctl.cmd_connect("u1", creds)
                 error = None
@@ -1029,12 +1108,16 @@ class LoginTests(unittest.TestCase):
             self.assertIn("password=secret", modify)
             self.assertIn("password-flags=0", modify)
             self.assertTrue(s["profiles"]["u1"]["authSaved"])
+            self.assertEqual(s["last"], "u1")
 
     def test_a_failed_connection_does_not_count_as_a_saved_login(self):
         with tempfile.TemporaryDirectory() as tmp:
-            _, error, s = self.connect(tmp, ("alice", "secret"), up_error="Timed out")
+            _, error, s = self.connect(
+                tmp, ("alice", "secret"), up_error="Timed out", last="u-previous"
+            )
             self.assertEqual(error, "Timed out")
             self.assertFalse(s["profiles"]["u1"].get("authSaved"))
+            self.assertEqual(s["last"], "u-previous")
 
     def test_wrong_password_asks_again_and_shows_the_reason(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2609,6 +2692,449 @@ class LeakProtectionTests(unittest.TestCase):
         with patch.object(ctl, "scan_active", return_value={}):
             with self.assertRaises(RuntimeError):
                 ctl.cmd_leaktest()
+
+
+class ProxyIntegrationTests(unittest.TestCase):
+    """Proxy configuration is integrated with the existing routing/firewall authority."""
+
+    def proxy_cfg(self, **over):
+        values = {
+            "on": True,
+            "bootstrap": False,
+            "iface": "qsproxy0",
+            "type": "https",
+            "host": "proxy.example",
+            "port": 443,
+            "server": "1.2.3.4",
+            "upstream_iface": "eth0",
+            "upstream_gw": "192.168.1.1",
+            "bootstrap_iface": "eth0",
+            "bootstrap_server": fw.PROXY_DOH_SERVER,
+            "bootstrap_gw": "192.168.1.1",
+            "username": "alice",
+            "password": "secret",
+        }
+        values.update(over)
+        return values
+
+    def ctl_state(self, **over):
+        state = {
+            "settings": dict(ctl.DEFAULTS),
+            "rules": [],
+            "apps": [],
+            "domains": [],
+            "domainIps": {},
+            "wanted": "p1",
+            "last": "",
+            "profiles": {"p1": {"endpoints": [{"host": "proxy.example", "port": 443, "proto": "tcp", "ips": ["1.2.3.4"]}]}},
+            "proxies": [{"uuid": "p1", "name": "Test proxy", "type": "https", "host": "proxy.example", "port": 443}],
+        }
+        state.update(over)
+        return state
+
+    def test_socks_and_https_outbounds_use_a_single_proxy_only_path(self):
+        for kind, expected in (("socks5", "socks"), ("https", "http")):
+            with self.subTest(kind=kind):
+                normalized = fw.normalise(cfg(proxy=self.proxy_cfg(type=kind)))
+                generated = fw.proxy_config(normalized["proxy"])
+                self.assertEqual(generated["outbounds"][0]["type"], expected)
+                self.assertEqual(generated["outbounds"][0]["server"], "1.2.3.4")
+                if kind == "socks5":
+                    self.assertEqual(generated["outbounds"][0]["version"], "5")
+                    self.assertNotIn("tls", generated["outbounds"][0])
+                else:
+                    self.assertEqual(generated["outbounds"][0]["tls"]["server_name"], "proxy.example")
+                    self.assertEqual(generated["outbounds"][0]["tls"]["min_version"], "1.2")
+                self.assertEqual(generated["log"]["level"], "error")
+                self.assertEqual(generated["route"]["final"], "proxy")
+                self.assertEqual(generated["dns"]["final"], "dns-proxy")
+                self.assertEqual(generated["dns"]["servers"][0]["tls"]["server_name"], fw.PROXY_DOH_NAME)
+                self.assertEqual(generated["dns"]["servers"][0]["detour"], "proxy")
+                self.assertNotIn("direct", {item["tag"] for item in generated["outbounds"]})
+                self.assertEqual(generated["route"]["default_interface"], "eth0")
+                self.assertEqual(generated["inbounds"][0]["address"], [fw.PROXY_ADDRESS, fw.PROXY_ADDRESS_V6])
+                self.assertFalse(generated["inbounds"][0]["auto_route"])
+                self.assertFalse(generated["inbounds"][0]["strict_route"])
+                self.assertNotIn("insecure", generated["outbounds"][0].get("tls", {}))
+                self.assertEqual(generated["outbounds"][0]["username"], "alice")
+                self.assertEqual(generated["outbounds"][0]["password"], "secret")
+
+    def test_root_helper_forces_kill_switch_and_dns_protection_for_proxy(self):
+        for phase in ("on", "bootstrap"):
+            with self.subTest(phase=phase):
+                proxy = self.proxy_cfg(
+                    on=phase == "on",
+                    bootstrap=phase == "bootstrap",
+                    server="1.2.3.4" if phase == "on" else "",
+                    bootstrap_server=fw.PROXY_DOH_SERVER,
+                )
+                clean = fw.normalise(
+                    cfg(
+                        proxy=proxy,
+                        ks={"on": False, "iface": "", "dns": False, "endpoints": []},
+                    )
+                )
+                self.assertTrue(clean["ks"]["on"])
+                self.assertEqual(clean["ks"]["iface"], "qsproxy0")
+                self.assertTrue(clean["ks"]["dns"])
+
+    def test_proxy_direct_egress_is_limited_by_protocol_and_port(self):
+        cases = (
+            ("https", ["ip daddr 1.2.3.4 tcp dport 443 accept"], ["ip daddr 1.2.3.4 udp accept"]),
+            ("socks5", ["ip daddr 1.2.3.4 tcp dport 1080 accept", "ip daddr 1.2.3.4 udp accept"], []),
+        )
+        for kind, allowed, forbidden in cases:
+            with self.subTest(kind=kind):
+                clean = fw.normalise(
+                    cfg(
+                        proxy=self.proxy_cfg(type=kind, port=443 if kind == "https" else 1080),
+                        ks={"on": False, "iface": "", "endpoints": []},
+                        guard={"on": True, "iface": "qsproxy0", "v6": True, "dns": True},
+                        fix={"on": False},
+                    )
+                )
+                rules = fw.build_ruleset(clean)
+                for chain in ("chain killswitch", "chain guard"):
+                    start = rules.index(chain)
+                    end = rules.index("  }", start)
+                    block = rules[start:end]
+                    for rule in allowed:
+                        self.assertIn(rule, block)
+                    for rule in forbidden:
+                        self.assertNotIn(rule, block)
+                self.assertEqual(clean["ks"]["endpoints"], [])
+
+    def test_invalid_proxy_request_with_killswitch_off_installs_block_all(self):
+        invalid = cfg(
+            ks={"on": False, "iface": ""},
+            proxy=self.proxy_cfg(on=True, server=""),
+        )
+        calls = []
+        with (
+            patch.object(fw.os, "geteuid", return_value=0),
+            patch.object(fw.sys, "stdin", io.StringIO(json.dumps(invalid))),
+            patch.object(fw, "nft", side_effect=lambda text: calls.append(text)),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "All traffic is blocked"):
+                fw.main(["apply"])
+        self.assertEqual(len(calls), 1)
+        self.assertIn("policy drop", calls[0])
+        self.assertNotIn("proxy_dns_guard", calls[0])
+
+    def test_proxy_policy_routes_full_dual_stack_system_and_dns_to_tun(self):
+        normalized = fw.normalise(
+            cfg(
+                proxy=self.proxy_cfg(),
+                ks={"on": True, "iface": "qsproxy0", "endpoints": ["1.2.3.4"]},
+                guard={"on": True, "iface": "qsproxy0", "v6": True, "dns": True},
+                fix={"on": True, "iface": "qsproxy0", "dev": "eth0", "gw": "192.168.1.1", "dev6": "eth0", "gw6": "fe80::1"},
+            )
+        )
+        commands, warnings = fw.route_plan(normalized)
+        self.assertEqual(warnings, [])
+        self.assertIn(["ip", "-4", "route", "replace", "1.2.3.4/32", "via", "192.168.1.1", "dev", "eth0"], commands)
+        for family, prefix in (("-4", "0.0.0.0/1"), ("-4", "128.0.0.0/1"), ("-6", "::/1"), ("-6", "8000::/1")):
+            self.assertIn(["ip", family, "route", "replace", prefix, "dev", "qsproxy0"], commands)
+        for family in ("-4", "-6"):
+            self.assertIn(["ip", family, "route", "replace", "default", "dev", "qsproxy0", "table", "47113"], commands)
+            self.assertIn(["ip", family, "rule", "add", "pref", "47", "fwmark", "0x4a61", "lookup", "47113"], commands)
+
+    def test_bootstrap_exception_is_inside_each_blocking_chain_before_reject(self):
+        normalized = fw.normalise(
+            cfg(
+                proxy=self.proxy_cfg(on=False, bootstrap=True, server="", bootstrap_server=fw.PROXY_DOH_SERVER),
+                ks={"on": True, "iface": "qsproxy0", "endpoints": []},
+                guard={"on": True, "iface": "qsproxy0", "v6": True, "dns": True},
+                fix={"on": False},
+            )
+        )
+        rules = fw.build_ruleset(normalized)
+        for chain in ("killswitch", "guard"):
+            start = rules.index(f"chain {chain} {{")
+            end = rules.index("  }", start)
+            block = rules[start:end]
+            self.assertIn("ip daddr 1.1.1.1 tcp dport 443 accept", block)
+            self.assertLess(block.index("ip daddr 1.1.1.1 tcp dport 443 accept"), block.index(fw.REJECT))
+        self.assertIn("chain proxy_dns_guard", rules)
+        self.assertIn('oifname != "qsproxy0" reject', rules)
+
+    def test_bootstrap_route_is_limited_to_the_pinned_doh_address(self):
+        normalized = fw.normalise(
+            cfg(
+                proxy=self.proxy_cfg(on=False, bootstrap=True, server="", bootstrap_server=fw.PROXY_DOH_SERVER),
+                ks={"on": True, "iface": "qsproxy0", "endpoints": []},
+            )
+        )
+        commands, _ = fw.route_plan(normalized)
+        self.assertIn(["ip", "-4", "route", "replace", "1.1.1.1/32", "via", "192.168.1.1", "dev", "eth0"], commands)
+        self.assertFalse(any("0.0.0.0/1" in command for command in commands))
+
+    def test_ipv6_only_bootstrap_is_pinned_and_firewall_exception_is_ipv6(self):
+        normalized = fw.normalise(
+            cfg(
+                proxy=self.proxy_cfg(
+                    on=False, bootstrap=True, server="", bootstrap_server=fw.PROXY_DOH_SERVER_V6,
+                    bootstrap_iface="wlan0", bootstrap_gw="fe80::1", upstream_iface="wlan0",
+                ),
+                ks={"on": True, "iface": "qsproxy0", "endpoints": []},
+            )
+        )
+        rules = fw.build_ruleset(normalized)
+        self.assertIn("ip6 daddr 2606:4700:4700::1111 tcp dport 443 accept", rules)
+        commands, _ = fw.route_plan(normalized)
+        self.assertIn([
+            "ip", "-6", "route", "replace", "2606:4700:4700::1111/128",
+            "via", "fe80::1", "dev", "wlan0",
+        ], commands)
+        self.assertFalse(any("1.1.1.1/32" in item for command in commands for item in command))
+
+    def test_bootstrap_refuses_unpinned_dns_resolver(self):
+        with self.assertRaisesRegex(fw.Invalid, "pinned Cloudflare"):
+            fw.normalise(cfg(proxy=self.proxy_cfg(
+                on=False, bootstrap=True, server="", bootstrap_server="9.9.9.9",
+            )))
+
+    def test_stop_proxy_retains_state_and_config_when_root_process_survives_sigkill(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = {key: root / f"proxy-{key}" for key in ("config", "state", "log")}
+            for path in paths.values():
+                path.write_text("private")
+            with (
+                patch.object(fw, "proxy_paths", return_value=paths),
+                patch.object(fw, "read_proxy_state", return_value={"pid": 4242, "start": "9"}),
+                patch.object(fw, "pid_alive", return_value=True),
+                patch.object(fw, "terminate_pid", return_value=False),
+            ):
+                with self.assertRaisesRegex(RuntimeError, r"\[firewall policy retained\]"):
+                    fw.stop_proxy()
+            self.assertTrue(paths["config"].exists())
+            self.assertTrue(paths["state"].exists())
+            self.assertTrue(paths["log"].exists())
+
+    def test_stop_proxy_removes_private_files_after_process_exits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = {key: root / f"proxy-{key}" for key in ("config", "state", "log")}
+            for path in paths.values():
+                path.write_text("private")
+            with (
+                patch.object(fw, "proxy_paths", return_value=paths),
+                patch.object(fw, "read_proxy_state", return_value={"pid": 4242, "start": "9"}),
+                patch.object(fw, "pid_alive", side_effect=[True, False]),
+                patch.object(fw, "terminate_pid", return_value=True) as terminate,
+                patch.object(Path, "iterdir", return_value=iter(())),
+            ):
+                fw.stop_proxy()
+            terminate.assert_called_once_with(4242, "9")
+            self.assertFalse(any(path.exists() for path in paths.values()))
+
+    def test_partial_route_batch_failure_records_routes_for_later_cleanup(self):
+        normalized = fw.normalise(cfg(ks={"on": True, "iface": "wg0"}))
+        command = ["ip", "-4", "route", "replace", "0.0.0.0/1", "dev", "wg0"]
+        events = []
+        fake = type("P", (), {"returncode": 2, "stderr": "route batch partially failed"})()
+        with (
+            patch.object(fw, "load_ruleset", side_effect=lambda c: events.append("firewall")),
+            patch.object(fw, "clear_routes", side_effect=lambda: events.append("cleanup")),
+            patch.object(fw, "stop_proxy"),
+            patch.object(fw, "route_plan", return_value=([command], [])),
+            patch.object(fw, "save", side_effect=lambda name, value: events.append(("save", name, value))),
+            patch.object(fw, "sh", side_effect=lambda *a, **k: events.append("apply-batch") or fake),
+        ):
+            with self.assertRaisesRegex(RuntimeError, r"firewall policy installed"):
+                fw.apply(normalized)
+        self.assertLess(events.index(("save", "routes.json", '[["0.0.0.0/1", "wg0"]]')), events.index("apply-batch"))
+
+    def test_proxy_validation_rejects_tunnel_as_upstream_or_bootstrap_interface(self):
+        with self.assertRaisesRegex(fw.Invalid, "physical uplink"):
+            fw.normalise(cfg(proxy=self.proxy_cfg(upstream_iface="wg0")))
+        with self.assertRaisesRegex(fw.Invalid, "physical uplink"):
+            fw.normalise(cfg(proxy=self.proxy_cfg(
+                on=False, bootstrap=True, server="", bootstrap_iface="qsproxy0",
+            )))
+
+    def test_proxy_validation_rejects_bad_credentials_and_unusable_endpoints(self):
+        for update in (
+            {"username": "alice", "password": ""},
+            {"username": "", "password": "secret"},
+            {"server": "127.0.0.1"},
+            {"server": "0.0.0.0"},
+            {"server": "224.0.0.1"},
+            {"server": "255.255.255.255"},
+        ):
+            with self.subTest(update=update), self.assertRaises(fw.Invalid):
+                fw.normalise(cfg(proxy=self.proxy_cfg(**update)))
+        with self.assertRaises(fw.Invalid):
+            fw.normalise(cfg(proxy=self.proxy_cfg(on=False, bootstrap=True, bootstrap_iface="")))
+
+    def test_proxy_exclude_and_application_bypass_marks_keep_their_semantics(self):
+        normalized = fw.normalise(
+            cfg(
+                proxy=self.proxy_cfg(),
+                ks={"on": True, "iface": "qsproxy0", "endpoints": ["1.2.3.4"]},
+                guard={"on": True, "iface": "qsproxy0", "v6": True, "dns": True},
+                bypass={"on": True, "mode": "exclude", "path": "user.slice/bypass.slice", "dev": "eth0", "gw": "192.168.1.1"},
+                split={"mode": "exclude", "cidrs": ["203.0.113.0/24"], "dev": "eth0", "gw": "192.168.1.1"},
+            )
+        )
+        rules = fw.build_ruleset(normalized)
+        self.assertIn("meta mark 0x4a5f accept", rules)
+        self.assertIn("ip daddr @split4 accept", rules)
+        self.assertIn("meta mark != 0x4a5f meta mark set 0x4a61", rules)
+        commands, _ = fw.route_plan(normalized)
+        self.assertIn(["ip", "-4", "rule", "add", "pref", "49", "fwmark", "0x4a5f", "lookup", "47110"], commands)
+
+    def test_proxy_split_include_routes_only_selected_networks_and_dns(self):
+        normalized = fw.normalise(
+            cfg(
+                proxy=self.proxy_cfg(),
+                ks={"on": True, "iface": "qsproxy0", "endpoints": ["1.2.3.4"]},
+                split={"mode": "include", "cidrs": ["10.20.0.0/16"], "iface": "qsproxy0"},
+            )
+        )
+        commands, _ = fw.route_plan(normalized)
+        self.assertIn(["ip", "-4", "route", "replace", "10.20.0.0/16", "dev", "qsproxy0"], commands)
+        self.assertNotIn(["ip", "-4", "route", "replace", "0.0.0.0/1", "dev", "qsproxy0"], commands)
+        self.assertTrue(any("table" in c and c[-1] == "47113" for c in commands))
+        rules = fw.build_ruleset(normalized)
+        self.assertIn("ip daddr @split4 drop", rules)
+
+    def test_helper_loads_firewall_before_starting_proxy_and_leaves_it_on_failure(self):
+        events = []
+        normalized = fw.normalise(
+            cfg(
+                proxy=self.proxy_cfg(),
+                ks={"on": True, "iface": "qsproxy0", "endpoints": ["1.2.3.4"]},
+                guard={"on": True, "iface": "qsproxy0", "v6": True, "dns": True},
+            )
+        )
+        with (
+            patch.object(fw, "load_ruleset", side_effect=lambda c: events.append("firewall")),
+            patch.object(fw, "clear_routes", side_effect=lambda: events.append("clear-routes")),
+            patch.object(fw, "sing_box_checked", side_effect=lambda: events.append("check-sing-box") or "/usr/bin/sing-box"),
+            patch.object(fw, "start_proxy", side_effect=RuntimeError("binary missing")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, r"firewall policy installed"):
+                fw.apply(normalized)
+        self.assertEqual(events, ["firewall", "clear-routes", "check-sing-box"])
+
+    def test_always_killswitch_never_uses_proxy_as_a_broad_vpn_endpoint_exception(self):
+        state = self.ctl_state(
+            wanted="",
+            settings=dict(ctl.DEFAULTS, killswitch="always"),
+            profiles={
+                "p1": {"endpoints": [{"host": "proxy.example", "port": 443, "ips": ["1.2.3.4"]}]},
+                "v1": {"endpoints": [{"host": "vpn.example", "port": 51820, "ips": ["5.6.7.8"]}]},
+            },
+        )
+        profs = [
+            {"uuid": "p1", "type": "https"},
+            {"uuid": "v1", "type": "wireguard"},
+        ]
+        with patch.object(ctl, "bypass_path", return_value=""):
+            desired = ctl.desired(state, {}, profs)
+        self.assertEqual(desired["ks"]["endpoints"], ["5.6.7.8"])
+
+    def test_controller_forces_kill_switch_even_when_user_setting_is_off(self):
+        with (
+            patch.object(ctl, "physical_default", side_effect=[("192.168.1.1", "eth0"), ("fe80::1", "eth0")]),
+            patch.object(ctl, "bypass_path", return_value=""),
+            patch.object(ctl, "proxy_credentials", return_value=("alice", "secret")),
+        ):
+            desired = ctl.desired(self.ctl_state(settings=dict(ctl.DEFAULTS, killswitch="off")), {}, [])
+        self.assertTrue(desired["ks"]["on"])
+        self.assertEqual(desired["ks"]["iface"], "qsproxy0")
+        self.assertTrue(desired["guard"]["on"])
+        self.assertTrue(desired["guard"]["v6"])
+        self.assertTrue(desired["proxy"]["on"])
+        self.assertEqual(desired["proxy"]["username"], "alice")
+        self.assertEqual(desired["fix"]["dev"], "eth0")
+
+    def test_controller_uses_resolved_endpoint_route_not_default_gateway(self):
+        state = self.ctl_state()
+        state["profiles"]["p1"]["endpoints"] = [{
+            "host": "proxy.lan", "port": 1080, "proto": "tcp",
+            "ips": ["192.168.50.20"], "server": "192.168.50.20",
+            "upstream_iface": "wlan1", "upstream_gw": "",
+        }]
+        with (
+            patch.object(ctl, "physical_default", side_effect=[("192.168.1.1", "eth0"), ("fe80::1", "eth0")]),
+            patch.object(ctl, "bypass_path", return_value=""),
+            patch.object(ctl, "proxy_credentials", return_value=None),
+        ):
+            desired = ctl.desired(state, {}, [])
+        self.assertEqual(desired["proxy"]["upstream_iface"], "wlan1")
+        self.assertEqual(desired["proxy"]["upstream_gw"], "")
+        self.assertEqual(desired["fix"]["dev"], "wlan1")
+        self.assertEqual(desired["fix"]["gw"], "")
+        commands, _ = fw.route_plan(fw.normalise(desired))
+        self.assertIn([
+            "ip", "-4", "route", "replace", "192.168.50.20/32", "dev", "wlan1",
+        ], commands)
+        self.assertNotIn("192.168.1.1", " ".join(" ".join(c) for c in commands))
+
+    def test_controller_bootstraps_hostname_with_firewall_and_no_dns_fallback(self):
+        state = self.ctl_state(profiles={"p1": {"endpoints": []}})
+        with (
+            patch.object(ctl, "physical_default", side_effect=[("192.168.1.1", "eth0"), ("fe80::1", "eth0")]),
+            patch.object(ctl, "bypass_path", return_value=""),
+            patch.object(ctl, "proxy_credentials", return_value=None),
+        ):
+            desired = ctl.desired(state, {}, [])
+        self.assertTrue(desired["proxy"]["bootstrap"])
+        self.assertFalse(desired["proxy"]["on"])
+        self.assertTrue(desired["ks"]["on"])
+        self.assertEqual(desired["proxy"]["bootstrap_iface"], "eth0")
+        self.assertEqual(desired["proxy"]["bootstrap_gw"], "192.168.1.1")
+
+    def test_proxy_endpoint_selection_uses_only_an_available_physical_family(self):
+        endpoint = {"ips": ["198.51.100.10", "2001:4860:4860::8888"]}
+        with patch.object(ctl, "run", side_effect=[
+            (2, "", "no IPv4 route"),
+            (0, '[{"dev":"wlan0","gateway":"fe80::1"}]', ""),
+        ]):
+            selected = ctl.select_proxy_upstream(endpoint)
+        self.assertEqual(selected, ("2001:4860:4860::8888", "fe80::1", "wlan0"))
+        self.assertEqual(ctl.proxy_server_ip({"server": selected[0], "ips": endpoint["ips"]}), selected[0])
+
+    def test_proxy_dns_name_resolution_never_uses_system_getaddrinfo(self):
+        with (
+            patch.object(ctl, "secure_proxy_host_lookup", return_value=["1.2.3.4"]) as doh,
+            patch.object(ctl.socket, "getaddrinfo", side_effect=AssertionError("system DNS used")),
+        ):
+            found = ctl.proxy_endpoint({"host": "proxy.example", "port": 443})
+        self.assertEqual(found["ips"], ["1.2.3.4"])
+        doh.assert_called_once_with("proxy.example")
+
+    def test_proxy_lifecycle_status_is_root_helper_authoritative(self):
+        state = self.ctl_state(proxyStarting=True, proxyTry=ctl.time.time())
+        with patch.object(ctl, "helper", return_value={"ok": True, "ready": True, "running": True, "interface": "qsproxy0"}):
+            active = ctl.scan_proxy_active(state)
+        self.assertEqual(active["p1"]["state"], "connected")
+        self.assertEqual(active["p1"]["iface"], "qsproxy0")
+        self.assertFalse(state["proxyStarting"])
+        with patch.object(ctl, "helper", return_value={"ok": True, "ready": False, "running": False, "interface": ""}):
+            self.assertEqual(ctl.scan_proxy_active(state), {})
+
+    def test_sync_reports_policy_installed_when_proxy_process_start_fails(self):
+        state = ctl.load()
+        state["settings"]["killswitch"] = "off"
+        state["wanted"] = "p1"
+        state["proxies"] = self.ctl_state()["proxies"]
+        state["profiles"] = self.ctl_state()["profiles"]
+        error = RuntimeError("sing-box missing [firewall policy installed]")
+        with (
+            patch.object(ctl, "physical_default", side_effect=[("192.168.1.1", "eth0"), ("fe80::1", "eth0")]),
+            patch.object(ctl, "bypass_path", return_value=""),
+            patch.object(ctl, "proxy_credentials", return_value=None),
+            patch.object(ctl, "helper", side_effect=error),
+            patch.object(ctl, "helper_stamp", return_value="stamp"),
+        ):
+            ctl.sync(state, {}, [])
+        self.assertTrue(state["ksOn"])
+        self.assertIn("policy installed", state["fwError"])
+
 
 
 if __name__ == "__main__":

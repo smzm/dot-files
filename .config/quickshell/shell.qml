@@ -53,6 +53,25 @@ ShellRoot {
         ReminderToast {}
     }
 
+    // A scheduled task or module whose bell is on grows out of the scheduler
+    // icon as a small card, on every screen. The shell shows it itself; the
+    // desktop's notification daemon is not involved.
+    //   qs ipc call scheduleralert test [start|end]
+    Variants {
+        model: Quickshell.screens
+        SchedulerAlertWindow {}
+    }
+
+    IpcHandler {
+        target: "scheduleralert"
+        function test(event: string): void {
+            SchedulerAlertData.test(event)
+        }
+        function clear(): void {
+            SchedulerAlertData.dismissAll()
+        }
+    }
+
     // A selected monitor gets one fullscreen video surface. The popup player
     // remains alive behind it, but the media engine renders into this surface.
     Variants {

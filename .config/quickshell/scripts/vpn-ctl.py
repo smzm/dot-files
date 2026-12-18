@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
-"""VPN backend for the Quickshell VPN card (NetworkManager, OpenVPN, WireGuard).
+"""VPN backend for the Quickshell VPN card (NetworkManager, OpenVPN, WireGuard,
+and local sing-box powered SOCKS5 / HTTPS proxy profiles).
 
 tick | status | probe IFACE [GATEWAY] | geo IFACE [TUNNEL-IP] | servers | leaktest |
 connect UUID (optional "user\\npassword" on stdin) | disconnect |
-import PATH | remove UUID |
+import PATH | proxy add NAME socks5|https HOST PORT (optional login on stdin) |
+proxy del UUID | remove UUID |
 set killswitch off|auto|always | set lan|dns|reconnect|autoconnect yes|no |
 split mode [networks|lists|apps] off|exclude|include | split add|del CIDR |
 list add URL | list update ID | list enable ID yes|no | list del ID | list refresh |
 app add NAME COMMAND | app del ID
 
 Everything the user chose is kept in ~/.local/state/quickshell/vpn.json, so
-it survives a reboot. Firewall and routing work is done by the root helper
-(vpn-fw), which is only called when the wanted configuration changes.
+it survives a reboot. Proxy passwords are kept separately in
+~/.local/state/quickshell/vpn-secrets.json with mode 0600. Firewall and routing
+work is done by the root helper (vpn-fw), which is only called when the wanted
+configuration changes.
 """
 
-import contextlib, fcntl, hashlib, ipaddress, json, os, re, shutil, socket
-import subprocess, sys, tempfile, threading, time, traceback
+import contextlib, fcntl, hashlib, http.client, ipaddress, json, os, re, shutil, signal, socket, ssl
+import subprocess, sys, tempfile, threading, time, traceback, uuid as uuidlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 ENV = dict(os.environ, LC_ALL="C")
 STATE_HOME = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
@@ -28,7 +32,7 @@ HELPER = os.environ.get("QS_VPN_HELPER", "/usr/local/lib/quickshell/vpn-fw")
 INSTALLER = Path(__file__).resolve().with_name("install-vpn-helper.sh")
 OVPN = "org.freedesktop.NetworkManager.openvpn"
 SLICE = "qsvpn-bypass.slice"
-HELPER_VERSION = 7  # 7: per-tab split and apps through VPN; 6: fast routes
+HELPER_VERSION = 10  # 10: narrow proxy egress and root-enforced fail-closed lifecycle
 OLD_CIDR_LIMIT = 256  # what helper versions before 5 accepted in split.cidrs
 MAX_SPLIT_NETWORKS = 8192
 LIST_TTL = 86400
@@ -41,7 +45,20 @@ LIST_MIN_PREFIX = {4: 8, 6: 12}
 # Where names are asked when the VPN pushes no DNS server of its own. Only used
 # through the tunnel, and only when the tunnel has none.
 FALLBACK_DNS = ("1.1.1.1", "9.9.9.9")
-TUNNEL_DEV = re.compile(r"^(tun|tap|wg|ppp|nordlynx|proton|tailscale|zt|utun)")
+TUNNEL_DEV = re.compile(r"^(tun|tap|wg|ppp|nordlynx|proton|tailscale|zt|utun|qsproxy)")
+PROXY_TYPES = ("socks5", "https")
+PROXY_IFACE = "qsproxy0"
+PROXY_ADDRESS = "172.19.0.1/30"
+PROXY_MTU = 1500
+PROXY_DOH_SERVER = "1.1.1.1"
+PROXY_DOH_SERVER_V6 = "2606:4700:4700::1111"
+PROXY_DOH_NAME = "cloudflare-dns.com"
+PROXY_AUTH_FAILURE = re.compile(
+    r"proxy authentication|authentication failed|auth(?:entication)? required|"
+    r"\b407\b|invalid username|invalid password|username/password|"
+    r"username and password|socks.*auth|http.*auth",
+    re.I,
+)
 
 DEFAULTS = {
     "killswitch": "auto",
@@ -241,6 +258,7 @@ def load():
         ("everApplied", False),
         ("connMode", "off"),
         ("boot", ""),
+        ("bootPending", ""),
         ("learnTry", 0),
         ("fixed", ""),
         ("warnings", []),
@@ -250,10 +268,52 @@ def load():
         ("helperVersion", 0),
         ("helperCheckStamp", ""),
         ("helperAuto", ""),
+        ("proxies", []),
+        ("proxyPid", 0),
+        ("proxyStart", ""),
+        ("proxyUuid", ""),
+        ("proxyIface", ""),
+        ("proxyStarting", False),
+        ("proxyTry", 0),
+        ("proxyError", ""),
+        ("proxyBootstrap", {}),
     ):
         s.setdefault(k, v)
     if not isinstance(s.get("lists"), list):
         s["lists"] = []
+    if not isinstance(s.get("proxies"), list):
+        s["proxies"] = []
+    # Proxy profiles are validated here too; a damaged state entry is dropped
+    # instead of breaking the server list or the firewall setup.
+    proxies = []
+    seen_proxy = set()
+    for item in s["proxies"]:
+        if not isinstance(item, dict) or not isinstance(item.get("uuid"), str):
+            continue
+        uid = item["uuid"]
+        if not uid or uid in seen_proxy or not isinstance(item.get("host"), str):
+            continue
+        if item.get("type") not in PROXY_TYPES:
+            continue
+        try:
+            port = int(item.get("port"))
+        except (TypeError, ValueError):
+            continue
+        if not (1 <= port <= 65535):
+            continue
+        seen_proxy.add(uid)
+        name = re.sub(r"[\x00-\x1f\x7f]+", " ", str(item.get("name", ""))).strip()
+        item = {
+            "uuid": uid,
+            "name": name or f"{item['host']}:{port}",
+            "type": item["type"],
+            "host": item["host"],
+            "port": port,
+            "needsAuth": bool(item.get("needsAuth")),
+            "authSaved": bool(item.get("authSaved")),
+        }
+        proxies.append(item)
+    s["proxies"] = proxies
     # A damaged entry must never break the status or the split tunnel.
     s["lists"] = [item for item in s["lists"] if isinstance(item, dict)]
     for item in s["lists"]:
@@ -276,8 +336,18 @@ def load():
 def save(s):
     STATE.parent.mkdir(parents=True, exist_ok=True)
     tmp = STATE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(s))
-    tmp.replace(STATE)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(s))
+        os.chmod(tmp, 0o600)
+        tmp.replace(STATE)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 @contextlib.contextmanager
@@ -289,6 +359,346 @@ def locked():
         s = load()
         yield s
         save(s)
+
+
+# ------------------------------------------------------- proxy accounts
+
+
+def secrets_path():
+    """Proxy logins live beside the state file, never inside vpn.json: the
+    card's state is often inspected, copied or pasted into a bug report."""
+    return STATE.with_name("vpn-secrets.json")
+
+
+def load_secrets():
+    try:
+        data = json.loads(secrets_path().read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_secrets(data):
+    path = secrets_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(data))
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def store_proxy_credentials(uid, user, password):
+    data = load_secrets()
+    data[uid] = {"username": user, "password": password}
+    save_secrets(data)
+
+
+def proxy_credentials(uid):
+    item = load_secrets().get(uid)
+    if not isinstance(item, dict):
+        return None
+    user, password = item.get("username"), item.get("password")
+    if isinstance(user, str) and isinstance(password, str) and user and password:
+        return (user, password)
+    return None
+
+
+def clear_proxy_credentials(uid):
+    data = load_secrets()
+    if uid in data:
+        del data[uid]
+        save_secrets(data)
+
+
+def redact(text, creds=None):
+    text = str(text or "")
+    if creds:
+        for value in creds:
+            if value and len(value) >= 2:
+                text = text.replace(value, "***")
+    return text
+
+
+# -------------------------------------------------------- proxy profiles
+
+
+def clean_proxy_host(value):
+    host = str(value or "").strip()
+    if not host or len(host) > 253 or any(c.isspace() for c in host):
+        raise RuntimeError("Enter the proxy server's host name or IP address")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+            raise RuntimeError("That proxy address is not usable")
+        return str(ip)
+    except ValueError:
+        pass
+    if "/" in host or "@" in host or ":" in host:
+        raise RuntimeError("Enter just the proxy host name, not an URL")
+    try:
+        host = host.rstrip(".").encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        raise RuntimeError("That proxy host name is not valid")
+    if len(host) > 253 or not re.fullmatch(
+        r"(?=.{1,253}$)[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?"
+        r"(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?)*",
+        host,
+    ):
+        raise RuntimeError("That proxy host name is not valid")
+    return host
+
+
+def clean_proxy_port(value):
+    value = str(value or "").strip()
+    if not value.isdigit() or not (1 <= int(value) <= 65535):
+        raise RuntimeError("Enter a proxy port between 1 and 65535")
+    return int(value)
+
+
+def clean_proxy_name(value, host, port):
+    name = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or "")).strip()
+    if not name:
+        name = f"{host}:{port}"
+    if len(name) > 80:
+        raise RuntimeError("That server name is too long")
+    return name
+
+
+def proxy_profile(s, uid):
+    return next((p for p in s.get("proxies", []) if p.get("uuid") == uid), None)
+
+
+class _PinnedDoHConnection(http.client.HTTPSConnection):
+    """HTTPS to a fixed IP with SNI/certificate verification for Cloudflare."""
+
+    def __init__(self, host, port, *, address=PROXY_DOH_SERVER, **kwargs):
+        self.pinned_address = address
+        super().__init__(host, port, **kwargs)
+
+    def connect(self):
+        raw = socket.create_connection((self.pinned_address, 443), self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(raw, server_hostname=PROXY_DOH_NAME)
+        except BaseException:
+            raw.close()
+            raise
+
+
+def secure_proxy_host_lookup(host, timeout=6, bootstrap_server=PROXY_DOH_SERVER):
+    """Resolve A/AAAA only through authenticated HTTPS DoH; never use getaddrinfo."""
+    found = []
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    for record_type in ("A", "AAAA"):
+        connection = _PinnedDoHConnection(
+            PROXY_DOH_NAME, 443, address=bootstrap_server, timeout=timeout, context=context
+        )
+        try:
+            query = urlencode({"name": host, "type": record_type})
+            connection.request(
+                "GET", "/dns-query?" + query,
+                headers={"accept": "application/dns-json", "user-agent": "Quickshell-VPN/1"},
+            )
+            response = connection.getresponse()
+            if response.status != 200:
+                raise RuntimeError(f"Encrypted DNS returned HTTP {response.status}")
+            raw = response.read(65537)
+            if len(raw) > 65536:
+                raise RuntimeError("Encrypted DNS response was unexpectedly large")
+            payload = json.loads(raw.decode("utf-8"))
+            if payload.get("Status") not in (0, None):
+                continue
+            wanted_type = 1 if record_type == "A" else 28
+            for answer in payload.get("Answer", []):
+                if answer.get("type") != wanted_type:
+                    continue
+                try:
+                    address = ipaddress.ip_address(answer.get("data", ""))
+                except ValueError:
+                    continue
+                if (address.is_unspecified or address.is_reserved or address.is_multicast
+                        or address.is_loopback or address.is_link_local):
+                    continue
+                found.append(str(address))
+        except (OSError, ssl.SSLError, http.client.HTTPException, ValueError, TypeError, AttributeError) as error:
+            raise VpnError(
+                f"Could not resolve the proxy server {host} using encrypted DNS",
+                "The bootstrap uses verified HTTPS to Cloudflare DNS and does not fall back to the system resolver. " + str(error),
+            )
+        finally:
+            connection.close()
+    # Prefer IPv4 where available, but retain IPv6-only proxy destinations.
+    v4 = [item for item in found if ":" not in item]
+    result = list(dict.fromkeys(v4 + found))[:8]
+    if not result:
+        raise VpnError(
+            f"Could not resolve the proxy server {host}",
+            "Encrypted DNS returned no usable A or AAAA records. Check the hostname and network connection.",
+        )
+    return result
+
+
+def proxy_endpoint(profile, bootstrap_server=PROXY_DOH_SERVER):
+    """Build direct endpoint metadata using literals or authenticated DoH only."""
+    host, proxy_port = profile["host"], int(profile["port"])
+    try:
+        address = ipaddress.ip_address(host)
+        if (address.is_unspecified or address.is_reserved or address.is_multicast
+                or address.is_loopback or address.is_link_local):
+            raise VpnError("That proxy address is not externally reachable")
+        found = [str(address)]
+    except ValueError:
+        if bootstrap_server == PROXY_DOH_SERVER:
+            found = secure_proxy_host_lookup(host)
+        else:
+            found = secure_proxy_host_lookup(host, bootstrap_server=bootstrap_server)
+    return {"host": host, "port": proxy_port, "proto": "tcp", "ips": found}
+
+
+def proxy_server_ip(endpoint):
+    """Return the one address selected for the physical upstream route."""
+    selected = endpoint.get("server")
+    if selected:
+        try:
+            return str(ipaddress.ip_address(selected))
+        except ValueError:
+            raise RuntimeError("The selected proxy server address is invalid")
+    ips = endpoint.get("ips") or []
+    if not ips:
+        raise RuntimeError("The proxy server has no usable address")
+    return next((ip for ip in ips if ":" not in ip), ips[0])
+
+
+def select_proxy_upstream(endpoint):
+    """Choose only a resolved endpoint whose kernel route is non-tunnel.
+
+    `ip route get` is important here: a proxy may be on a private LAN prefix
+    with a directly connected route and no gateway, not on the default route.
+    """
+    for candidate in endpoint.get("ips") or []:
+        try:
+            address = ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        code, out, _ = run(["ip", "-j", f"-{address.version}", "route", "get", str(address)], timeout=3)
+        try:
+            route = json.loads(out)[0] if code == 0 else {}
+        except (ValueError, IndexError, TypeError):
+            route = {}
+        dev = route.get("dev", "")
+        if dev and dev != PROXY_IFACE and not TUNNEL_DEV.match(dev):
+            return str(address), route.get("gateway", ""), dev
+    raise RuntimeError("No physical IPv4 or IPv6 route is available to reach the proxy server")
+
+
+def root_owned_executable(path):
+    try:
+        resolved = Path(path).resolve(strict=True)
+        st = resolved.stat()
+    except OSError:
+        return ""
+    if not resolved.is_file() or st.st_uid != 0 or st.st_mode & 0o022:
+        return ""
+    if not os.access(resolved, os.X_OK):
+        return ""
+    for parent in (resolved.parent, *resolved.parent.parents):
+        try:
+            pst = parent.stat()
+        except OSError:
+            return ""
+        if pst.st_uid != 0 or pst.st_mode & 0o022:
+            return ""
+        if parent == Path("/"):
+            break
+    return str(resolved)
+
+
+def sing_box_binary():
+    """The root-owned sing-box the firewall helper will run, for status only."""
+    candidates = [
+        "/usr/local/lib/quickshell/sing-box",
+        "/usr/local/bin/sing-box",
+        "/usr/bin/sing-box",
+    ]
+    found = shutil.which("sing-box")
+    if found:
+        candidates.append(found)
+    for path in candidates:
+        usable = root_owned_executable(path)
+        if usable:
+            return usable
+    return ""
+
+
+def scan_proxy_active(s):
+    """Treat only the root helper's verified process + dual-stack TUN as active."""
+    uid = s.get("wanted", "")
+    profile = proxy_profile(s, uid) if uid else None
+    if profile is None or profile.get("type") not in PROXY_TYPES:
+        if s.get("proxyStarting"):
+            s["proxyStarting"] = False
+        return {}
+    try:
+        status = helper("proxy-status")
+    except RuntimeError as error:
+        s["proxyError"] = str(error)
+        status = {}
+    if status.get("ready") and status.get("interface") == PROXY_IFACE:
+        s["proxyStarting"] = False
+        return {
+            uid: {
+                "state": "connected", "iface": PROXY_IFACE,
+                "ip": PROXY_ADDRESS.split("/")[0], "gateway": "",
+                "ip6": True, "dns": [], "proxy": True,
+            }
+        }
+    if s.get("proxyStarting") and time.time() - float(s.get("proxyTry") or 0) <= 60:
+        return {
+            uid: {
+                "state": "connecting", "iface": "", "ip": "", "gateway": "",
+                "ip6": False, "dns": [], "proxy": True,
+            }
+        }
+    if s.get("proxyStarting"):
+        s["proxyStarting"] = False
+    if status.get("running") and not status.get("ready"):
+        s["proxyError"] = "The sing-box process is running but its dual-stack tunnel is not ready"
+    return {}
+
+
+def proxy_starting(s):
+    return bool(s.get("proxyStarting") and time.time() - float(s.get("proxyTry") or 0) <= 60)
+
+
+def proxy_failure_detail(profile, detail=""):
+    out = [
+        f"Proxy: {profile.get('name', '')} ({profile.get('type', '')})",
+        f"Address: {profile.get('host', '')}:{profile.get('port', '')}",
+    ]
+    if profile.get("type") == "https":
+        out.append(
+            "TLS certificate verification is on (the proxy certificate must match the host name)."
+        )
+    if detail:
+        out += ["", detail]
+    else:
+        out += [
+            "",
+            "sing-box is run by the firewall helper. Check that it is installed "
+            "and that the proxy address and port are reachable.",
+        ]
+    return "\n".join(out)
 
 
 # ---------------------------------------------------------------- profiles
@@ -410,6 +820,29 @@ def scan_profiles(s):
                 "needsAuth": "password" in data.get("connection-type", "")
                 and not meta.get("authSaved"),
                 "endpoint": f"{eps[0]['host']}:{eps[0]['port']}" if eps else "",
+                "cc": meta.get("cc", ""),
+                "country": meta.get("country", ""),
+                "city": meta.get("city", ""),
+            }
+        )
+    # Proxy profiles live in the card's own state; they are not NetworkManager
+    # connections. Their metadata still sits in s["profiles"] so the firewall
+    # helper, endpoint learning and country lookup see one server list.
+    proxy_ids = set()
+    for p in s.get("proxies", []):
+        uuid = p.get("uuid", "")
+        if not uuid:
+            continue
+        proxy_ids.add(uuid)
+        seen.add(uuid)
+        meta = s["profiles"].setdefault(uuid, {})
+        out.append(
+            {
+                "uuid": uuid,
+                "name": p.get("name", p.get("host", "")),
+                "type": p.get("type", "socks5"),
+                "needsAuth": bool(p.get("needsAuth")),
+                "endpoint": f"{p.get('host', '')}:{p.get('port', '')}",
                 "cc": meta.get("cc", ""),
                 "country": meta.get("country", ""),
                 "city": meta.get("city", ""),
@@ -743,9 +1176,11 @@ def split_modes(s):
     legacy = st.get("split", "off")
     if legacy not in SPLIT_MODES:
         legacy = "off"
+
     def pick(key, fallback):
         value = st.get(key, fallback)
         return value if value in SPLIT_MODES else fallback
+
     return {
         "networks": pick("split", legacy),
         "lists": pick("splitLists", legacy),
@@ -797,7 +1232,9 @@ def subtract_networks(excluded, included):
             pieces.append((cur, b))
         cls = ipaddress.IPv4Address if net.version == 4 else ipaddress.IPv6Address
         for s, e in pieces:
-            result.extend(str(n) for n in ipaddress.summarize_address_range(cls(s), cls(e)))
+            result.extend(
+                str(n) for n in ipaddress.summarize_address_range(cls(s), cls(e))
+            )
     return clean_networks(result)
 
 
@@ -866,6 +1303,14 @@ def physical_default(skip, family=4):
             return r.get("gateway", ""), dev
     return "", ""
 
+def proxy_bootstrap_route():
+    """Pick a reachable pinned DoH address on the available physical family."""
+    for family, server in ((4, PROXY_DOH_SERVER), (6, PROXY_DOH_SERVER_V6)):
+        gateway, dev = physical_default({PROXY_IFACE}, family)
+        if dev:
+            return {"server": server, "gateway": gateway, "iface": dev}
+    return {}
+
 
 PROBES = ("1.1.1.1", "9.9.9.9")
 
@@ -890,6 +1335,8 @@ def update_fixed(s, act):
     helper has added its routes the probe would say "no leak" and the
     routes would flap in and out."""
     current = next((u for u, a in act.items() if a.get("state") == "connected"), "")
+    if current and act[current].get("proxy"):
+        return
     iface = act[current].get("iface", "") if current else ""
     mode = effective_split(s)["mode"]
     if not iface or mode == "include":
@@ -917,114 +1364,167 @@ def bypass_path():
 
 
 def desired(s, act, profs):
-    """What the firewall and routing should look like right now."""
+    """Produce one authoritative firewall/routing config, including proxy mode."""
     st = s["settings"]
-    current = next(iter(act), "")
-    iface = act[current]["iface"] if current else ""
-    mode = st["killswitch"]
-    ks_on = mode == "always" or (mode == "auto" and bool(s["wanted"]))
-    if mode == "always":
-        uuids = [p["uuid"] for p in profs]
-    else:
-        uuids = [u for u in (current, s["wanted"]) if u]
-    ips = sorted(
-        {
-            ip
-            for u in uuids
-            for e in s["profiles"].get(u, {}).get("endpoints", [])
-            for ip in e.get("ips", [])
-        }
+    wanted = s.get("wanted", "")
+    wanted_proxy = proxy_profile(s, wanted) if wanted else None
+    proxy_mode = bool(wanted_proxy and wanted_proxy.get("type") in PROXY_TYPES)
+    # Prefer the explicitly wanted tunnel, not arbitrary dict iteration order.
+    current = wanted if wanted in act else next(
+        (u for u, a in act.items() if a.get("state") == "connected"), ""
     )
+    iface = PROXY_IFACE if proxy_mode else (act[current]["iface"] if current else "")
+    mode = st["killswitch"]
+    # A proxy cannot safely fall back to direct access. Keep the kill switch
+    # armed throughout bootstrap, startup, failure and retry—even in Off mode.
+    ks_on = proxy_mode or mode == "always" or (mode == "auto" and bool(wanted))
+    if mode == "always":
+        # Proxy endpoints are not VPN control-plane peers. Keeping them in
+        # this broad exception after disconnect would allow arbitrary traffic
+        # to every port on the proxy IP while Always is armed.
+        uuids = [p["uuid"] for p in profs if p.get("type") not in PROXY_TYPES]
+    else:
+        uuids = [u for u in (current, wanted) if u and not proxy_profile(s, u)]
+    ips = sorted({
+        ip for uid in uuids
+        for endpoint in s["profiles"].get(uid, {}).get("endpoints", [])
+        for ip in endpoint.get("ips", [])
+    })
     eff = effective_split(s)
-    split = eff["mode"]
-    cidrs = eff["cidrs"]
+    split, cidrs = eff["mode"], eff["cidrs"]
     app_mode = eff["appsMode"]
     path = bypass_path() if app_mode in ("exclude", "include") else ""
-    connected = bool(current) and act[current].get("state") == "connected"
-    full = connected and bool(iface) and split != "include"
-    fixed = bool(full and s.get("fixed") == iface and ips)
-    no_dns = bool(full and st["dns"] and not act[current].get("dns"))
+    connected = bool(current) and act.get(current, {}).get("state") == "connected"
+    full = (proxy_mode or (connected and bool(iface))) and split != "include"
     gw, dev = ("", "")
-    if split == "exclude" or (path and app_mode == "exclude") or fixed:
-        gw, dev = physical_default({iface})
     gw6, dev6 = ("", "")
-    if (split == "exclude" and any(":" in c for c in cidrs)) or fixed:
+    if proxy_mode:
+        # Split exclusions and app bypasses must use the physical uplink.
+        gw, dev = physical_default({PROXY_IFACE}, 4)
+        gw6, dev6 = physical_default({PROXY_IFACE}, 6)
+    elif split == "exclude" or (path and app_mode == "exclude") or (connected and s.get("fixed") == iface):
+        gw, dev = physical_default({iface})
+    if not proxy_mode and ((split == "exclude" and any(":" in c for c in cidrs)) or (connected and s.get("fixed") == iface)):
         gw6, dev6 = physical_default({iface}, 6)
-    exclude = split == "exclude"
+
+    proxy_cfg = {"on": False, "bootstrap": False}
+    fixed = False
+    no_dns = bool(connected and not proxy_mode and full and st["dns"] and not act[current].get("dns"))
+    if proxy_mode:
+        profile = wanted_proxy
+        endpoints = s["profiles"].get(wanted, {}).get("endpoints", [])
+        server = ""
+        selected_endpoint = endpoints[0] if endpoints else {}
+        if selected_endpoint:
+            try:
+                server = proxy_server_ip(selected_endpoint)
+            except (RuntimeError, ValueError):
+                server = ""
+        upstream_iface, upstream_gw = dev, gw
+        if server and ":" in server:
+            upstream_gw, upstream_iface = gw6, dev6
+        # Keep the actual route-get result, not just the physical default.
+        # Private/LAN proxies often have a connected route with no gateway or
+        # live on a different NIC; replacing that with the default gateway can
+        # route the proxy socket out the wrong interface (or into the tunnel).
+        if selected_endpoint.get("upstream_iface"):
+            upstream_iface = selected_endpoint["upstream_iface"]
+            upstream_gw = selected_endpoint.get("upstream_gw", "")
+        bootstrap_route = s.get("proxyBootstrap") or {}
+        if not server and bootstrap_route:
+            # Bootstrap may be the only family with a default route. The
+            # bootstrap socket uses that interface; once resolved, the actual
+            # proxy endpoint selects its own matching physical route.
+            upstream_iface = bootstrap_route.get("iface", upstream_iface)
+            upstream_gw = bootstrap_route.get("gateway", upstream_gw)
+        credentials = proxy_credentials(wanted)
+        proxy_cfg = {
+            "on": bool(server),
+            "bootstrap": not bool(server) and not _is_ip_literal(profile.get("host", "")),
+            "iface": PROXY_IFACE,
+            "type": profile.get("type", ""),
+            "host": profile.get("host", ""),
+            "port": int(profile.get("port", 0) or 0),
+            "server": server,
+            "upstream_iface": upstream_iface,
+            "upstream_gw": upstream_gw,
+            "bootstrap_iface": bootstrap_route.get("iface", dev),
+            "bootstrap_server": bootstrap_route.get("server", PROXY_DOH_SERVER),
+            "bootstrap_gw": bootstrap_route.get("gateway", gw),
+            "username": credentials[0] if credentials else "",
+            "password": credentials[1] if credentials else "",
+        }
+        # A configured proxy hostname still needs its DoH bootstrap route.
+        if proxy_cfg["bootstrap"] and not proxy_cfg["bootstrap_iface"]:
+            proxy_cfg["bootstrap"] = False
+        fixed = bool(full and server and upstream_iface)
+    elif connected:
+        fixed = bool(full and s.get("fixed") == iface and ips and dev)
+
     bypass = {
         "on": False,
         "mode": app_mode if app_mode in ("exclude", "include") else "exclude",
-        "path": "",
-        "gw": "",
-        "dev": "",
-        "iface": "",
-        "v6": False,
+        "path": "", "gw": "", "dev": "", "iface": "", "v6": False,
     }
     if path and app_mode == "exclude" and dev:
         bypass.update(on=True, path=path, gw=gw, dev=dev)
     elif path and app_mode == "include" and iface:
-        bypass.update(
-            on=True,
-            path=path,
-            iface=iface,
-            v6=bool(act[current].get("ip6")),
-        )
+        bypass.update(on=True, path=path, iface=iface, v6=bool(proxy_mode or act.get(current, {}).get("ip6")))
+
+    if proxy_mode:
+        # A proxy endpoint is not a VPN peer. vpn-fw.py adds only the
+        # protocol/port-specific socket exception (and SOCKS5 UDP relay),
+        # rather than allowing every protocol/port to that IP.
+        endpoints_for_guard = []
+    else:
+        endpoints_for_guard = ips
     return {
         "ks": {
-            "on": ks_on,
-            "iface": iface,
-            "endpoints": ips,
-            "lan": bool(st["lan"]),
-            "dns": bool(st["dns"]),
-            "persist": mode == "always",
+            "on": ks_on, "iface": iface if (connected or proxy_mode) else "",
+            "endpoints": endpoints_for_guard, "lan": bool(st["lan"]),
+            "dns": bool(st["dns"]), "persist": mode == "always",
         },
         "split": {
-            "mode": split,
-            "cidrs": cidrs,
+            "mode": split, "cidrs": cidrs,
             "iface": iface if split == "include" else "",
-            "gw": gw if exclude else "",
-            "dev": dev if exclude else "",
-            "gw6": gw6 if exclude else "",
-            "dev6": dev6 if exclude else "",
+            "gw": gw if split == "exclude" else "",
+            "dev": dev if split == "exclude" else "",
+            "gw6": gw6 if split == "exclude" else "",
+            "dev6": dev6 if split == "exclude" else "",
         },
         "bypass": bypass,
-        # Whole system through the tunnel: no IPv6 or plain DNS side doors
-        # while it is up, and, if it does not carry the default route, the
-        # helper puts it there.
         "guard": {
-            "on": full,
-            "iface": iface if full else "",
-            "v6": bool(full and act[current].get("ip6")),
+            "on": full, "iface": iface if full else "",
+            "v6": bool(full and (proxy_mode or act.get(current, {}).get("ip6"))),
             "dns": bool(st["dns"]),
             "dns_servers": list(FALLBACK_DNS) if no_dns else [],
-            # Plain DNS that would leave outside the tunnel is sent to the tunnel's
-            # own resolver (or the fallback), so names resolve whatever the system
-            # resolver is set to.
             "redirect": (
-                [
-                    next(
-                        (d for d in act[current].get("dns", []) if ":" not in d),
-                        FALLBACK_DNS[0],
-                    )
-                ]
-                if full and st["dns"]
-                else []
+                [next((dns for dns in act.get(current, {}).get("dns", []) if ":" not in dns), FALLBACK_DNS[0])]
+                if full and st["dns"] and not proxy_mode else []
             ),
         },
         "fix": {
-            "on": fixed,
-            "iface": iface if fixed else "",
-            "gw": gw if fixed else "",
-            "dev": dev if fixed else "",
-            "gw6": gw6 if fixed else "",
-            "dev6": dev6 if fixed else "",
+            "on": bool(fixed and full), "iface": iface if fixed and full else "",
+            "gw": upstream_gw if proxy_mode and fixed else (gw if fixed else ""),
+            "dev": upstream_iface if proxy_mode and fixed else (dev if fixed else ""),
+            "gw6": upstream_gw if proxy_mode and fixed and server and ":" in server else (gw6 if fixed else ""),
+            "dev6": upstream_iface if proxy_mode and fixed and server and ":" in server else (dev6 if fixed else ""),
         },
+        "proxy": proxy_cfg,
     }
+
+
+def _is_ip_literal(value):
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except (ValueError, TypeError):
+        return False
 
 
 def is_empty(cfg):
     sp = cfg["split"]
-    if cfg["ks"]["on"] or cfg["bypass"]["on"] or cfg["guard"]["on"] or cfg["fix"]["on"]:
+    if cfg["ks"]["on"] or cfg["bypass"]["on"] or cfg["guard"]["on"] or cfg["fix"]["on"] or cfg.get("proxy", {}).get("on") or cfg.get("proxy", {}).get("bootstrap"):
         return False
     return not (
         (sp["mode"] == "exclude" and sp["dev"] and sp["cidrs"])
@@ -1036,7 +1536,7 @@ def helper(*args, payload=None):
     code, out, err = run(
         ["sudo", "-n", HELPER, *args],
         stdin=json.dumps(payload) if payload is not None else None,
-        timeout=25,
+        timeout=45,
     )
     try:
         d = json.loads(out) if out.strip() else {}
@@ -1185,8 +1685,18 @@ def sync(s, act, profs, force=False):
                 "Run install-vpn-helper.sh again"
             )
     except RuntimeError as e:
-        s["fwError"] = str(e)
-        s["ksOn"] = False
+        message = str(e)
+        s["fwError"] = message
+        # The root helper reports this only after nftables accepted the policy,
+        # or after its block-all fallback was installed. Do not claim protection
+        # when sudo/helper execution itself failed.
+        s["ksOn"] = bool(
+            "[firewall policy retained]" in message
+            or (
+                cfg["ks"]["on"]
+                and ("[firewall policy installed]" in message or "All traffic is blocked" in message)
+            )
+        )
 
 
 def learn_endpoints(s, uuid, iface):
@@ -1223,6 +1733,7 @@ def counters(iface):
 def snapshot(s, force=False):
     profs = scan_profiles(s)
     act = scan_active()
+    act.update(scan_proxy_active(s))
     current = next(
         (u for u, a in act.items() if a["state"] == "connected"), ""
     ) or next(iter(act), "")
@@ -1316,11 +1827,20 @@ def build_status(s, profs, act, current, info):
         "helperVersion": int(s.get("helperVersion") or 0),
         "helperCurrent": int(s.get("helperVersion") or 0) >= HELPER_VERSION,
         "fwError": s["fwError"],
+        "proxy": {
+            "active": bool(current and info.get("proxy") and state == "connected"),
+            "configured": any(p.get("type") in PROXY_TYPES for p in profs),
+            "singbox": bool(sing_box_binary()),
+            "error": s.get("proxyError", ""),
+        },
         "warnings": s["warnings"],
         "killArmed": s["ksOn"],
         "blocking": bool(s["ksOn"] and state != "connected" and mode_now != "include"),
         "reconnecting": bool(
-            s["wanted"] and not current and st["reconnect"] and not s["gaveUp"]
+            s["wanted"]
+            and not current
+            and (st["reconnect"] or s.get("bootPending") == s["wanted"])
+            and not s["gaveUp"]
         ),
         "gaveUp": s["gaveUp"],
         "tunnel": {
@@ -1348,16 +1868,34 @@ def cmd_tick():
     with locked() as s:
         boot = read("/proc/sys/kernel/random/boot_id")
         if s["boot"] != boot:
-            # First run since the computer started: nothing is connected yet.
+            # Start-on-boot is a one-shot connection request. Keep it separate
+            # from Auto-reconnect: turning Auto-reconnect off must not disable
+            # the explicit request to connect once after the next boot.
+            boot_target = s["last"] if s["settings"]["autoconnect"] else ""
             s.update(
                 boot=boot,
                 applied="",
                 tried=0,
                 fails=0,
                 gaveUp=False,
-                wanted=s["last"] if s["settings"]["autoconnect"] else "",
+                wanted=boot_target,
+                bootPending=boot_target,
             )
         profs, act, current, info = snapshot(s)
+        boot_pending = s.get("bootPending", "")
+        if boot_pending and not any(p["uuid"] == boot_pending for p in profs):
+            # The remembered profile may have been removed outside this card.
+            # Do not leave a stale wanted UUID or retry it forever.
+            if s["wanted"] == boot_pending:
+                s["wanted"] = ""
+            if s["last"] == boot_pending:
+                s["last"] = ""
+            s["bootPending"] = ""
+            boot_pending = ""
+        if boot_pending and current == boot_pending:
+            # NetworkManager may have brought the profile up independently.
+            s["bootPending"] = ""
+            boot_pending = ""
         now = time.time()
         # When the helper is missing or older than this script, let the card
         # ask for administrator approval once per boot/version and install
@@ -1397,7 +1935,8 @@ def cmd_tick():
         if (
             s["wanted"]
             and not current
-            and s["settings"]["reconnect"]
+            and not proxy_starting(s)
+            and (s["settings"]["reconnect"] or boot_pending == s["wanted"])
             and not s["gaveUp"]
             and any(p["uuid"] == s["wanted"] for p in profs)
             and time.time() - s["tried"] >= due
@@ -1423,17 +1962,49 @@ def ping_once(host, dev=None):
     return float(m.group(1)) if m else None
 
 
+def curl_probe(dev, target, timeout=3):
+    url = target if "://" in target else f"https://{target}/"
+    code, out, _ = run(
+        [
+            "curl",
+            "-sS",
+            "-m",
+            str(timeout),
+            "--interface",
+            dev,
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{time_total}",
+            url,
+        ],
+        timeout=timeout + 2,
+    )
+    try:
+        return round(float(out.strip()) * 1000) if code == 0 else None
+    except ValueError:
+        return None
+
+
 def cmd_probe(dev, gateway=""):
-    target = load()["settings"]["probe"]
+    s = load()
+    target = s["settings"]["probe"]
     rx, tx = counters(dev) if dev else (0, 0)
     ms = None
     if dev:
-        with ThreadPoolExecutor(2) as pool:
-            jobs = [pool.submit(ping_once, target, dev)]
-            if gateway:
-                jobs.append(pool.submit(ping_once, gateway, dev))
-            results = [j.result() for j in jobs]
-        ms = next((r for r in results if r is not None), None)
+        proxy_active = bool(dev == PROXY_IFACE and s.get("wanted") and proxy_profile(s, s.get("wanted")))
+        if proxy_active:
+            # sing-box's SOCKS5 / HTTP outbounds cannot carry ICMP echo, so
+            # ping would always look lost. Test an HTTPS request through the
+            # tunnel instead and report its round-trip time.
+            ms = curl_probe(dev, "https://www.cloudflare.com/cdn-cgi/trace")
+        else:
+            with ThreadPoolExecutor(2) as pool:
+                jobs = [pool.submit(ping_once, target, dev)]
+                if gateway:
+                    jobs.append(pool.submit(ping_once, gateway, dev))
+                results = [j.result() for j in jobs]
+            ms = next((r for r in results if r is not None), None)
     return {"ms": ms, "rx": rx, "tx": tx, "t": time.time()}
 
 
@@ -1682,7 +2253,9 @@ def cmd_leaktest():
     internet except through the tunnel: routes, the address the world sees,
     what happens to a connection forced out of the physical interface, DNS and
     IPv6. Every check says what it found, so a failure can be acted on."""
-    act = scan_active()
+    with locked() as s:
+        act = scan_active()
+        act.update(scan_proxy_active(s))
     current = next((u for u, a in act.items() if a["state"] == "connected"), "")
     if not current:
         raise RuntimeError("Connect to a server first, then run the leak test")
@@ -1946,20 +2519,176 @@ def prepare_split(uuid, kind, mode, forced=False, fallback_dns=False):
     return include
 
 
+def proxy_helper_problem(s):
+    """A proxy is unusable without the matching root helper and firewall model."""
+    if not Path(HELPER).exists():
+        return VpnError(
+            "Proxy profiles need the firewall helper",
+            "Install it from the Shield page or run: sh " + str(INSTALLER),
+        )
+    version = helper_version(s)
+    if version < HELPER_VERSION:
+        return RuntimeError(
+            f"The firewall helper is out of date (version {version}; need {HELPER_VERSION}). "
+            "Update it from the Shield page before connecting a proxy."
+        )
+    if s.get("fwError"):
+        return RuntimeError("The firewall helper did not apply the proxy policy: " + s["fwError"])
+    return None
+
+
+def cmd_connect_proxy(uuid, profiling, creds, quiet):
+    """Apply the firewall first, resolve via pinned DoH, then start root-owned sing-box."""
+    new_creds = None
+    use_creds = None
+    committed = False
+    profile = dict(profiling or {})
+    try:
+        if creds:
+            if not creds[0] or not creds[1]:
+                raise RuntimeError("Enter both a proxy user name and password")
+            if len(creds[0]) > 512 or len(creds[1]) > 1024:
+                raise RuntimeError("That proxy login is too long")
+            new_creds = (creds[0], creds[1])
+        # Validate privilege helper before changing wanted state.
+        with locked() as s:
+            if quiet and (s["wanted"] != uuid or not (s["settings"]["reconnect"] or s.get("bootPending") == uuid)):
+                return {"ok": True}
+            live = proxy_profile(s, uuid)
+            if live is None:
+                raise RuntimeError("That proxy no longer exists")
+            profile = dict(live)
+            if helper_version(s) < HELPER_VERSION:
+                raise RuntimeError(f"Update the firewall helper to version {HELPER_VERSION} before using a proxy")
+            if not Path(HELPER).exists():
+                raise RuntimeError("The firewall helper is not installed")
+            if new_creds:
+                store_proxy_credentials(uuid, *new_creds)
+                live["authSaved"] = True
+            use_creds = new_creds or proxy_credentials(uuid)
+            if live.get("needsAuth") and not use_creds:
+                raise RuntimeError("This proxy needs a user name and password")
+            # Keep proxy profile metadata free of the secret. The helper receives
+            # credentials only on stdin and keeps its active config root-only.
+            s["profiles"].setdefault(uuid, {})["endpoints"] = []
+            bootstrap_route = {} if _is_ip_literal(profile.get("host", "")) else proxy_bootstrap_route()
+            s["proxyBootstrap"] = bootstrap_route
+            s.update(
+                wanted=uuid, tried=time.time(), proxyStarting=True,
+                proxyTry=time.time(), proxyError="", fails=0 if not quiet else s["fails"],
+                gaveUp=False if not quiet else s["gaveUp"],
+            )
+            if not quiet:
+                s["bootPending"] = ""
+            committed = True
+            # The first snapshot installs a fail-closed kill switch and only
+            # the pinned HTTPS DoH bootstrap exception for hostnames.
+            snapshot(s, force=True)
+            if s.get("fwError"):
+                raise RuntimeError("Could not arm the proxy firewall: " + s["fwError"])
+            if not _is_ip_literal(profile.get("host", "")) and not bootstrap_route:
+                raise RuntimeError("No physical IPv4 or IPv6 default route is available for encrypted proxy DNS bootstrap")
+        # With the bootstrap firewall active, resolve host names exclusively
+        # over authenticated HTTPS to a pinned Cloudflare IPv4 or IPv6 resolver.
+        endpoint = proxy_endpoint(profile, bootstrap_route.get("server", PROXY_DOH_SERVER))
+        server_ip, gateway, upstream = select_proxy_upstream(endpoint)
+        # Do not keep unselected DNS answers in the kill-switch endpoint allowlist.
+        endpoint["server"] = server_ip
+        endpoint["ips"] = [server_ip]
+        endpoint["upstream_iface"] = upstream
+        endpoint["upstream_gw"] = gateway
+        if new_creds:
+            store_proxy_credentials(uuid, *new_creds)
+        with locked() as s:
+            live = proxy_profile(s, uuid)
+            if live is None:
+                raise RuntimeError("That proxy no longer exists")
+            s["profiles"].setdefault(uuid, {})["endpoints"] = [endpoint]
+            s.update(proxyStarting=True, proxyTry=time.time(), proxyError="")
+            # Re-apply with the resolved numeric endpoint and physical host
+            # route. The root helper starts sing-box only after nftables loads.
+            snapshot(s, force=True)
+            if s.get("fwError"):
+                raise RuntimeError("The proxy tunnel could not be started: " + s["fwError"])
+            status = helper("proxy-status")
+            if not status.get("ready") or status.get("interface") != PROXY_IFACE:
+                raise RuntimeError("sing-box did not create its protected dual-stack tunnel")
+            live["needsAuth"] = False
+            live["authSaved"] = bool(use_creds)
+            s["proxyBootstrap"] = {}
+            s.update(
+                proxyStarting=False, proxyError="", last=uuid, connMode=effective_split(s)["mode"],
+                fails=0, gaveUp=False,
+            )
+            if s.get("bootPending") == uuid:
+                s["bootPending"] = ""
+            # Replace any competing NetworkManager VPN only after the proxy is
+            # proven ready; the firewall was already closed before bootstrap.
+        for other in scan_active():
+            if other != uuid:
+                run(["nmcli", "connection", "down", "uuid", other])
+        with locked() as s:
+            snapshot(s, force=True)
+            problem = proxy_helper_problem(s)
+            if problem is not None:
+                raise problem
+        return {"ok": True}
+    except Exception as error:
+        message = redact(str(error), use_creds)
+        auth_fail = bool(PROXY_AUTH_FAILURE.search(message))
+        with locked() as s:
+            s["proxyStarting"] = False
+            # Do NOT clear wanted on any post-commit failure. That would turn
+            # off an Auto/Off kill switch and expose direct traffic. The user
+            # must explicitly disconnect after seeing the error.
+            if committed:
+                s["proxyError"] = message
+                if quiet:
+                    s["fails"] += 1
+                    s["gaveUp"] = s["fails"] >= 5
+            if auth_fail:
+                clear_proxy_credentials(uuid)
+                item = proxy_profile(s, uuid)
+                if item is not None:
+                    item["needsAuth"] = True
+                    item["authSaved"] = False
+            # Force retry to re-evaluate the exact state. When endpoint lookup
+            # failed the bootstrap firewall remains; after sing-box failure the
+            # root helper keeps the kill switch installed.
+            snapshot(s, force=False)
+        if isinstance(error, VpnError):
+            raise VpnError(message, redact(error.detail, use_creds))
+        raise VpnError(message, proxy_failure_detail(profile, [], use_creds))
+
+
 def cmd_connect(uuid, creds=None, quiet=False):
     with locked() as s:
+        if quiet and (
+            s["wanted"] != uuid
+            or not (s["settings"]["reconnect"] or s.get("bootPending") == uuid)
+        ):
+            # The request may have been cancelled after the reconnect process
+            # was queued but before it acquired the state lock.
+            return {"ok": True}
         profs = scan_profiles(s)
         prof = next((p for p in profs if p["uuid"] == uuid), None)
         if prof is None:
             raise RuntimeError("That server no longer exists")
-        mode = effective_split(s)["mode"]
-        forced = bool(s["profiles"].get(uuid, {}).get("forced"))
-        s.update(wanted=uuid, last=uuid, tried=time.time())
-        if not quiet:
-            s.update(fails=0, gaveUp=False)
-        for e in s["profiles"].setdefault(uuid, {}).get("endpoints", []):
-            e["ips"] = endpoint_ips(e)  # resolved now, before the firewall closes
-        no_dns = bool(s["profiles"][uuid].get("noDns"))
+        is_proxy = prof["type"] in PROXY_TYPES
+        if is_proxy:
+            # The lock is released before the proxy connection starts.
+            proxy_check = dict(prof)
+        else:
+            mode = effective_split(s)["mode"]
+            forced = bool(s["profiles"].get(uuid, {}).get("forced"))
+            s.update(wanted=uuid, tried=time.time())
+            if not quiet:
+                s.update(fails=0, gaveUp=False, bootPending="")
+            for e in s["profiles"].setdefault(uuid, {}).get("endpoints", []):
+                e["ips"] = endpoint_ips(e)  # resolved now, before the firewall closes
+            no_dns = bool(s["profiles"][uuid].get("noDns"))
+    if is_proxy:
+        return cmd_connect_proxy(uuid, proxy_check, creds, quiet)
     try:
         if creds and creds[0] and creds[1]:
             store_credentials(uuid, *creds)
@@ -2004,18 +2733,34 @@ def cmd_connect(uuid, creds=None, quiet=False):
     with locked() as s:
         if creds and creds[0] and creds[1]:
             s["profiles"].setdefault(uuid, {})["authSaved"] = True
-        s.update(connMode=mode, fails=0, gaveUp=False)
+        s.update(last=uuid, connMode=mode, fails=0, gaveUp=False)
+        if s.get("bootPending") == uuid:
+            s["bootPending"] = ""
         snapshot(s, force=True)
     return {"ok": True}
 
 
 def cmd_disconnect():
     with locked() as s:
-        s.update(wanted="", fails=0, gaveUp=False)
+        proxy_ids = {p.get("uuid", "") for p in s.get("proxies", [])}
+        s.update(
+            wanted="", bootPending="", fails=0, gaveUp=False,
+            proxyStarting=False, proxyError="", proxyPid=0, proxyStart="",
+            proxyUuid="", proxyIface="", proxyBootstrap={}, fixed="",
+        )
+        # The root helper stops sing-box and removes its policy routes/firewall
+        # in the same apply transaction; no user-controlled PID is signalled.
+        snapshot(s, force=True)
+        fw_error = s.get("fwError", "")
     for uuid in scan_active():
+        if uuid in proxy_ids:
+            continue
         run(["nmcli", "connection", "down", "uuid", uuid])
     with locked() as s:
         snapshot(s, force=True)
+        fw_error = s.get("fwError", fw_error)
+    if fw_error:
+        raise RuntimeError("Disconnected, but firewall cleanup reported: " + fw_error)
     return {"ok": True}
 
 
@@ -2110,9 +2855,90 @@ def cmd_import(path):
     return {"ok": True, "uuid": uuid, "login": bool(login)}
 
 
+def cmd_proxy(action, *a, creds=None):
+    if action == "add":
+        if len(a) < 4:
+            raise RuntimeError("Use: proxy add NAME socks5|https HOST PORT")
+        name_arg, kind, host_arg, port_arg = a[0], a[1].lower(), a[2], a[3]
+        if kind not in PROXY_TYPES:
+            raise RuntimeError("Choose SOCKS5 or HTTPS for the proxy type")
+        host = clean_proxy_host(host_arg)
+        port = clean_proxy_port(port_arg)
+        name = clean_proxy_name(name_arg, host, port)
+        if creds:
+            if not creds[0] or not creds[1]:
+                raise RuntimeError("Enter both a proxy user name and password")
+            if len(creds[0]) > 512 or len(creds[1]) > 1024:
+                raise RuntimeError("That proxy login is too long")
+            creds = (creds[0], creds[1])
+        uid = str(uuidlib.uuid4())
+        with locked() as s:
+            if any(
+                p.get("type") == kind
+                and p.get("host") == host
+                and int(p.get("port", 0)) == port
+                for p in s.get("proxies", [])
+            ):
+                raise RuntimeError("That proxy is already added")
+            item = {
+                "uuid": uid,
+                "name": name,
+                "type": kind,
+                "host": host,
+                "port": port,
+                "needsAuth": False,
+                "authSaved": bool(creds),
+            }
+            s["proxies"].append(item)
+            s["profiles"].setdefault(uid, {})["endpoints"] = []
+        if creds:
+            try:
+                store_proxy_credentials(uid, *creds)
+            except OSError as e:
+                with locked() as s:
+                    s["proxies"] = [p for p in s["proxies"] if p.get("uuid") != uid]
+                    s["profiles"].pop(uid, None)
+                raise RuntimeError("Could not save the proxy login securely: " + str(e))
+        with locked() as s:
+            snapshot(s, force=True)
+        return {"ok": True, "uuid": uid}
+    if action in ("del", "remove"):
+        uid = a[0] if a else ""
+        with locked() as s:
+            if proxy_profile(s, uid) is None:
+                raise RuntimeError("That proxy no longer exists")
+        return remove_proxy(uid)
+    raise RuntimeError(f"Unknown proxy action {action}")
+
+
+def remove_proxy(uid):
+    with locked() as s:
+        was_wanted = s["wanted"] == uid
+        active = s.get("wanted") == uid
+    if was_wanted or active:
+        cmd_disconnect()
+    with locked() as s:
+        if proxy_profile(s, uid) is None:
+            raise RuntimeError("That proxy no longer exists")
+        s["proxies"] = [p for p in s["proxies"] if p.get("uuid") != uid]
+        s["profiles"].pop(uid, None)
+        if s["last"] == uid:
+            s["last"] = ""
+        if s.get("bootPending") == uid:
+            s["bootPending"] = ""
+        if s["geo"].get("uuid") == uid:
+            s["geo"] = {}
+        snapshot(s, force=True)
+    clear_proxy_credentials(uid)
+    return {"ok": True}
+
+
 def cmd_remove(uuid):
     with locked() as s:
+        is_proxy = proxy_profile(s, uuid) is not None
         was_wanted = s["wanted"] == uuid
+    if is_proxy:
+        return remove_proxy(uuid)
     if was_wanted or uuid in scan_active():
         cmd_disconnect()
     nm("connection", "delete", "uuid", uuid)
@@ -2120,6 +2946,8 @@ def cmd_remove(uuid):
         s["profiles"].pop(uuid, None)
         if s["last"] == uuid:
             s["last"] = ""
+        if s.get("bootPending") == uuid:
+            s["bootPending"] = ""
         snapshot(s, force=True)
     return {"ok": True}
 
@@ -2135,6 +2963,12 @@ def cmd_set(key, value):
             raise RuntimeError(f"Cannot set {key} to {value}")
         if key == "reconnect" and value == "yes":
             s["gaveUp"], s["fails"] = False, 0
+        if key == "autoconnect" and value == "no":
+            pending = s.get("bootPending", "")
+            if pending and s["wanted"] == pending:
+                s["wanted"] = ""
+                s["gaveUp"] = False
+            s["bootPending"] = ""
         snapshot(s, force=True)
     return {"ok": True}
 
@@ -2318,7 +3152,11 @@ def cmd_split(action, *a):
         if action == "mode":
             if len(a) == 2:
                 tab, value = a
-                key = {"networks": "split", "lists": "splitLists", "apps": "splitApps"}.get(tab)
+                key = {
+                    "networks": "split",
+                    "lists": "splitLists",
+                    "apps": "splitApps",
+                }.get(tab)
                 if key is None:
                     raise RuntimeError(f"Unknown split tab {tab}")
                 if value not in SPLIT_MODES:
@@ -2422,6 +3260,9 @@ def main(argv):
         return cmd_disconnect()
     if cmd == "import":
         return cmd_import(a[0])
+    if cmd == "proxy":
+        creds = read_credentials() if a and a[0] == "add" else None
+        return cmd_proxy(*a, creds=creds)
     if cmd == "remove":
         return cmd_remove(a[0])
     if cmd == "set":

@@ -135,6 +135,7 @@ Singleton {
     }
     function failTitle(label) {
         return label === "Importing" ? "Import failed"
+            : label === "Adding proxy" ? "Could not add the proxy"
             : label === "Connecting" || label === "Reconnecting" ? "Connection failed"
             : label === "Disconnecting" ? "Could not disconnect"
             : label === "Saving" ? "Could not save the change"
@@ -201,6 +202,10 @@ Singleton {
 
     function connectTo(uuid, user, password) {
         act("Connecting", ["connect", uuid], user ? user + "\n" + password : "")
+    }
+    function addProxy(name, kind, host, port, user, password) {
+        const secret = user ? user + "\n" + password : ""
+        act("Adding proxy", ["proxy", "add", name, kind, host, port], secret)
     }
     function disconnectAll() {
         act("Disconnecting", ["disconnect"])

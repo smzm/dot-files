@@ -27,7 +27,8 @@ def run_js(body):
             for n in (
                 "sleepZones foldedZones zoneLabel toggleExpansion hourStates "
                 "targetHeights lerpHeights build layoutFor yOf minuteAt slotFor "
-                "snapMinute blocksIn hiddenByFold NORMAL_H EXPANDED_H FOLD_H"
+                "snapMinute blocksIn hiddenByFold dragResult escapeFold foldAnchor keepHourVisible "
+                "NORMAL_H EXPANDED_H FOLD_H"
             ).split()
         ),
         body,
@@ -72,12 +73,19 @@ class LayoutTests(unittest.TestCase):
         self.assertIs(ok, True)
 
     def test_expansion_toggle_rules(self):
-        self.assertEqual(run_js("L.toggleExpansion(null,10)"), {"from": 9, "to": 11})
-        self.assertEqual(run_js("L.toggleExpansion(null,0)"), {"from": 0, "to": 1})
-        self.assertEqual(run_js("L.toggleExpansion(null,23)"), {"from": 22, "to": 23})
+        # exactly the one hour under the cursor, between its two clock times
+        self.assertEqual(run_js("L.toggleExpansion(null,10)"), {"from": 10, "to": 10})
+        self.assertEqual(run_js("L.toggleExpansion(null,0)"), {"from": 0, "to": 0})
+        self.assertEqual(run_js("L.toggleExpansion(null,23)"), {"from": 23, "to": 23})
         # inside the window collapses it, outside moves it
-        self.assertIsNone(run_js("L.toggleExpansion({from:9,to:11},11)"))
-        self.assertEqual(run_js("L.toggleExpansion({from:9,to:11},15)"), {"from": 14, "to": 16})
+        self.assertIsNone(run_js("L.toggleExpansion({from:10,to:10},10)"))
+        self.assertEqual(run_js("L.toggleExpansion({from:10,to:10},15)"), {"from": 15, "to": 15})
+
+    def test_one_expanded_hour_stretches_only_that_hour(self):
+        out = run_js("(function(){const s={on:false,start:0,end:7,open:false};"
+                     "const l=L.layoutFor(s,L.toggleExpansion(null,10));"
+                     "return [l.hourH[9],l.hourH[10],l.hourH[11],l.total]})()")
+        self.assertEqual(out, [64, 112, 64, 23 * 64 + 112])
 
     def test_expanded_hours_are_taller_and_quarter_snapped(self):
         out = run_js("(function(){const s={on:false,start:0,end:7,open:false},e={from:9,to:11};"
@@ -116,6 +124,66 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(
             run_js("L.zoneLabel({on:true,start:1,end:6,open:false},[60,360])"), "Sleep  \u00b7  01:00\u201306:00"
         )
+
+
+    def test_drag_move_snaps_and_stays_in_the_day(self):
+        out = run_js("(function(){const s={on:false,start:0,end:7,open:false};"
+                     "const st=L.hourStates(s,{from:10,to:10});const b={start:600,dur:60};"
+                     "return [L.dragResult(st,s,'move',b,47,15),L.dragResult(st,s,'move',b,-5000,15),"
+                     "L.dragResult(st,s,'move',b,5000,15),L.dragResult(st,s,'move',{start:300,dur:60},20,15)]})()")
+        # 10:47 is inside the quarter-hour hour, so it snaps to 10:45
+        self.assertEqual(out[0], {"start": 645, "dur": 60})
+        self.assertEqual(out[1], {"start": 0, "dur": 60})
+        self.assertEqual(out[2], {"start": 1380, "dur": 60})
+        # 05:20 sits in a normal hour, so it snaps to the half hour
+        self.assertEqual(out[3], {"start": 330, "dur": 60})
+
+    def test_drag_resize_edges_keep_the_other_edge(self):
+        out = run_js("(function(){const s={on:false,start:0,end:7,open:false};"
+                     "const st=L.hourStates(s,null);const b={start:600,dur:60};"
+                     "return [L.dragResult(st,s,'bottom',b,31,15),L.dragResult(st,s,'bottom',b,-500,15),"
+                     "L.dragResult(st,s,'top',b,-31,15),L.dragResult(st,s,'top',b,500,15),"
+                     "L.dragResult(st,s,'bottom',b,5000,15)]})()")
+        self.assertEqual(out[0], {"start": 600, "dur": 90})
+        self.assertEqual(out[1], {"start": 600, "dur": 15})
+        self.assertEqual(out[2], {"start": 570, "dur": 90})
+        self.assertEqual(out[3], {"start": 645, "dur": 15})
+        self.assertEqual(out[4], {"start": 600, "dur": 840})
+
+    def test_grabbing_a_short_block_does_not_change_its_length(self):
+        out = run_js("(function(){const s={on:false,start:0,end:7,open:false};"
+                     "const st=L.hourStates(s,null);"
+                     "return [L.dragResult(st,s,'move',{start:600,dur:10},0,15),"
+                     "L.dragResult(st,s,'move',{start:600,dur:45},0,15)]})()")
+        self.assertEqual(out[0]["dur"], 15)  # raised to the minimum, never below
+        self.assertEqual(out[1], {"start": 600, "dur": 45})
+
+    def test_a_dropped_block_never_hides_inside_a_fold(self):
+        out = run_js("(function(){const s=%s;const st=L.hourStates(s,null);"
+                     "return [L.escapeFold(s,60,60),L.escapeFold(s,1380,60),L.escapeFold(s,600,60),"
+                     "L.dragResult(st,s,'move',{start:600,dur:60},900,15)]})()" % SLEEP)
+        self.assertEqual(out[0], 420)    # 01:00 inside 00:00-07:00 goes after the row
+        self.assertEqual(out[1], 1320)   # 23:00 inside 23:00-24:00 goes before the row
+        self.assertEqual(out[2], 600)
+        self.assertEqual(out[3]["start"], 1320)
+
+    def test_fold_anchor_keeps_what_is_on_screen_steady(self):
+        out = run_js("(function(){const l=L.layoutFor({on:true,start:0,end:7,open:true},null);"
+                     "const z=[0,420];"
+                     "return [L.foldAnchor(l,z,{top:0,height:500}),L.foldAnchor(l,z,{top:100,height:500}),"
+                     "L.foldAnchor(l,z,{top:900,height:500})]})()")
+        # row start in view: its top edge stays where it is
+        self.assertEqual(out[0], {"minute": 0, "screenY": 0})
+        # row start above the view but its end in view: the end edge stays
+        self.assertEqual(out[1], {"minute": 420, "screenY": 7 * 64 - 100})
+        # row entirely above the view: the minute at the top of the view stays
+        self.assertAlmostEqual(out[2]["minute"], 900 / 64 * 60)
+        self.assertEqual(out[2]["screenY"], 0)
+
+    def test_an_expanding_hour_is_lifted_only_when_it_would_fall_off_screen(self):
+        out = run_js("[L.keepHourVisible(100,112,560),L.keepHourVisible(500,112,560),"
+                     "L.keepHourVisible(-30,112,560),L.keepHourVisible(10,600,560)]")
+        self.assertEqual(out, [100, 440, 8, 8])
 
 
 if __name__ == "__main__":

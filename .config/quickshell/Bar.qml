@@ -88,6 +88,12 @@ PanelWindow {
     FoldTools {
         id: foldTools
         reminderActive: popup.target === "reminder"
+        notesActive: popup.target === "notes"
+        feedsActive: popup.target === "feeds"
+        onFeedsClicked: popup.openClick("feeds")
+        onFeedsRightClicked: popup.pinClick("feeds")
+        onNotesClicked: popup.openClick("notes")
+        onNotesRightClicked: popup.pinClick("notes")
         onReminderClicked: popup.openClick("reminder")
         onReminderRightClicked: popup.pinClick("reminder")
         onNotifyClicked: NotifyData.toggle()
@@ -116,6 +122,10 @@ PanelWindow {
     // timeline and slides into its projects board.
     SchedulerButton {
         id: schedulerBtn
+        Component.onCompleted: BarState.registerScheduler(modelData.name, schedulerBtn)
+        Component.onDestruction: BarState.unregisterScheduler(modelData.name, schedulerBtn)
+        // The icon glows while an alert hangs from it.
+        alerting: SchedulerAlertData.current !== null
         // Left-click opens; right-click pins (and unpins). The icon itself is
         // filled while pinned, so it has no separate pin badge.
         pinned: popup.isPinned("scheduler")
@@ -129,8 +139,8 @@ PanelWindow {
     }
 
     // One popup window for the weather, the calendar, the world clock, the
-    // media player, the monitor settings, Bluetooth, the reminders and the
-    // notification switch.
+    // media player, the monitor settings, Bluetooth, the reminders, the
+    // notepad, the feed reader and the notification switch.
     PopupHost {
         id: popup
         screen: modelData
@@ -144,6 +154,8 @@ PanelWindow {
         mediaAnchorX: media.x + media.width / 2
         reminderAnchorX: foldTools.reminderCenterX
         notificationAnchorX: foldTools.notifyCenterX
+        notesAnchorX: foldTools.notesCenterX
+        feedsAnchorX: foldTools.feedsCenterX
         monitorAnchorX: monitorBtn.x + monitorBtn.width / 2
         systemAnchorX: systemBtn.x + systemBtn.width / 2
         bluetoothAnchorX: bluetoothBtn.x + bluetoothBtn.width / 2
@@ -164,6 +176,8 @@ PanelWindow {
         : weather.hovered ? "weather"
         : foldTools.reminderHovered ? "reminder"
         : foldTools.notifyHovered ? "notification"
+        : foldTools.notesHovered ? "notes"
+        : foldTools.feedsHovered ? "feeds"
         : networkBtn.hovered ? "network"
         : vpnBtn.hovered ? "vpn"
         : monitorBtn.hovered ? "monitor"
@@ -346,6 +360,20 @@ PanelWindow {
         shown: popup.isPinned("reminder") && foldTools.progress > 0.6
         onClicked: popup.togglePin("reminder")
         x: foldTools.reminderCenterX + 13 - width + 2
+        y: foldTools.y - 2
+    }
+
+    PinBadge {
+        shown: popup.isPinned("notes") && foldTools.progress > 0.6
+        onClicked: popup.togglePin("notes")
+        x: foldTools.notesCenterX + 13 - width + 2
+        y: foldTools.y - 2
+    }
+
+    PinBadge {
+        shown: popup.isPinned("feeds") && foldTools.progress > 0.6
+        onClicked: popup.togglePin("feeds")
+        x: foldTools.feedsCenterX + 13 - width + 2
         y: foldTools.y - 2
     }
 

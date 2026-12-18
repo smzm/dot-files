@@ -14,6 +14,7 @@ QtObject {
     property bool busy: false
     property bool picking: false
     property string dataRoot: "/tmp/x"
+    property int revision: 0
     property var calls: []
     property bool nextOk: true
 
@@ -31,6 +32,10 @@ QtObject {
     function setSleep() {}
     function setSleepOpen() {}
     function scheduleItem() {}
+    function moveBlock(from, id, to, start, dur, cb) { calls = calls.concat([{ name: "moveBlock", args: [from, id, to, start, dur] }]); if (cb) cb({ ok: nextOk }) }
+    function removeBlock(day, id, cb) { rec("removeBlock", [day, id], cb) }
+    function setBlockNotify(day, id, on, cb) { rec("setBlockNotify", [day, id, on], cb) }
+    function clearDay(day, cb) { calls = calls.concat([{ name: "clearDay", args: [day] }]); if (cb) cb({ ok: nextOk, removed: 1 }) }
     function getSettings(cb) { if (cb) cb({ ok: true }) }
     function setDataDir() {}
     function setBackupDir() {}
@@ -38,5 +43,5 @@ QtObject {
     function listBackups() {}
     function restoreBackup() {}
     function pick() {}
-    function reset(projects) { calls = []; actionError = ""; nextOk = true; root.projects = projects }
+    function reset(projects, sched) { calls = []; actionError = ""; nextOk = true; root.sched = sched || ({}); root.sleep = { on: false, start: 0, end: 7, open: false }; root.projects = projects }
 }

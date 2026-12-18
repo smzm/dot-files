@@ -1051,6 +1051,193 @@ def cmd_schedule_item(args):
     return emit({"ok": True, "id": block["id"], "day": day, "start": start, "dur": dur, "moved": moved}) or 0
 
 
+def block_ident(block):
+    """The id a block is known by. Older blocks have none, so the timeline
+    falls back to kind-ref-start; the same recipe is used here."""
+    if not isinstance(block, dict):
+        return None
+    if block.get("id"):
+        return str(block["id"])
+    try:
+        start = int(max(0, min(1440, float(block.get("start")))))
+    except (TypeError, ValueError):
+        return None
+    return "%s-%s-%d" % (block.get("kind"), block.get("ref"), start)
+
+
+def find_block(state, day, ident):
+    blocks = state["sched"].get(day)
+    if not isinstance(blocks, list):
+        return None, None
+    for i, block in enumerate(blocks):
+        if block_ident(block) == ident:
+            return blocks, i
+    return None, None
+
+
+def scheduled_task_ids(state):
+    """Ids of every task that some remaining block still points at."""
+    ids = set()
+    for blocks in state["sched"].values():
+        if not isinstance(blocks, list):
+            continue
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            hit = resolve_schedulable(state, block.get("kind"), block.get("ref"))
+            if hit:
+                ids.update(t.get("id") for t in hit[1])
+    return ids
+
+
+def restore_unscheduled(state, tasks):
+    """Give back the status a task had before it was scheduled, once no block
+    points at it any more. Tasks that were finished or changed by hand since
+    are left alone."""
+    still = scheduled_task_ids(state)
+    restored = 0
+    for task in tasks:
+        if task.get("id") in still:
+            continue
+        if "_schedulerPreviousStatus" not in task:
+            continue
+        previous = task.pop("_schedulerPreviousStatus")
+        if task.get("status") == "doing" and previous in ("todo", "doing", "done"):
+            task["status"] = previous
+            restored += 1
+    return restored
+
+
+def cmd_move_block(args):
+    """move-block FROM_DAY BLOCK_ID TO_DAY START DUR: re-time and/or move one block."""
+    if len(args) < 5:
+        return fail("Move needs a day, a block, a target day, a start minute and a duration")
+    src, ident, dst = str(args[0]), str(args[1]), str(args[2])
+    for day in (src, dst):
+        if not DAY_RE.match(day):
+            return fail("Day must look like 2026-12-17")
+        try:
+            datetime.strptime(day, "%Y-%m-%d")
+        except ValueError:
+            return fail("That day does not exist")
+    try:
+        start = int(round(float(args[3])))
+        dur = int(round(float(args[4]) / 5.0) * 5)
+    except ValueError:
+        return fail("Start and duration must be numbers")
+    if dst < schedule_cutoff():
+        return fail("Days older than one month are not kept, so nothing can be moved there.")
+    dur = max(5, min(1440, dur))
+    start = max(0, min(start, 1440 - dur))
+
+    rec = load_record()
+    state = normalize_state(rec["state"])
+    blocks, index = find_block(state, src, ident)
+    if blocks is None:
+        return fail("That block is no longer on the timeline")
+    block = blocks[index]
+    hit = resolve_schedulable(state, block.get("kind"), block.get("ref"))
+    if hit and hit[0].get("frozen"):
+        return fail("This project is frozen. Unfreeze it to move its blocks.")
+    block["id"] = ident if block.get("id") else new_id()
+    block["start"] = start
+    block["dur"] = dur
+    if dst != src:
+        blocks.pop(index)
+        target = state["sched"].get(dst)
+        if not isinstance(target, list):
+            target = state["sched"][dst] = []
+        target.append(block)
+        if not blocks:
+            state["sched"].pop(src, None)
+    save_record(rec)
+    return emit({"ok": True, "id": block["id"], "day": dst, "start": start, "dur": dur}) or 0
+
+
+def cmd_remove_block(args):
+    """remove-block DAY BLOCK_ID: take one block off the timeline (the item stays)."""
+    if len(args) < 2:
+        return fail("Remove needs a day and a block")
+    day, ident = str(args[0]), str(args[1])
+    if not DAY_RE.match(day):
+        return fail("Day must look like 2026-12-17")
+    rec = load_record()
+    state = normalize_state(rec["state"])
+    blocks, index = find_block(state, day, ident)
+    if blocks is None:
+        return fail("That block is no longer on the timeline")
+    block = blocks.pop(index)
+    if not blocks:
+        state["sched"].pop(day, None)
+    hit = resolve_schedulable(state, block.get("kind"), block.get("ref"))
+    restored = restore_unscheduled(state, hit[1]) if hit else 0
+    save_record(rec)
+    return emit({"ok": True, "id": ident, "restored": restored}) or 0
+
+
+def cmd_set_block_notify(args):
+    """set-block-notify DAY BLOCK_ID 1|0 [START END]: turn the start and finish
+    notifications of one timeline block on or off.
+
+    With only the on/off flag both notifications follow it. Two more 1|0
+    arguments set the start and the finish one by one. The flag is stored on
+    the block as `notify: { start, end }`, the same shape the Scheduler app
+    reads, so both always agree."""
+    if len(args) < 3:
+        return fail("Notifications need a day, a block and 1 or 0")
+    day, ident, flag = str(args[0]), str(args[1]), str(args[2])
+    if not DAY_RE.match(day):
+        return fail("Day must look like 2026-12-17")
+    if flag not in ("1", "0", "true", "false"):
+        return fail("Say 1 to turn notifications on or 0 to turn them off")
+    on = flag in ("1", "true")
+    start_on = end_on = on
+    if len(args) >= 5:
+        start_on = str(args[3]) in ("1", "true")
+        end_on = str(args[4]) in ("1", "true")
+    rec = load_record()
+    state = normalize_state(rec["state"])
+    blocks, index = find_block(state, day, ident)
+    if blocks is None:
+        return fail("That block is no longer on the timeline")
+    block = blocks[index]
+    if block.get("kind") not in NOTIFY_KINDS:
+        return fail("Only tasks and modules can notify")
+    block["id"] = ident if block.get("id") else new_id()
+    block["notify"] = {"start": bool(start_on), "end": bool(end_on)}
+    save_record(rec)
+    return emit({"ok": True, "id": block["id"], "notify": block["notify"]}) or 0
+
+
+def cmd_clear_day(args):
+    """clear-day DAY: take every block off one day of the timeline. The tasks,
+    modules and projects stay; tasks that were only "doing" because they were
+    scheduled go back to what they were, exactly as with remove-block."""
+    if not args:
+        return fail("Clear needs a day")
+    day = str(args[0])
+    if not DAY_RE.match(day):
+        return fail("Day must look like 2026-12-17")
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        return fail("That day does not exist")
+    rec = load_record()
+    state = normalize_state(rec["state"])
+    blocks = state["sched"].get(day)
+    if not isinstance(blocks, list) or not blocks:
+        return emit({"ok": True, "day": day, "removed": 0, "restored": 0}) or 0
+    removed = [b for b in blocks if isinstance(b, dict)]
+    state["sched"].pop(day, None)
+    restored = 0
+    for block in removed:
+        hit = resolve_schedulable(state, block.get("kind"), block.get("ref"))
+        if hit:
+            restored += restore_unscheduled(state, hit[1])
+    save_record(rec)
+    return emit({"ok": True, "day": day, "removed": len(removed), "restored": restored}) or 0
+
+
 def cmd_set_sleep_open(args):
     if not args or str(args[0]) not in ("1", "0", "true", "false"):
         return fail("Say 1 to unfold the sleep hours or 0 to fold them")
@@ -1273,6 +1460,10 @@ COMMANDS = {
     "set-sleep": cmd_set_sleep,
     "set-sleep-open": cmd_set_sleep_open,
     "schedule-item": cmd_schedule_item,
+    "move-block": cmd_move_block,
+    "remove-block": cmd_remove_block,
+    "set-block-notify": cmd_set_block_notify,
+    "clear-day": cmd_clear_day,
     "backup": cmd_backup,
     "list-backups": cmd_list_backups,
     "restore": cmd_restore,

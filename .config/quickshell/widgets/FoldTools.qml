@@ -5,9 +5,10 @@ import ".."
 // "<" button at its right end is a toggle: click it and the tools slide out
 // of it to the left, click again and they slide back in.
 //
-// Tools: a reminder button and a bell. Hovering either one asks the bar to
-// show its popup (the popup itself lives in the shared PopupHost). Clicking
-// the bell still switches notifications between normal and silent.
+// Tools: the feed reader, a reminder button, the notepad and a bell. Hovering
+// one asks the bar to show its popup (the popup itself lives in the shared
+// PopupHost). Clicking the bell still switches notifications between normal
+// and silent.
 //
 // One value, `progress`, drives everything (the tools' slide, their fade, the
 // arrow's turn), so all parts move in perfect sync. Each tool is clipped by
@@ -23,12 +24,22 @@ Item {
     // Hover state of each tool; the bar turns these into popups.
     readonly property bool reminderHovered: reminderBtn.hovered
     readonly property bool notifyHovered: notifyBtn.hovered
+    readonly property bool notesHovered: notesBtn.hovered
+    readonly property bool feedsHovered: feedsBtn.hovered
+    // True while the feed reader popup is showing, so its button stays lit.
+    property bool feedsActive: false
+    // True while the notepad popup is showing, so its button stays lit.
+    property bool notesActive: false
     // Left-click opens the reminder popup; right-click pins either popup.
     // The notification bell keeps its direct DND toggle on left-click.
     signal reminderClicked()
     signal notifyClicked()
     signal reminderRightClicked()
+    signal notesClicked()
+    signal notesRightClicked()
     signal notifyRightClicked()
+    signal feedsClicked()
+    signal feedsRightClicked()
 
     // Each tool gets its own anchor, including its current slide position
     // while the fold-out strip is animating.
@@ -37,21 +48,35 @@ Item {
     readonly property real notifyCenterX: root.x + reveal.x + toolRow.x
         + notifySlot.x + notifySlot.width / 2 + notifySlot.slideX
 
+    readonly property real notesCenterX: root.x + reveal.x + toolRow.x
+        + notesSlot.x + notesSlot.width / 2 + notesSlot.slideX
+
+    readonly property real feedsCenterX: root.x + reveal.x + toolRow.x
+        + feedsSlot.x + feedsSlot.width / 2 + feedsSlot.slideX
+
     // 0 = folded away, 1 = fully out.
     property real progress: open ? 1 : 0
 
+    // `progress` is a plain linear clock. The shaping happens per tool (see
+    // toolProgress), so the tools can leave one after the other instead of
+    // sharing one eased curve that makes them look simultaneous.
     Behavior on progress {
         NumberAnimation {
             duration: root.open ? 360 : 240
-            easing.type: root.open ? Easing.OutCubic : Easing.InOutCubic
+            easing.type: Easing.Linear
         }
+    }
+
+    // Soft in and out, symmetric so reversing mid-way never jumps.
+    function ease(t) {
+        return 0.5 - 0.5 * Math.cos(Math.PI * Math.max(0, Math.min(1, t)))
     }
 
     readonly property int gap: 8
     readonly property real toolsWidth: toolRow.implicitWidth + gap
 
     implicitHeight: 26
-    implicitWidth: toggle.width + toolsWidth * progress
+    implicitWidth: toggle.width + toolsWidth * ease(progress)
 
     onOpenChanged: {
         if (open)
@@ -60,10 +85,12 @@ Item {
 
     // Progress of one tool. `order` 0 is the tool nearest the toggle; the
     // others start a little later, so they leave one after the other.
-    readonly property real stagger: 0.22
+    // Each tool runs for most of the animation and starts a little after the
+    // previous one, nearest the "<" first, at the original overall speed.
+    readonly property real stagger: 0.3
     function toolProgress(order) {
         const total = 1 + stagger * (toolRow.children.length - 1)
-        return Math.max(0, Math.min(1, progress * total - stagger * order))
+        return ease(Math.max(0, Math.min(1, progress * total - stagger * order)))
     }
 
     // A round 26 px button with one icon. The strip's tools all use it.
@@ -182,8 +209,26 @@ Item {
             spacing: 6
 
             Slot {
+                id: feedsSlot
+                // Left-most tool, so it leaves last.
+                order: 3
+
+                ToolButton {
+                    id: feedsBtn
+
+                    icon: "rss"
+                    interactive: root.open
+                    lit: root.feedsActive
+                    badge: FeedData.unread > 0
+                    iconColor: root.feedsActive ? Theme.accent : Theme.text
+                    onClicked: root.feedsClicked()
+                    onSecondaryClicked: root.feedsRightClicked()
+                }
+            }
+
+            Slot {
                 id: reminderSlot
-                order: 1
+                order: 2
 
                 ToolButton {
                     id: reminderBtn
@@ -195,6 +240,22 @@ Item {
                     iconColor: root.reminderActive ? Theme.accent : Theme.text
                     onClicked: root.reminderClicked()
                     onSecondaryClicked: root.reminderRightClicked()
+                }
+            }
+
+            Slot {
+                id: notesSlot
+                order: 1
+
+                ToolButton {
+                    id: notesBtn
+
+                    icon: "edit"
+                    interactive: root.open
+                    lit: root.notesActive
+                    iconColor: root.notesActive ? Theme.accent : Theme.text
+                    onClicked: root.notesClicked()
+                    onSecondaryClicked: root.notesRightClicked()
                 }
             }
 
@@ -240,7 +301,7 @@ Item {
             size: 14
             strokeWidth: 2.4
             color: root.open || toggleMouse.containsMouse ? Theme.text : Theme.textMuted
-            rotation: 180 * root.progress
+            rotation: 180 * root.ease(root.progress)
 
             Behavior on color { ColorAnimation { duration: 140 } }
         }

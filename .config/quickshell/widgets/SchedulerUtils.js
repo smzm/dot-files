@@ -313,10 +313,22 @@ function timelineBlocks(projects, sched, dayKey) {
             done: (b.kind === "task" && r.item.status === "done")
                 || (b.kind === "module" && moduleProgress(r.item).n > 0
                     && moduleProgress(r.item).done === moduleProgress(r.item).n),
+            // Start / finish notifications (stored on the block by the helper
+            // and shared with the Scheduler app). Only tasks and modules can
+            // notify.
+            canNotify: b.kind === "task" || b.kind === "module",
+            notifyOn: !!(b.notify && (b.notify.start || b.notify.end)),
             lane: 0,
             lanes: 1
         })
     }
+    return assignLanes(out)
+}
+
+// Lane assignment for a list of blocks (sorted in place). Used on its own
+// too, so a block that was just dragged can be laid out again before the
+// saved state has caught up.
+function assignLanes(out) {
     out.sort(function (a, b) { return a.start - b.start || b.end - a.end })
 
     // First pass: standard interval-graph lane assignment. Every block gets
@@ -368,6 +380,77 @@ function timelineBlocks(projects, sched, dayKey) {
         self.lanes = depth
     }
     return out
+}
+
+// A copy of `list` where block `id` has a new start and duration, laid out
+// again. This is how a drop is shown at once while the helper is still saving.
+function withOverride(list, id, start, dur) {
+    var copy = []
+    for (var i = 0; i < list.length; i++) {
+        var b = {}
+        for (var k in list[i])
+            b[k] = list[i][k]
+        if (b.id === id) {
+            b.start = Math.max(0, Math.min(1440, Number(start)))
+            b.dur = Math.max(5, Number(dur))
+            b.end = Math.min(1440, b.start + Math.max(b.dur, 20))
+        }
+        b.lane = 0
+        b.lanes = 1
+        copy.push(b)
+    }
+    return assignLanes(copy)
+}
+
+// A copy of `list` without block `id`, laid out again.
+function withoutBlock(list, id) {
+    var copy = []
+    for (var i = 0; i < list.length; i++) {
+        if (list[i].id === id)
+            continue
+        var b = {}
+        for (var k in list[i])
+            b[k] = list[i][k]
+        b.lane = 0
+        b.lanes = 1
+        copy.push(b)
+    }
+    return assignLanes(copy)
+}
+
+// "Fri, Dec 18" for a day key; the key itself when it is not a real day.
+function dayTitle(key) {
+    var p = parseKey(key)
+    if (!p)
+        return String(key)
+    var d = new Date(p.y, p.m, p.d, 12)
+    return WEEKDAYS_SHORT[d.getDay()] + ", " + MONTHS[p.m] + " " + p.d
+}
+
+// `key` moved by whole days ("2026-12-17", 1 -> "2026-12-18").
+function shiftKey(key, delta) {
+    var p = parseKey(key)
+    if (!p)
+        return null
+    return ymd(new Date(p.y, p.m, p.d + delta, 12))
+}
+
+// Pull a colour towards grey: 0 leaves it alone, 1 is fully grey. Used for
+// blocks that lie in the past.
+function mutedColor(color, amount) {
+    var c = String(color || "#5e6ad2")
+    if (c.charAt(0) !== "#" || c.length !== 7)
+        return c
+    var v = parseInt(c.slice(1), 16)
+    var r = (v >> 16) & 255
+    var g = (v >> 8) & 255
+    var b = v & 255
+    var grey = 0.3 * r + 0.59 * g + 0.11 * b
+    var t = Math.max(0, Math.min(1, amount))
+    r = Math.round(r + (grey - r) * t)
+    g = Math.round(g + (grey - g) * t)
+    b = Math.round(b + (grey - b) * t)
+    return "#" + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)
 }
 
 function dayStats(projects, sched, dayKey) {
@@ -665,4 +748,46 @@ function readable(color) {
 function initial(name) {
     var m = String(name || "").trim().match(/[^\s\-_.#@\[\](){}"']/u)
     return m ? m[0].toUpperCase() : "#"
+}
+
+// ---- motion helpers (used by the card's hero and home transitions) ----
+
+// 0 before `a`, 1 after `b`, a smoothstep in between. Lets one linear progress
+// value drive several overlapping fades without any of them starting or
+// stopping abruptly.
+function smoothRamp(p, a, b) {
+    var t = Math.max(0, Math.min(1, (p - a) / (b - a)))
+    return t * t * (3 - 2 * t)
+}
+
+// CSS-style cubic-bezier(x1, y1, x2, y2) easing: the y for a given time t.
+// The x(s) = t equation is solved with a few Newton steps, then a bisection
+// fallback if the slope is too flat to trust.
+function cubicBezier(x1, y1, x2, y2, t) {
+    if (t <= 0)
+        return 0
+    if (t >= 1)
+        return 1
+    var cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx
+    var cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by
+    var s = t
+    for (var i = 0; i < 6; i++) {
+        var x = ((ax * s + bx) * s + cx) * s - t
+        if (Math.abs(x) < 1e-5)
+            break
+        var d = (3 * ax * s + 2 * bx) * s + cx
+        if (Math.abs(d) < 1e-6)
+            break
+        s -= x / d
+    }
+    if (s < 0 || s > 1) {
+        var lo = 0, hi = 1
+        s = t
+        for (var j = 0; j < 20; j++) {
+            var xv = ((ax * s + bx) * s + cx) * s
+            if (xv < t) lo = s; else hi = s
+            s = (lo + hi) / 2
+        }
+    }
+    return ((ay * s + by) * s + cy) * s
 }

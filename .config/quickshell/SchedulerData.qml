@@ -109,12 +109,19 @@ Singleton {
         projects = Array.isArray(st.projects) ? st.projects : []
         sched = st.sched && typeof st.sched === "object" ? st.sched : ({})
         const sl = st.sleep && typeof st.sleep === "object" ? st.sleep : ({})
-        sleep = {
+        const nextSleep = {
             on: sl.on !== false,
             start: typeof sl.start === "number" ? sl.start : 0,
             end: typeof sl.end === "number" ? sl.end : 7,
             open: sl.open === true
         }
+        // Only replace the object when a value really changed. The timeline
+        // rebuilds its sleep rows from this object, so a reload that merely
+        // confirms what is already shown (the common case right after a fold
+        // toggle) must not disturb them mid-animation.
+        if (nextSleep.on !== sleep.on || nextSleep.start !== sleep.start
+                || nextSleep.end !== sleep.end || nextSleep.open !== sleep.open)
+            sleep = nextSleep
         lastRaw = raw
         loaded = true
         error = ""
@@ -308,6 +315,51 @@ Singleton {
     function scheduleItem(day, kind, ref, start, dur, callback) {
         actionError = ""
         call(["schedule-item", day, kind, ref, String(Math.round(start)), String(Math.round(dur))], result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok ? result : { ok: false, error: actionError })
+        })
+    }
+
+    // Re-times and/or moves one block of the timeline. `fromDay` and `toDay`
+    // are YYYY-MM-DD, `start` minutes since midnight. The callback gets the
+    // helper's result ({ ok, id, day, start, dur } or { ok: false, error }).
+    function moveBlock(fromDay, blockId, toDay, start, dur, callback) {
+        actionError = ""
+        call(["move-block", fromDay, blockId, toDay, String(Math.round(start)), String(Math.round(dur))], result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok ? result : { ok: false, error: actionError })
+        })
+    }
+
+    // Takes one block off the timeline. The task, module or project stays.
+    function removeBlock(day, blockId, callback) {
+        actionError = ""
+        call(["remove-block", day, blockId], result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok)
+        })
+    }
+
+    // Turns the start and finish notifications of one block on or off. The
+    // callback gets true when the helper accepted it.
+    function setBlockNotify(day, blockId, on, callback) {
+        actionError = ""
+        call(["set-block-notify", day, blockId, on ? "1" : "0"], result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok)
+        })
+    }
+
+    // Takes every block off one day. The tasks, modules and projects stay.
+    // The callback gets the helper's result ({ ok, removed } or
+    // { ok: false, error }).
+    function clearDay(day, callback) {
+        actionError = ""
+        call(["clear-day", day], result => {
             const ok = finishAction(result)
             if (callback)
                 callback(ok ? result : { ok: false, error: actionError })

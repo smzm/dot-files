@@ -5,6 +5,7 @@
         "Asia/Tokyo|Tokyo"
     ],
     "defaultsMigrated": true,
+    "firstDayOfWeek": 6,
     "homeCity": "Europe/Warsaw|Warsaw",
     "showGregorianHolidays": true,
     "showJalaliCalendar": true,

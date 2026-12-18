@@ -378,6 +378,217 @@ class ScheduleItemTests(Base):
         self.assertTrue(out["ok"])
 
 
+class MoveAndRemoveBlockTests(Base):
+    DAY = "2026-12-17"
+
+    def setUp(self):
+        super().setUp()
+        self.today = mock.patch.object(ctl, "today_key", return_value=self.DAY)
+        self.today.start()
+
+    def tearDown(self):
+        self.today.stop()
+        super().tearDown()
+
+    def state(self):
+        return json.loads(ctl.state_path().read_text())["state"]
+
+    def schedule(self, task="t0", start="540", dur="60", day=None):
+        out, _ = self.run_cmd("schedule-item", day or self.DAY, "task", task, start, dur)
+        self.assertTrue(out["ok"])
+        return out["id"]
+
+    def test_retimes_a_block_in_place(self):
+        self.seed()
+        bid = self.schedule()
+        out, _ = self.run_cmd("move-block", self.DAY, bid, self.DAY, "600", "47")
+        self.assertTrue(out["ok"])
+        block = self.state()["sched"][self.DAY][-1]
+        self.assertEqual((block["id"], block["start"], block["dur"]), (bid, 600, 45))
+
+    def test_moves_a_block_to_another_day(self):
+        self.seed()
+        bid = self.schedule()
+        out, _ = self.run_cmd("move-block", self.DAY, bid, "2026-12-18", "480", "30")
+        self.assertTrue(out["ok"])
+        sched = self.state()["sched"]
+        self.assertNotIn(bid, [b.get("id") for b in sched[self.DAY]])
+        moved = [b for b in sched["2026-12-18"] if b["id"] == bid][0]
+        self.assertEqual((moved["start"], moved["dur"]), (480, 30))
+
+    def test_an_emptied_day_is_dropped(self):
+        rec = self.seed({"projects": sample_state()["projects"], "sched": {}})
+        bid = self.schedule()
+        self.run_cmd("move-block", self.DAY, bid, "2026-12-18", "480", "30")
+        self.assertNotIn(self.DAY, self.state()["sched"])
+
+    def test_clamps_inside_the_day_and_refuses_old_days(self):
+        self.seed()
+        bid = self.schedule()
+        out, _ = self.run_cmd("move-block", self.DAY, bid, self.DAY, "1430", "60")
+        self.assertEqual((out["start"], out["dur"]), (1380, 60))
+        out, _ = self.run_cmd("move-block", self.DAY, bid, "2026-11-16", "540", "60")
+        self.assertFalse(out["ok"])
+        out, _ = self.run_cmd("move-block", self.DAY, "nope", self.DAY, "540", "60")
+        self.assertFalse(out["ok"])
+
+    def test_old_blocks_without_an_id_can_still_be_moved(self):
+        self.seed()  # the sample block for t1 has no id
+        legacy = "task-t1-540"
+        out, _ = self.run_cmd("move-block", self.DAY, legacy, self.DAY, "600", "30")
+        self.assertTrue(out["ok"])
+        block = self.state()["sched"][self.DAY][0]
+        self.assertEqual((block["start"], block["dur"]), (600, 30))
+        self.assertTrue(block["id"])
+
+    def test_removing_a_block_restores_the_earlier_status(self):
+        self.seed()
+        bid = self.schedule()
+        task = self.state()["projects"][0]["tasks"][0]
+        self.assertEqual(task["status"], "doing")
+        out, _ = self.run_cmd("remove-block", self.DAY, bid)
+        self.assertTrue(out["ok"])
+        task = self.state()["projects"][0]["tasks"][0]
+        self.assertEqual(task["status"], "todo")
+        self.assertNotIn("_schedulerPreviousStatus", task)
+
+    def test_status_stays_while_another_block_still_points_at_the_task(self):
+        self.seed()
+        first = self.schedule(start="540")
+        self.schedule(start="720")
+        self.run_cmd("remove-block", self.DAY, first)
+        task = self.state()["projects"][0]["tasks"][0]
+        self.assertEqual(task["status"], "doing")
+
+    def test_a_finished_task_is_not_reset_by_removal(self):
+        self.seed()
+        bid = self.schedule()
+        self.run_cmd("set-status", "task", "t0", "done")
+        self.run_cmd("remove-block", self.DAY, bid)
+        task = self.state()["projects"][0]["tasks"][0]
+        self.assertEqual(task["status"], "done")
+
+    def test_remove_reports_a_missing_block(self):
+        self.seed()
+        out, code = self.run_cmd("remove-block", self.DAY, "ghost")
+        self.assertFalse(out["ok"])
+        self.assertEqual(code, 1)
+
+
+class BlockNotifyAndClearDayTests(MoveAndRemoveBlockTests):
+    """Per-block notification switch and "remove everything from this day"."""
+
+    # Inherit only the helpers, not the move/remove tests themselves.
+    test_retimes_a_block_in_place = None
+    test_moves_a_block_to_another_day = None
+    test_an_emptied_day_is_dropped = None
+    test_clamps_inside_the_day_and_refuses_old_days = None
+    test_old_blocks_without_an_id_can_still_be_moved = None
+    test_removing_a_block_restores_the_earlier_status = None
+    test_status_stays_while_another_block_still_points_at_the_task = None
+    test_a_finished_task_is_not_reset_by_removal = None
+    test_remove_reports_a_missing_block = None
+
+    def test_notify_on_sets_start_and_end(self):
+        self.seed()
+        bid = self.schedule()
+        out, _ = self.run_cmd("set-block-notify", self.DAY, bid, "1")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["notify"], {"start": True, "end": True})
+        block = self.state()["sched"][self.DAY][-1]
+        self.assertEqual(block["notify"], {"start": True, "end": True})
+
+    def test_notify_off_clears_both(self):
+        self.seed()
+        bid = self.schedule()
+        self.run_cmd("set-block-notify", self.DAY, bid, "1")
+        out, _ = self.run_cmd("set-block-notify", self.DAY, bid, "0")
+        self.assertTrue(out["ok"])
+        block = self.state()["sched"][self.DAY][-1]
+        self.assertEqual(block["notify"], {"start": False, "end": False})
+
+    def test_notify_can_set_start_and_end_separately(self):
+        self.seed()
+        bid = self.schedule()
+        self.run_cmd("set-block-notify", self.DAY, bid, "1", "1", "0")
+        block = self.state()["sched"][self.DAY][-1]
+        self.assertEqual(block["notify"], {"start": True, "end": False})
+
+    def test_notify_survives_a_move(self):
+        self.seed()
+        bid = self.schedule()
+        self.run_cmd("set-block-notify", self.DAY, bid, "1")
+        self.run_cmd("move-block", self.DAY, bid, "2026-12-18", "480", "30")
+        moved = [b for b in self.state()["sched"]["2026-12-18"] if b["id"] == bid][0]
+        self.assertEqual(moved["notify"], {"start": True, "end": True})
+
+    def test_notify_works_on_a_legacy_block_without_an_id(self):
+        self.seed()  # the sample block for t1 has no id
+        out, _ = self.run_cmd("set-block-notify", self.DAY, "task-t1-540", "1")
+        self.assertTrue(out["ok"])
+        block = self.state()["sched"][self.DAY][0]
+        self.assertTrue(block["id"])
+        self.assertEqual(block["notify"], {"start": True, "end": True})
+
+    def test_notify_refuses_projects_missing_blocks_and_bad_flags(self):
+        self.seed()
+        out, _ = self.run_cmd("schedule-item", self.DAY, "project", "p1", "600", "60")
+        pid = out["id"]
+        out, code = self.run_cmd("set-block-notify", self.DAY, pid, "1")
+        self.assertFalse(out["ok"])
+        self.assertEqual(code, 1)
+        out, _ = self.run_cmd("set-block-notify", self.DAY, "ghost", "1")
+        self.assertFalse(out["ok"])
+        bid = self.schedule()
+        out, _ = self.run_cmd("set-block-notify", self.DAY, bid, "maybe")
+        self.assertFalse(out["ok"])
+        out, _ = self.run_cmd("set-block-notify", "tomorrow", bid, "1")
+        self.assertFalse(out["ok"])
+
+    def test_clear_day_removes_every_block_and_drops_the_day(self):
+        self.seed()
+        self.schedule(start="540")
+        self.schedule(start="720")
+        self.assertEqual(len(self.state()["sched"][self.DAY]), 3)  # + the sample block
+        out, _ = self.run_cmd("clear-day", self.DAY)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["removed"], 3)
+        self.assertNotIn(self.DAY, self.state()["sched"])
+
+    def test_clear_day_keeps_the_items_and_restores_their_status(self):
+        self.seed()
+        self.schedule(start="540")
+        self.schedule(start="720")
+        out, _ = self.run_cmd("clear-day", self.DAY)
+        self.assertGreaterEqual(out["restored"], 1)
+        state = self.state()
+        task = state["projects"][0]["tasks"][0]
+        self.assertEqual(task["status"], "todo")
+        self.assertNotIn("_schedulerPreviousStatus", task)
+        self.assertEqual(state["projects"][0]["modules"][0]["tasks"][0]["id"], "t1")
+
+    def test_clear_day_leaves_other_days_alone(self):
+        self.seed()
+        bid = self.schedule(day="2026-12-18")
+        self.run_cmd("clear-day", self.DAY)
+        self.assertEqual([b["id"] for b in self.state()["sched"]["2026-12-18"]], [bid])
+
+    def test_clear_day_on_an_empty_day_is_a_quiet_success(self):
+        self.seed()
+        out, code = self.run_cmd("clear-day", "2026-12-25")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["removed"], 0)
+        self.assertEqual(code, 0)
+
+    def test_clear_day_rejects_a_bad_day(self):
+        self.seed()
+        out, code = self.run_cmd("clear-day", "2026-02-31")
+        self.assertFalse(out["ok"])
+        self.assertEqual(code, 1)
+        out, _ = self.run_cmd("clear-day", "soon")
+        self.assertFalse(out["ok"])
+
+
 class SleepOpenTests(Base):
     def test_open_flag_toggles_and_keeps_the_hours(self):
         rec = self.seed()

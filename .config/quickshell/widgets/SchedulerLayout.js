@@ -18,17 +18,19 @@
 // with start/end as whole hours, `open` meaning "not folded". A range may wrap
 // past midnight (start > end), which gives two zones: [0, end) and [start, 24).
 //
-// Expansion window (double-click): one window of up to three hours (the hour
-// under the cursor and one on each side) shows quarter-hour rows. Only one
-// window exists at a time. Double-clicking inside it collapses it;
-// double-clicking anywhere else moves it there.
+// Expansion window (double-click): exactly one hour, the one under the cursor
+// (between 06:00 and 07:00, say), turns its two half-hour sections into four
+// quarter-hour rows. Only the hours around it keep their size. Only one window
+// exists at a time. Double-clicking inside it collapses it; double-clicking
+// anywhere else moves it there.
 
 var HOURS = 24
 var NORMAL_H = 64
 var QUARTER_H = 28
 var EXPANDED_H = QUARTER_H * 4
 var FOLD_H = 36
-var EXPAND_SPAN = 1
+// Hours on each side of the double-clicked hour that expand with it.
+var EXPAND_SPAN = 0
 
 // Snap granularity in minutes: half hours normally, quarters when expanded.
 var SLOT_NORMAL = 30
@@ -209,4 +211,98 @@ function hiddenByFold(sleep, block) {
         if (block.start >= folded[i][0] && block.end <= folded[i][1])
             return true
     return false
+}
+
+// The same grid as snapMinute, for a person who is dragging a block.
+//
+//   mode "move"    the whole block follows the pointer, length unchanged
+//   mode "top"     the top edge moves, the bottom edge stays
+//   mode "bottom"  the bottom edge moves, the top edge stays
+//
+// `base` is { start, dur } as it was when the press began and `delta` is how
+// many minutes the pointer has travelled since then (fractional, may be
+// negative). Using the travelled distance instead of an absolute position
+// means a block shown a little taller than its real length (very short items
+// get a minimum height) does not change length just by being grabbed.
+// The result is always inside the day and never shorter than `minDur`.
+function dragResult(states, sleep, mode, base, delta, minDur) {
+    var minD = Math.max(5, Number(minDur) || 15)
+    var start0 = Number(base.start)
+    var dur0 = Math.max(minD, Number(base.dur))
+    var end0 = start0 + dur0
+    if (mode === "bottom") {
+        var e = snapMinute(states, sleep, end0 + delta, 1440)
+        e = Math.max(start0 + minD, Math.min(1440, e))
+        return { start: start0, dur: e - start0 }
+    }
+    if (mode === "top") {
+        var limit = end0 - minD
+        var s = snapMinute(states, sleep, start0 + delta, limit)
+        s = Math.max(0, Math.min(limit, s))
+        return { start: s, dur: end0 - s }
+    }
+    var moved = snapMinute(states, sleep, start0 + delta, 1440 - dur0)
+    return { start: escapeFold(sleep, moved, dur0), dur: dur0 }
+}
+
+// A block dropped completely inside a folded sleep row would vanish into the
+// row's item count. Nudge it to the nearer side of the row instead.
+function escapeFold(sleep, start, dur) {
+    var folded = foldedZones(sleep)
+    for (var i = 0; i < folded.length; i++) {
+        var a = folded[i][0]
+        var b = folded[i][1]
+        if (start >= a && start + dur <= b) {
+            var before = a - dur
+            var after = b
+            var fitsBefore = before >= 0
+            var fitsAfter = after + dur <= 1440
+            if (fitsBefore && fitsAfter)
+                return (start - a) < (b - start - dur) ? before : after
+            if (fitsBefore)
+                return before
+            if (fitsAfter)
+                return after
+        }
+    }
+    return start
+}
+
+// How the sleep fold should keep the view steady.
+//
+// The folded or unfolded row changes the height of its own hours, so something
+// has to stay put on screen while it happens. `view` is { top, height } of the
+// visible part of the day column in column pixels, `zone` the zone being
+// toggled as [startMinute, endMinute] and `layout` the layout before the change.
+//
+//   - zone starts inside the view: its top edge stays (the row grows or
+//     shrinks downward, nothing above it moves)
+//   - zone ends inside the view but starts above it: its bottom edge stays
+//     (the row grows or shrinks upward, what is below it does not move)
+//   - zone is entirely above the view: the minute at the top of the view stays
+//   - zone is entirely below the view: the minute at the top of the view stays
+//
+// Returns { minute, screenY } for the anchor.
+function foldAnchor(layout, zone, view) {
+    var topY = yOf(layout, zone[0])
+    var bottomY = yOf(layout, zone[1])
+    var viewTop = view.top
+    var viewBottom = view.top + view.height
+    if (topY >= viewTop && topY <= viewBottom)
+        return { minute: zone[0], screenY: topY - viewTop }
+    if (bottomY > viewTop && bottomY <= viewBottom && topY < viewTop)
+        return { minute: zone[1], screenY: bottomY - viewTop }
+    var m = minuteAt(layout, viewTop)
+    return { minute: m, screenY: yOf(layout, m) - viewTop }
+}
+
+// Where an anchored hour should sit on screen so a growing hour stays fully
+// visible: its top stays where it is unless that would push the hour's bottom
+// below the view, in which case the hour is lifted just enough.
+function keepHourVisible(screenY, hourHeight, viewHeight, margin) {
+    var m = margin === undefined ? 8 : margin
+    var lowest = viewHeight - hourHeight - m
+    if (lowest < m)
+        return m
+    return Math.max(m, Math.min(screenY, lowest))
 }

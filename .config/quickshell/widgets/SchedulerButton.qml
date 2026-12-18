@@ -13,6 +13,9 @@ Rectangle {
     signal rightClicked()
     // True while the popup is pinned: the icon is filled with the accent.
     property bool pinned: false
+    // True while a scheduler alert is showing: the icon glows with the accent
+    // and the card hangs from it.
+    property bool alerting: false
     readonly property string todayKey: SchedulerUtils.keyForOffset(0)
     readonly property int todayCount: {
         const list = SchedulerUtils.validList(SchedulerData.sched ? SchedulerData.sched[todayKey] : null)
@@ -25,6 +28,7 @@ Rectangle {
     height: 26
     radius: height / 2
     color: pinned ? (hovered ? "#2A93FF" : Theme.accent)
+        : alerting ? Theme.alpha(Theme.accent, 0.32)
         : hovered ? Theme.alpha(Theme.accent, 0.24) : Theme.surface
     border.width: pinned ? 1 : 0
     border.color: Theme.alpha("#FFFFFF", 0.4)
@@ -38,7 +42,7 @@ Rectangle {
         name: "calendar"
         size: 15
         strokeWidth: 2
-        color: root.pinned ? "#FFFFFF" : root.hovered ? Theme.accent : Theme.textMuted
+        color: root.pinned ? "#FFFFFF" : (root.hovered || root.alerting) ? Theme.accent : Theme.textMuted
         Behavior on color { ColorAnimation { duration: 140 } }
     }
 

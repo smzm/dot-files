@@ -19,6 +19,8 @@ Rectangle {
     property string authUuid: ""          // server asking for a user name and password
     property string removeUuid: ""        // server waiting for the remove confirmation
     property bool importOpen: false
+    property bool proxyAdd: false
+    property string proxyKind: "socks5"
     property int editingCount: 0
     property real now: Date.now() / 1000
 
@@ -36,15 +38,21 @@ Rectangle {
     readonly property string splitMode: VpnData.splitModes[splitTab] || "off"
     readonly property bool helperWanted: VpnData.settings.killswitch !== "off"
         || splitUsed || VpnData.apps.length > 0
+        || VpnData.profiles.some(p => p.type === "socks5" || p.type === "https")
     readonly property bool helperNotice: helperWanted
         && (!VpnData.data.helper || VpnData.data.helperCurrent === false
             || VpnData.data.fwError !== "")
     signal closeRequested()
 
     implicitWidth: 400
+    // Give the pages a little more vertical room. Their scrollable content
+    // grows with this value, so the extra height is useful rather than blank.
+    readonly property real pageHeight: 460
+    readonly property real contentExtra: pageHeight - 420
+    readonly property real baseHeight: 120 + pageHeight
     // The error panel opens under the card and the popup grows with it.
     readonly property real errorExtra: errorPanel.open ? errorPanel.height + 8 : 0
-    implicitHeight: 540 + errorExtra
+    implicitHeight: baseHeight + errorExtra
     radius: 18
     color: Theme.bg
 
@@ -65,6 +73,8 @@ Rectangle {
         authUuid = ""
         removeUuid = ""
         importOpen = false
+        proxyAdd = false
+        proxyKind = "socks5"
     }
     function pingLevel(ms) {
         return ms === null || ms === undefined ? 2 : ms > 200 ? 1 : 0
@@ -92,7 +102,12 @@ Rectangle {
         return /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:\*\.)?(?:[a-z0-9_-]+\.)+[a-z0-9-]{2,}(?::\d+)?(?:[\/?#].*)?$/i.test(s)
             && !/^[\d.\/:]+$/.test(s)
     }
-    function protocol(p) { return p.type === "wireguard" ? "WireGuard" : "OpenVPN" }
+    function protocol(p) {
+        return p.type === "wireguard" ? "WireGuard"
+            : p.type === "socks5" ? "SOCKS5"
+            : p.type === "https" ? "HTTPS CONNECT"
+            : "OpenVPN"
+    }
     function validListUrl(s) {
         return /^https?:\/\/\S+$/i.test(s)
     }
@@ -124,13 +139,22 @@ Rectangle {
         if (VpnData.error !== "") return VpnData.errorTitle
         if (VpnData.busy !== "") return VpnData.busy + "..."
         if (VpnData.connected)
-            return (VpnData.verified ? "Protected" : "Checking the tunnel") + (geo.country ? "  " + geo.country : "")
+            return (VpnData.activeProfile && (VpnData.activeProfile.type === "socks5" || VpnData.activeProfile.type === "https")
+                ? "Proxy protected" : VpnData.verified ? "Protected" : "Checking the tunnel")
+                + (geo.country ? "  " + geo.country : "")
+        if (d.proxy && d.proxy.error) return "Proxy blocked: " + d.proxy.error
         if (VpnData.connecting) return "Connecting..."
         if (VpnData.blocking) return "Kill switch is holding traffic"
         if (VpnData.dropped) return d.reconnecting ? "Connection lost, retrying" : "Connection lost"
         return "Not protected"
     }
 
+    onImportOpenChanged: {
+        if (!importOpen) {
+            proxyUserField.text = ""
+            proxyPassField.text = ""
+        }
+    }
     onActiveChanged: {
         VpnData.active = active
         UsageData.active = active
@@ -770,7 +794,7 @@ Rectangle {
         Component.onCompleted: capture()
 
         x: 18
-        y: 534
+        y: card.baseHeight - 6
         width: card.width - 36
         height: 12 + 20 + 6 + errorMessage.contentHeight
             + (detail !== "" ? 8 + errorDetail.contentHeight : 0) + 12
@@ -904,7 +928,7 @@ Rectangle {
     Item {
         x: 18; y: 106
         width: parent.width - 36
-        height: 420
+        height: card.pageHeight
 
         // ------------------------------------------------------------ Status
         Page {
@@ -915,7 +939,7 @@ Rectangle {
             Rectangle {
                 id: hero
                 width: parent.width
-                height: 100
+                height: 112
                 radius: 16
                 color: Theme.surface
                 clip: true
@@ -972,7 +996,7 @@ Rectangle {
 
                 Item {
                     id: stage
-                    x: 14; y: 14
+                    x: 14; y: 20
                     width: 72; height: 72
 
                     Repeater {
@@ -1050,7 +1074,7 @@ Rectangle {
                 }
 
                 Label {
-                    x: 98; y: 14
+                    x: 98; y: 20
                     width: parent.width - 98 - 14 - hero.flagRoom
                     color: Theme.text
                     font.pixelSize: 15
@@ -1061,13 +1085,13 @@ Rectangle {
                         : VpnData.dropped ? "Connection lost" : "Not connected"
                 }
                 Label {
-                    x: 98; y: 38
+                    x: 98; y: 44
                     width: parent.width - 98 - 14 - hero.flagRoom
                     text: VpnData.connected ? ((geo.city ? geo.city : "") + (geo.city && geo.isp ? "  " : "") + (geo.isp || ""))
                         : VpnData.target ? "Ready: " + VpnData.target.name : "Add a server to begin"
                 }
                 Row {
-                    x: 98; y: 66
+                    x: 98; y: 72
                     spacing: 5
                     Tag {
                         text: VpnData.activeProfile ? card.protocol(VpnData.activeProfile)
@@ -1081,9 +1105,9 @@ Rectangle {
 
             // Where the traffic goes: this PC, the tunnel, the internet.
             Item {
-                y: 108
+                y: 120
                 width: parent.width
-                height: 62
+                height: 70
                 Node { id: pc; icon: "monitor"; label: "This PC"; lit: VpnData.connected; delay: 0 }
                 Node {
                     id: tunnel
@@ -1111,9 +1135,9 @@ Rectangle {
             // Latency through the tunnel: the number, three meters, a graph.
             Rectangle {
                 id: pingPanel
-                y: 178
+                y: 198
                 width: parent.width
-                height: 108
+                height: 128
                 radius: 14
                 color: Theme.surface
 
@@ -1213,9 +1237,9 @@ Rectangle {
 
                 Sparkline {
                     id: graph
-                    x: 10; y: 58
+                    x: 10; y: 70
                     width: parent.width - 20
-                    height: 46
+                    height: 50
                     values: VpnData.history
                     capacity: VpnData.historyLength
                     minPeak: 50
@@ -1227,7 +1251,7 @@ Rectangle {
 
             // Public address and how long the tunnel has been up.
             Row {
-                y: 294
+                y: 334
                 width: parent.width
                 spacing: 8
                 Repeater {
@@ -1240,7 +1264,7 @@ Rectangle {
                         readonly property string value: !VpnData.connected ? "-"
                             : index ? card.uptime(d.since) : (geo.ip || d.ip || "-")
                         width: (parent.width - 8) / 2
-                        height: 44
+                        height: 52
                         radius: 12
                         color: tap.containsMouse && index === 0 ? Theme.surfaceHover : Theme.surface
                         Behavior on color { ColorAnimation { duration: 140 } }
@@ -1284,8 +1308,8 @@ Rectangle {
                                 Behavior on scale { NumberAnimation { duration: 260; easing.type: Easing.OutBack } }
                             }
                         }
-                        Label { x: 44; y: 6; font.pixelSize: 10; width: parent.width - 52; text: tile.copied ? "Copied" : tile.title }
-                        Label { x: 44; y: 22; width: parent.width - 52; color: Theme.text; text: tile.value }
+                        Label { x: 44; y: 9; font.pixelSize: 10; width: parent.width - 52; text: tile.copied ? "Copied" : tile.title }
+                        Label { x: 44; y: 25; width: parent.width - 52; color: Theme.text; text: tile.value }
                         MouseArea {
                             id: tap
                             anchors.fill: parent
@@ -1304,8 +1328,9 @@ Rectangle {
             }
 
             GradientButton {
-                y: 350
+                y: 398
                 width: parent.width
+                height: 48
                 tone: VpnData.connected || VpnData.connecting ? 2 : 0
                 icon: VpnData.connected || VpnData.connecting ? "close" : "shieldcheck"
                 busy: VpnData.busy !== ""
@@ -1342,43 +1367,154 @@ Rectangle {
                 onClicked: card.importOpen = !card.importOpen
             }
 
-            // Import panel: slides open, everything below slides with it.
+            // Server composer: normal VPN import stays intact; proxy profiles
+            // use the same list and connect lifecycle.
             Item {
                 id: importPanel
                 y: 36
                 width: parent.width
-                height: card.importOpen ? 84 : 0
+                height: card.importOpen ? (card.proxyAdd ? 232 : 112) : 0
                 clip: true
                 Behavior on height { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
                 opacity: card.importOpen ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: 220 } }
 
-                Field {
-                    id: importField
-                    width: parent.width - 44
-                    hint: "Path to a .ovpn or WireGuard .conf file"
-                    onAccepted: importButton.clicked()
-                }
-                IconButton {
-                    anchors.right: parent.right
-                    y: 2
-                    size: 32; iconSize: 16
-                    tonal: true
-                    icon: "folder"
-                    onClicked: browseProc.running = true
-                }
-                GradientButton {
-                    id: importButton
-                    y: 44
+                Row {
+                    y: 0
                     width: parent.width
-                    height: 34
-                    icon: "download"
-                    label: "Import"
-                    enabled: importField.value !== "" && VpnData.busy === ""
-                    onClicked: {
-                        VpnData.act("Importing", ["import", importField.value])
-                        importField.text = ""
-                        card.importOpen = false
+                    height: 28
+                    spacing: 6
+                    Repeater {
+                        model: ["VPN file", "Proxy"]
+                        Rectangle {
+                            required property string modelData
+                            width: (importPanel.width - 6) / 2
+                            height: 28
+                            radius: 8
+                            color: ((modelData === "Proxy") === card.proxyAdd) ? Theme.alpha(Theme.accent, 0.18) : Theme.surface
+                            border.width: 1
+                            border.color: ((modelData === "Proxy") === card.proxyAdd) ? Theme.alpha(Theme.accent, 0.42) : "transparent"
+                            Label { anchors.centerIn: parent; text: parent.modelData; color: parent.color === Theme.surface ? Theme.textMuted : Theme.text }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: {
+                                    card.proxyAdd = modelData === "Proxy"
+                                    importPathField.text = ""
+                                    if (!card.proxyAdd) {
+                                        proxyUserField.text = ""
+                                        proxyPassField.text = ""
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Item {
+                    visible: !card.proxyAdd
+                    y: 34
+                    width: parent.width
+                    height: 78
+                    Field {
+                        id: importPathField
+                        width: parent.width - 44
+                        hint: "Path to a .ovpn or WireGuard .conf file"
+                        onAccepted: importButton.clicked()
+                    }
+                    IconButton {
+                        anchors.right: parent.right
+                        y: 2
+                        size: 32; iconSize: 16
+                        tonal: true
+                        icon: "folder"
+                        onClicked: browseProc.running = true
+                    }
+                    GradientButton {
+                        id: importButton
+                        y: 42
+                        width: parent.width
+                        height: 34
+                        icon: "download"
+                        label: "Import"
+                        enabled: importPathField.value !== "" && VpnData.busy === ""
+                        onClicked: {
+                            VpnData.act("Importing", ["import", importPathField.value])
+                            importPathField.text = ""
+                            card.importOpen = false
+                        }
+                    }
+                }
+
+                Item {
+                    visible: card.proxyAdd
+                    y: 34
+                    width: parent.width
+                    height: 198
+                    Row {
+                        width: parent.width
+                        height: 26
+                        spacing: 4
+                        Repeater {
+                            model: [{ value: "socks5", label: "SOCKS5" }, { value: "https", label: "HTTPS CONNECT" }]
+                            Rectangle {
+                                required property var modelData
+                                width: (importPanel.width - 4) / 2
+                                height: 26
+                                radius: 7
+                                color: card.proxyKind === modelData.value ? Theme.alpha(Theme.accent, 0.22) : Theme.surface
+                                border.width: 1
+                                border.color: card.proxyKind === modelData.value ? Theme.alpha(Theme.accent, 0.5) : "transparent"
+                                Label { anchors.centerIn: parent; text: modelData.label; color: Theme.text; font.pixelSize: 10 }
+                                MouseArea { anchors.fill: parent; onClicked: card.proxyKind = modelData.value }
+                            }
+                        }
+                    }
+                    Row {
+                        y: 34
+                        width: parent.width
+                        height: 34
+                        spacing: 8
+                        Field { id: proxyNameField; width: 112; hint: "Name (optional)" }
+                        Field { id: proxyHostField; width: parent.width - 120; hint: "Proxy host or IP"; onAccepted: proxyPortField.grab() }
+                    }
+                    Row {
+                        y: 74
+                        width: parent.width
+                        height: 34
+                        spacing: 6
+                        Field { id: proxyPortField; width: 62; hint: "Port"; onAccepted: proxyUserField.grab() }
+                        Field { id: proxyUserField; width: 143; hint: "User (optional)"; onAccepted: proxyPassField.grab() }
+                        Field { id: proxyPassField; width: parent.width - 217; hint: "Password"; secret: true; onAccepted: proxyAddButton.clicked() }
+                    }
+                    Label {
+                        y: 151
+                        width: parent.width
+                        height: 44
+                        text: card.proxyKind === "https"
+                            ? "TLS certificate verification is on. CONNECT carries TCP only; UDP is blocked, never sent direct.\nSystem-wide by default; split and app bypass rules still apply."
+                            : "SOCKS5 has no TLS (logins are plaintext). UDP needs server support and a relay on the same IP.\nSystem-wide by default; split and app bypass rules still apply."
+                        color: Theme.subtext
+                        font.pixelSize: 9
+                        wrapMode: Text.WordWrap
+                    }
+                    GradientButton {
+                        id: proxyAddButton
+                        y: 114
+                        width: parent.width
+                        height: 34
+                        icon: "plus"
+                        label: card.proxyKind === "socks5" ? "Add SOCKS5 proxy" : "Add HTTPS CONNECT proxy"
+                        enabled: proxyHostField.value !== "" && proxyPortField.value !== "" && VpnData.busy === ""
+                        onClicked: {
+                            VpnData.addProxy(proxyNameField.value, card.proxyKind, proxyHostField.value,
+                                             proxyPortField.value, proxyUserField.value, proxyPassField.text)
+                            proxyNameField.text = ""
+                            proxyHostField.text = ""
+                            proxyPortField.text = ""
+                            proxyUserField.text = ""
+                            proxyPassField.text = ""
+                            card.importOpen = false
+                        }
                     }
                 }
             }
@@ -1608,8 +1744,8 @@ Rectangle {
                     wrapMode: Text.WordWrap
                     elide: Text.ElideNone
                     text: VpnData.data.plugins && !VpnData.data.plugins.openvpn
-                        ? "Press + and choose a WireGuard .conf file. For OpenVPN, install networkmanager-openvpn first."
-                        : "Press + and choose an OpenVPN .ovpn or a WireGuard .conf file."
+                        ? "Press + to add SOCKS5 or HTTPS CONNECT, choose a WireGuard .conf file, or install networkmanager-openvpn for OpenVPN."
+                        : "Press + to add a SOCKS5 or HTTPS CONNECT proxy, or import an OpenVPN .ovpn or WireGuard .conf file."
                 }
             }
         }
@@ -1623,7 +1759,7 @@ Rectangle {
             Rectangle {
                 id: shieldBox
                 width: parent.width
-                height: 90
+                height: 100
                 radius: 16
                 color: Theme.surface
                 clip: true
@@ -1643,7 +1779,7 @@ Rectangle {
                 Rectangle {
                     id: shieldWave
                     property real t: 0
-                    x: 16 + 27 - width / 2; y: 45 - height / 2
+                    x: 16 + 27 - width / 2; y: shieldBox.height / 2 - height / 2
                     width: 54 + t * 24
                     height: width
                     radius: width / 2
@@ -1659,7 +1795,7 @@ Rectangle {
                     }
                 }
                 Rectangle {
-                    x: 16; y: 18
+                    x: 16; y: 23
                     width: 54; height: 54; radius: 27
                     antialiasing: true
                     color: "#26262A"
@@ -1683,7 +1819,7 @@ Rectangle {
                     }
                 }
                 Label {
-                    x: 86; y: 20
+                    x: 86; y: 25
                     width: parent.width - 86 - 14
                     color: Theme.text
                     font.pixelSize: 14
@@ -1691,7 +1827,7 @@ Rectangle {
                     text: "Kill switch"
                 }
                 Label {
-                    x: 86; y: 44
+                    x: 86; y: 49
                     width: parent.width - 86 - 14
                     text: VpnData.blocking ? "Holding all traffic until the VPN is back"
                         : shieldBox.armed ? "Armed, nothing leaves outside the tunnel"
@@ -1700,7 +1836,7 @@ Rectangle {
             }
 
             Segmented {
-                y: 98
+                y: 108
                 width: parent.width
                 model: [{ id: "off", label: "Off" }, { id: "auto", label: "Auto" }, { id: "always", label: "Always" }]
                 current: VpnData.settings.killswitch
@@ -1708,9 +1844,9 @@ Rectangle {
             }
             // One sentence per mode, cross-faded in a box of fixed height.
             Item {
-                y: 138
+                y: 148
                 width: parent.width
-                height: 30
+                height: 34
                 Repeater {
                     model: [{ id: "off", text: "No firewall rules. If the VPN drops, traffic uses your normal connection." },
                             { id: "auto", text: "Blocks everything outside the tunnel from connecting until you disconnect yourself." },
@@ -1718,7 +1854,7 @@ Rectangle {
                     Label {
                         required property var modelData
                         width: parent.width
-                        height: 30
+                        height: 34
                         wrapMode: Text.WordWrap
                         elide: Text.ElideNone
                         font.pixelSize: 10
@@ -1730,19 +1866,19 @@ Rectangle {
             }
 
             Column {
-                y: 174
+                y: 188
                 width: parent.width
-                spacing: 4
+                spacing: 6
                 Repeater {
                     model: [{ key: "lan", title: "Allow local network", sub: "Printers, NAS and other devices at home", glyph: "router" },
                             { key: "dns", title: "Block DNS leaks", sub: "No DNS queries outside the tunnel", glyph: "globe" },
                             { key: "reconnect", title: "Auto-reconnect", sub: "Bring the tunnel back when it drops", glyph: "retry" },
-                            { key: "autoconnect", title: "Connect at login", sub: "Reconnect the last server", glyph: "power" }]
+                            { key: "autoconnect", title: "Start on boot", sub: "Connect to the last used server at login", glyph: "power" }]
                     Rectangle {
                         id: opt
                         required property var modelData
                         width: parent.width
-                        height: 44
+                        height: 48
                         radius: 12
                         color: Theme.surface
                         Rectangle {
@@ -1752,8 +1888,8 @@ Rectangle {
                             color: "#12FFFFFF"
                             Icon { anchors.centerIn: parent; name: opt.modelData.glyph; size: 14; color: Theme.textMuted }
                         }
-                        Label { x: 44; y: 6; width: parent.width - 44 - 64; color: Theme.text; text: opt.modelData.title }
-                        Label { x: 44; y: 23; width: parent.width - 44 - 64; font.pixelSize: 10; text: opt.modelData.sub }
+                        Label { x: 44; y: 8; width: parent.width - 44 - 64; color: Theme.text; text: opt.modelData.title }
+                        Label { x: 44; y: 25; width: parent.width - 44 - 64; font.pixelSize: 10; text: opt.modelData.sub }
                         Toggle {
                             anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
                             on: VpnData.settings[opt.modelData.key] === true
@@ -1764,7 +1900,7 @@ Rectangle {
                 }
             }
 
-            HelperNote { y: 366; width: parent.width; wanted: card.helperWanted }
+            HelperNote { y: 406; width: parent.width; wanted: card.helperWanted }
         }
 
         // ------------------------------------------------------------- Split
@@ -1847,8 +1983,8 @@ Rectangle {
                         // The composer stays pinned to the bottom. When a note is
                         // needed above it, the list gives up the space smoothly.
                         readonly property bool reconnectPending: d.reconnectNeeded === true
-                        height: card.helperNotice ? (reconnectPending ? 158 : 204)
-                            : reconnectPending ? 204 : 256
+                        height: (card.helperNotice ? (reconnectPending ? 158 : 204)
+                            : reconnectPending ? 204 : 256) + card.contentExtra
                         Behavior on height { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
                         clip: true
                         spacing: 4
@@ -1922,7 +2058,7 @@ Rectangle {
 
                     AddBar {
                         id: ruleBar
-                        y: 264
+                        y: 264 + card.contentExtra
                         glyph: "network"
                         hint: "192.168.1.0/24 or example.com"
                         bad: value !== "" && !card.validCidr(value) && !card.validSite(value)
@@ -1933,7 +2069,7 @@ Rectangle {
 
                     // Routing the default way needs a fresh tunnel.
                     Rectangle {
-                        y: card.helperNotice ? 166 : 212
+                        y: (card.helperNotice ? 166 : 212) + card.contentExtra
                         width: parent.width
                         height: 40
                         radius: 12
@@ -1969,7 +2105,7 @@ Rectangle {
                     ListView {
                         id: sourceList
                         width: parent.width
-                        height: card.helperNotice ? 204 : 256
+                        height: (card.helperNotice ? 204 : 256) + card.contentExtra
                         Behavior on height { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
                         clip: true
                         spacing: 4
@@ -2061,7 +2197,7 @@ Rectangle {
 
                     AddBar {
                         id: listBar
-                        y: 264
+                        y: 264 + card.contentExtra
                         glyph: "playlist"
                         hint: "https://example.com/rules.txt"
                         bad: value !== "" && !card.validListUrl(value)
@@ -2076,7 +2212,7 @@ Rectangle {
 
                     ListView {
                         width: parent.width
-                        height: card.helperNotice ? 204 : 256
+                        height: (card.helperNotice ? 204 : 256) + card.contentExtra
                         Behavior on height { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
                         clip: true
                         spacing: 4
@@ -2148,7 +2284,7 @@ Rectangle {
 
                     AddBar {
                         id: appBar
-                        y: 264
+                        y: 264 + card.contentExtra
                         glyph: "apps"
                         hint: "Command, for example firefox"
                         onSubmitted: v => {
@@ -2160,7 +2296,7 @@ Rectangle {
 
             }
 
-            HelperNote { y: 316; width: parent.width; wanted: card.helperWanted }
+            HelperNote { y: 316 + card.contentExtra; width: parent.width; wanted: card.helperWanted }
         }
     }
 

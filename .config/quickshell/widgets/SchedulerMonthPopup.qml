@@ -22,6 +22,15 @@ import "SchedulerUtils.js" as SchedulerUtils
 // popup's backdrop also keeps presses and wheel turns from reaching the page
 // underneath.
 //
+// Opening: the calendar slides down from the top edge of the page area while
+// the timeline slides down and out of the way (the card moves the page by
+// `reveal * shift`); closing plays the same motion backwards. `reveal` runs
+// from 0 (closed) to 1 (fully open).
+//
+// Pick mode: openPick(callback) shows the same calendar, but a tapped day goes
+// to the callback instead of changing the timeline's day (used by "Move to
+// day > Choose a day" in a block's right-click menu).
+//
 // It is an overlay like the context menu and the picker sheet: invisible and
 // inert until open() is called, and registered as controller.overlay so the
 // card's Escape handling closes it first. The card positions it (anchors).
@@ -32,6 +41,14 @@ Item {
     // Day currently shown in the timeline ("YYYY-MM-DD").
     property string selectedKey: ""
     property bool opened: false
+    property var pickHandler: null
+    // 0 closed .. 1 open; drives the calendar and, through the card, the page.
+    property real reveal: opened ? 1 : 0
+    Behavior on reveal {
+        NumberAnimation { id: revealAnim; duration: 440; easing.type: Easing.OutCubic }
+    }
+    // How far the page below is pushed down: the calendar's height plus gaps.
+    readonly property real shift: panel.height + 8 + 14
 
     property int viewYear: new Date().getFullYear()
     property int viewMonth: new Date().getMonth()
@@ -85,7 +102,7 @@ Item {
 
     signal daySelected(string key)
 
-    visible: opened || fade.running
+    visible: opened || revealAnim.running
     enabled: opened
 
     function open() {
@@ -115,10 +132,17 @@ Item {
         }
     }
 
+    function openPick(handler) {
+        if (!opened)
+            open()
+        pickHandler = handler || null
+    }
+
     function close() {
         if (!opened)
             return
         opened = false
+        pickHandler = null
         hoverIndex = -1
         if (controller && controller.overlay === root)
             controller.overlay = null
@@ -182,6 +206,12 @@ Item {
         const cell = index >= 0 ? currentCells[index] : null
         if (!cell || !cell.valid)
             return
+        const handler = pickHandler
+        if (handler) {
+            close()
+            handler(cell.key)
+            return
+        }
         daySelected(cell.key)
         close()
     }
@@ -232,22 +262,17 @@ Item {
     Item {
         id: stage
         anchors.fill: parent
-        opacity: root.opened ? 1 : 0
-
-        Behavior on opacity {
-            NumberAnimation { id: fade; duration: 150; easing.type: Easing.OutCubic }
-        }
 
         Rectangle {
             anchors.fill: parent
             color: "#000000"
-            opacity: 0.34
+            opacity: 0.34 * root.reveal
         }
 
         Rectangle {
             id: panel
             x: root.panelMargin
-            y: 8
+            y: -height + (height + 8) * root.reveal
             width: root.width - 2 * root.panelMargin
             height: root.panelPad * 2 + root.headerHeight + root.weekdayHeight
                 + root.gap + root.gridHeight + 6
@@ -255,12 +280,7 @@ Item {
             color: "#252528"
             border.width: 1
             border.color: Theme.alpha(Theme.text, 0.1)
-            transformOrigin: Item.TopLeft
-            scale: root.opened ? 1 : 0.95
-
-            Behavior on scale {
-                NumberAnimation { duration: 170; easing.type: Easing.OutCubic }
-            }
+            opacity: 0.35 + 0.65 * root.reveal
 
             // Swallow presses on the panel so the backdrop never sees them.
             MouseArea {
