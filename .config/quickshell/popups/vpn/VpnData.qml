@@ -347,7 +347,11 @@ Singleton {
         interval: root.data.waitingNetwork === true ? 2000
             : root.active ? 3000
             : (!root.settled || root.connecting || root.dropped || root.blocking
-               || root.busy !== "") ? 6000 : 20000
+               || root.busy !== "") ? 6000
+            // Calm: a live tunnel is watched fairly often (the ping health
+            // is separate), but with the VPN off there is nothing to catch
+            // between NetworkManager events.
+            : root.connected ? 20000 : 60000
         running: true
         repeat: true
         triggeredOnStart: true

@@ -101,7 +101,8 @@ Singleton {
         gpuHistory = pushed(gpuHistory, next.gpu ? next.gpu.usage || 0 : 0)
     }
 
-    // Idle: one small read, started by the timer below.
+    // Idle: one small sysfs read (CPU, disk and AMD GPU temperatures; NVIDIA
+    // is only read while the card is open), started by the timer below.
     Process {
         id: sampler
 
@@ -124,7 +125,9 @@ Singleton {
     }
 
     Timer {
-        interval: 30000
+        // The bar icon only changes colour at 75/90 degrees, so a minute is
+        // plenty.
+        interval: 60000
         running: !root.active
         repeat: true
         triggeredOnStart: true

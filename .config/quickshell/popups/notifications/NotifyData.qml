@@ -105,7 +105,7 @@ Singleton {
     Timer {
         // The card and the tools fold-out refresh it when they open; this
         // only catches a daemon switched from outside.
-        interval: 90000
+        interval: 300000
         repeat: true
         running: true
         triggeredOnStart: true

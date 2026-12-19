@@ -147,7 +147,7 @@ Singleton {
     Timer {
         // `nmcli monitor` reports connects and disconnects at once, so the
         // idle timer only has to catch slow changes such as signal strength.
-        interval: root.active ? 5000 : 90000
+        interval: root.active ? 5000 : 180000
         running: true
         repeat: true
         triggeredOnStart: true

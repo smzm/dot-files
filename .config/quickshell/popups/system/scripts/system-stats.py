@@ -393,8 +393,14 @@ def nvidia_awake():
 
 
 def thermal():
-    """Only the temperatures that colour the bar icon: a few sysfs reads."""
-    card = (gpu_nvidia() if nvidia_awake() else None) or gpu_amd()
+    """Only the temperatures that colour the bar icon: a few sysfs reads.
+
+    NVIDIA is deliberately left out: nvidia-smi is a process launch that can
+    also wake a sleeping GPU. Its temperature is shown while the card is open
+    (the watcher below reports the full sample). AMD exposes sysfs temps, so
+    those stay.
+    """
+    card = gpu_amd()
     return {
         "cpu": cpu_temperature(),
         "gpu": card["temp"] if card else None,

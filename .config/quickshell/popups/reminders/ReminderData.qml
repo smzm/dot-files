@@ -4,8 +4,8 @@ import Quickshell.Io
 import QtQuick
 
 // Reminders: a saved list (the script keeps it in a file, so it survives a
-// restart) plus a clock check once a second. A reminder that is due moves to
-// `fired` and stays there, shown on screen, until it is dismissed or snoozed.
+// restart) plus a timer that wakes exactly when the next one is due. A
+// reminder that is due moves to `fired` and stays there, shown on screen, until it is dismissed or snoozed.
 // One that came due while the shell was off is shown as soon as it starts.
 Singleton {
     id: root
@@ -133,11 +133,33 @@ Singleton {
         command: ["python3", root.script, "chime"]
     }
 
+    // ---- waking up ----
+    // One wake-up at the moment the next waiting reminder is due, instead of
+    // looking at the clock every second. Reminders already on screen are
+    // not waiting, so they need no timer. The wait is capped at a minute so
+    // a suspend or a changed system clock is noticed within a minute.
+    readonly property double nextDue: upcoming.length > 0
+        ? Math.min.apply(null, upcoming.map(r => r.due)) : 0
+
+    function arm() {
+        if (nextDue <= 0) {
+            wake.stop()
+            return
+        }
+        wake.interval = Math.max(50, Math.min(60000, Math.ceil(nextDue - Date.now())))
+        wake.restart()
+    }
+
+    onNextDueChanged: arm()
+
     Timer {
-        interval: 1000
-        repeat: true
-        running: root.reminders.length > 0
-        onTriggered: root.check()
+        id: wake
+
+        repeat: false
+        onTriggered: {
+            root.check()
+            root.arm()
+        }
     }
 
     Component.onCompleted: enqueue(["list"])

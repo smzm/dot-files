@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Io
 import QtQuick
 import "SchedulerUtils.js" as SchedulerUtils
+import "../../common"
 
 // Scheduler alerts: the "notify when it starts / when its time ends" bells of
 // the Scheduler app, shown by the shell itself instead of the desktop's
@@ -218,7 +219,9 @@ Singleton {
         // scan walks every notified block.
         interval: 2000
         repeat: true
-        running: true
+        // Nothing to watch while the Scheduler module is off or its schedule
+        // has not been read yet.
+        running: BarState.showScheduler && SchedulerData.loaded
         onTriggered: root.scan()
     }
 
@@ -251,7 +254,9 @@ Singleton {
     Timer {
         interval: 15000
         repeat: true
-        running: true
+        // Only claim the alerts while this shell really shows them; with the
+        // Scheduler module off the app must ring its own.
+        running: BarState.showScheduler
         triggeredOnStart: true
         onTriggered: if (!beat.running) beat.running = true
     }

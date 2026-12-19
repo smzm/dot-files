@@ -135,7 +135,7 @@ Singleton {
     Timer {
         // The byte counters only grow, so a slow idle tick loses nothing;
         // it just keeps the saved total and the limit check current.
-        interval: root.active ? 2000 : 60000
+        interval: root.active ? 2000 : 120000
         running: true
         repeat: true
         triggeredOnStart: true
