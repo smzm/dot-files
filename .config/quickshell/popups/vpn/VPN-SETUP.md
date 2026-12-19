@@ -256,7 +256,15 @@ in a terminal.
   because address databases often disagree about VPN servers. The answer is
   dropped when the tunnel is lost or remade and asked again every ten minutes.
 - Settings are saved in `~/.local/state/quickshell/vpn.json`.
-- **Start on boot** on the Shield page connects the last server that connected successfully when your Quickshell desktop session starts. It makes a bounded set of startup attempts even when Auto-reconnect is off; disabling Start on boot prevents the next session from starting a tunnel.
+- **Start on boot** on the Shield page connects the last server that connected successfully when your Quickshell desktop session starts. It waits for the internet first: nothing is tried until NetworkManager reports a connected state and a non-tunnel default route exists, and that wait is never counted as a failed attempt. The attempt starts within about a second of the link coming up. It makes a bounded set of startup attempts even when Auto-reconnect is off; disabling Start on boot prevents the next session from starting a tunnel.
+- **Internet first, VPN second (boot).** At boot the VPN waits for a real connection: NetworkManager
+  fully connected, a non-tunnel default route, and a TCP check to a public address (1.1.1.1, 9.9.9.9
+  or Cloudflare IPv6). Until the tunnel is up, the Auto kill switch does not block anything, so Wi-Fi,
+  DNS and the connectivity check work normally; it arms the moment the tunnel is connected. A failed
+  start-on-boot attempt therefore never leaves the internet blocked, and it retries on its own
+  (2, 4, 8, 16 s ...). The card also switches off NetworkManager's own autoconnect for VPN profiles,
+  because it raced the Wi-Fi at boot. Kill switch **Always** still blocks at boot by design: use Auto
+  if you want the internet to come first.
 - OpenVPN user name and password: the card asks once, the first time you
   connect, and keeps them in the NetworkManager profile (root-only file), so
   later connections and automatic reconnects need no typing. If the server

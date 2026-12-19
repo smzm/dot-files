@@ -259,6 +259,7 @@ def load():
         ("connMode", "off"),
         ("boot", ""),
         ("bootPending", ""),
+        ("waitNet", False),
         ("learnTry", 0),
         ("fixed", ""),
         ("warnings", []),
@@ -796,7 +797,7 @@ def scan_profiles(s):
             continue
         d = show(
             "-f",
-            "connection.interface-name,vpn.service-type,vpn.data",
+            "connection.interface-name,connection.autoconnect,vpn.service-type,vpn.data",
             "connection",
             "show",
             "uuid",
@@ -804,6 +805,11 @@ def scan_profiles(s):
         )
         if kind == "vpn" and first(d, "vpn.service-type") != OVPN:
             continue
+        if first(d, "connection.autoconnect").strip().lower() == "yes":
+            # NetworkManager must not start a VPN on its own: it does so while
+            # the Wi-Fi is still coming up and races this card, which starts
+            # the tunnel itself once the internet really works.
+            run(["nmcli", "connection", "modify", "uuid", uuid, "connection.autoconnect", "no"])
         seen.add(uuid)
         meta = s["profiles"].setdefault(uuid, {})
         data = parse_data(first(d, "vpn.data")) if kind == "vpn" else {}
@@ -1303,6 +1309,77 @@ def physical_default(skip, family=4):
             return r.get("gateway", ""), dev
     return "", ""
 
+_NET_PROBE = {"ok": 0.0}
+
+
+def internet_reachable(deadline=2.0):
+    """True when a TCP connection to a well known public address succeeds.
+    A refused connection counts too: it proves packets travel both ways. The
+    three attempts run side by side, so the wait is at most `deadline`."""
+    if time.time() - _NET_PROBE["ok"] < 10:
+        return True
+
+    def attempt(target):
+        host, family = target
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as sock:
+                sock.settimeout(deadline)
+                sock.connect((host, 443))
+            return True
+        except ConnectionRefusedError:
+            return True
+        except OSError:
+            return False
+
+    targets = (
+        ("1.1.1.1", socket.AF_INET),
+        ("9.9.9.9", socket.AF_INET),
+        ("2606:4700:4700::1111", socket.AF_INET6),
+    )
+    pool = ThreadPoolExecutor(max_workers=len(targets))
+    try:
+        futures = [pool.submit(attempt, t) for t in targets]
+        end = time.time() + deadline + 0.5
+        for f in futures:
+            try:
+                if f.result(timeout=max(0.05, end - time.time())):
+                    _NET_PROBE["ok"] = time.time()
+                    return True
+            except Exception:
+                continue
+        return False
+    finally:
+        pool.shutdown(wait=False)
+
+
+def network_ready(strict=False):
+    """True once a real uplink exists: NetworkManager reports a connected state
+    and a default route that is not a tunnel is installed (IPv4 or IPv6).
+
+    The boot-time VPN attempt waits for this. Starting OpenVPN/WireGuard before
+    the Wi-Fi or Ethernet link has an address cannot work: the attempt sits in
+    `nmcli -w 45`, counts as a failure, and the retry back-off then delays the
+    real connection by minutes.
+
+    `strict` (used for the boot attempt while the firewall is not holding
+    traffic) also wants proof that packets really reach the internet, so the
+    VPN is not started on a Wi-Fi link that has an address but no working
+    path yet (DHCP done, DNS or gateway still settling, captive portal).
+    """
+    code, out, _ = run(["nmcli", "-t", "-g", "STATE", "general"], timeout=3)
+    state = out.strip().lower()
+    if code == 0 and state and (not state.startswith("connected") or "local only" in state):
+        return False  # connecting, disconnected, asleep or LAN only
+    if not any(physical_default({PROXY_IFACE}, fam)[1] for fam in (4, 6)):
+        return False
+    if strict:
+        code, out, _ = run(["nmcli", "-t", "-g", "CONNECTIVITY", "general"], timeout=3)
+        if code == 0 and out.strip().lower() in ("none", "portal"):
+            return False
+        return internet_reachable()
+    return True
+
+
 def proxy_bootstrap_route():
     """Pick a reachable pinned DoH address on the available physical family."""
     for family, server in ((4, PROXY_DOH_SERVER), (6, PROXY_DOH_SERVER_V6)):
@@ -1377,7 +1454,20 @@ def desired(s, act, profs):
     mode = st["killswitch"]
     # A proxy cannot safely fall back to direct access. Keep the kill switch
     # armed throughout bootstrap, startup, failure and retry—even in Off mode.
-    ks_on = proxy_mode or mode == "always" or (mode == "auto" and bool(wanted))
+    # Internet first, VPN second. In Auto mode the kill switch used to arm at
+    # the first tick after boot (the saved server is "wanted"), which blocked
+    # the Wi-Fi's own traffic before any tunnel could exist, and kept blocking
+    # after a failed first attempt until the person disconnected by hand. Now
+    # it arms only once the tunnel is really up. Always mode and proxies keep
+    # their stricter behaviour.
+    boot_hold = bool(
+        wanted
+        and s.get("bootPending") == wanted
+        and not any(a.get("state") == "connected" for a in act.values())
+    )
+    ks_on = proxy_mode or mode == "always" or (
+        mode == "auto" and bool(wanted) and not boot_hold
+    )
     if mode == "always":
         # Proxy endpoints are not VPN control-plane peers. Keeping them in
         # this broad exception after disconnect would allow arbitrary traffic
@@ -1843,6 +1933,7 @@ def build_status(s, profs, act, current, info):
             and not s["gaveUp"]
         ),
         "gaveUp": s["gaveUp"],
+        "waitingNetwork": bool(s.get("waitNet") and not current),
         "tunnel": {
             "guarded": bool(current and state == "connected" and mode_now != "include"),
             "forced": bool(s.get("fixed")),
@@ -1931,16 +2022,25 @@ def cmd_tick():
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
-        due = 5 * 2 ** min(s["fails"], 4)
-        if (
+        # A boot request retries quickly; ordinary drops keep the longer back-off.
+        due = (2 if boot_pending == s["wanted"] else 5) * 2 ** min(s["fails"], 4)
+        wants_vpn = bool(
             s["wanted"]
             and not current
             and not proxy_starting(s)
             and (s["settings"]["reconnect"] or boot_pending == s["wanted"])
             and not s["gaveUp"]
             and any(p["uuid"] == s["wanted"] for p in profs)
-            and time.time() - s["tried"] >= due
-        ):
+        )
+        # Internet first, VPN second. While there is no uplink nothing is tried
+        # and nothing is counted as a failure; the NetworkManager event that
+        # announces the link wakes the tick, and the attempt starts at once.
+        waiting = bool(
+            wants_vpn
+            and not network_ready(strict=bool(boot_pending) and not s["ksOn"])
+        )
+        s["waitNet"] = waiting
+        if wants_vpn and not waiting and time.time() - s["tried"] >= due:
             s["tried"] = time.time()
             subprocess.Popen(
                 [sys.executable, os.path.abspath(__file__), "reconnect"],
@@ -2670,6 +2770,10 @@ def cmd_connect(uuid, creds=None, quiet=False):
             # The request may have been cancelled after the reconnect process
             # was queued but before it acquired the state lock.
             return {"ok": True}
+        if quiet and not network_ready(
+            strict=bool(s.get("bootPending")) and not s["ksOn"]
+        ):
+            return {"ok": True}  # no uplink yet: the tick will ask again
         profs = scan_profiles(s)
         prof = next((p for p in profs if p["uuid"] == uuid), None)
         if prof is None:
@@ -2711,14 +2815,18 @@ def cmd_connect(uuid, creds=None, quiet=False):
             # The helper is installed but could not load the kill switch: do not
             # start a tunnel that would leak the moment it drops.
             raise RuntimeError("Not connecting without the kill switch: " + unprotected)
-        nm("-w", "45", "connection", "up", "uuid", uuid, timeout=60)
+        nm("-w", "30" if quiet else "45", "connection", "up", "uuid", uuid,
+           timeout=45 if quiet else 60)
     except RuntimeError as e:
         lines = failure_lines() if prof["type"] == "openvpn" else []
         hint = lines[-1][:160] if lines else ""
         with locked() as s:
             if quiet:
-                s["fails"] += 1
-                s["gaveUp"] = s["fails"] >= 5
+                if network_ready():  # a drop of the uplink itself is not the server's fault
+                    s["fails"] += 1
+                    s["gaveUp"] = s["fails"] >= 5
+                else:
+                    s["tried"] = 0
             else:
                 s["wanted"] = ""
             if hint and AUTH_FAILURE.search(hint):

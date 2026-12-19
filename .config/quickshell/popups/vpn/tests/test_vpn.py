@@ -131,6 +131,20 @@ class DesiredStateTests(unittest.TestCase):
         self.assertEqual(cfg_["ks"]["endpoints"], ["203.0.113.7"])
         self.assertEqual(cfg_["ks"]["iface"], "")  # tunnel is not up yet
 
+    def test_auto_does_not_hold_traffic_while_a_boot_connect_is_pending(self):
+        # Internet first: the saved server is wanted at boot, but nothing is
+        # blocked until the tunnel is really up (or after a failed attempt).
+        s = self.state(settings={"killswitch": "auto"}, wanted="u1", bootPending="u1")
+        self.assertFalse(self.desired(s, {})["ks"]["on"])
+        self.assertFalse(self.desired(s, {"u1": {"iface": "", "state": "connecting"}})["ks"]["on"])
+        up = self.desired(s, {"u1": {"iface": "wg0", "state": "connected"}})
+        self.assertTrue(up["ks"]["on"])
+        self.assertEqual(up["ks"]["iface"], "wg0")
+
+    def test_always_still_arms_during_a_boot_connect(self):
+        s = self.state(settings={"killswitch": "always"}, wanted="u1", bootPending="u1")
+        self.assertTrue(self.desired(s, {})["ks"]["on"])
+
     def test_always_arms_without_a_wanted_server_and_persists(self):
         cfg_ = self.desired(self.state(settings={"killswitch": "always"}), {})
         self.assertTrue(cfg_["ks"]["on"] and cfg_["ks"]["persist"])
@@ -708,7 +722,7 @@ class HelperVersionTests(unittest.TestCase):
 
 
 class BootReconnectTests(unittest.TestCase):
-    def run_tick(self, *, autoconnect, reconnect, last="u-last", profiles=None):
+    def run_tick(self, *, autoconnect, reconnect, last="u-last", profiles=None, network=True):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(ctl, "STATE", Path(tmp) / "vpn.json"):
                 with ctl.locked() as state:
@@ -724,11 +738,72 @@ class BootReconnectTests(unittest.TestCase):
                     ),
                     patch.object(ctl, "helper_version", return_value=ctl.HELPER_VERSION),
                     patch.object(ctl, "helper_stamp", return_value="stamp"),
+                    patch.object(ctl, "network_ready", return_value=network),
                     patch.object(ctl.subprocess, "Popen") as popen,
                 ):
                     ctl.cmd_tick()
                     saved = ctl.load()
                     return saved, popen
+
+    def test_boot_connection_waits_for_the_network_and_is_not_a_failure(self):
+        saved, popen = self.run_tick(autoconnect=True, reconnect=False, network=False)
+        self.assertEqual(saved["wanted"], "u-last")
+        self.assertEqual(saved["bootPending"], "u-last")
+        self.assertEqual(saved["fails"], 0)
+        self.assertEqual(saved["tried"], 0)
+        self.assertTrue(saved["waitNet"])
+        popen.assert_not_called()
+
+    def test_boot_connection_starts_as_soon_as_the_network_is_ready(self):
+        saved, popen = self.run_tick(autoconnect=True, reconnect=False, network=True)
+        self.assertFalse(saved["waitNet"])
+        self.assertEqual(popen.call_count, 1)
+
+    def test_quiet_connect_without_network_does_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(ctl, "STATE", Path(tmp) / "vpn.json"):
+                with ctl.locked() as state:
+                    state["wanted"] = "u-last"
+                    state["bootPending"] = "u-last"
+                with patch.object(ctl, "network_ready", return_value=False), patch.object(ctl, "scan_profiles") as scan:
+                    self.assertEqual(ctl.cmd_connect("u-last", quiet=True), {"ok": True})
+                    scan.assert_not_called()
+                self.assertEqual(ctl.load()["fails"], 0)
+
+    def test_network_ready_needs_connected_state_and_a_physical_route(self):
+        route = ([{"dev": "wlan0", "gateway": "192.168.1.1", "metric": 600}])
+        def fake(state, routes):
+            def run(args, **kw):
+                if args[0] == "nmcli":
+                    return 0, state + "\n", ""
+                return 0, json.dumps(routes), ""
+            return run
+        with patch.object(ctl, "run", fake("connected", route)):
+            self.assertTrue(ctl.network_ready())
+        with patch.object(ctl, "run", fake("connecting", route)):
+            self.assertFalse(ctl.network_ready())
+        with patch.object(ctl, "run", fake("connected", [])):
+            self.assertFalse(ctl.network_ready())
+        with patch.object(ctl, "run", fake("connected", [{"dev": "tun0", "metric": 50}])):
+            self.assertFalse(ctl.network_ready())
+
+    def test_strict_network_ready_needs_working_internet_too(self):
+        route = [{"dev": "wlan0", "gateway": "192.168.1.1", "metric": 600}]
+        def fake(connectivity):
+            def run(args, **kw):
+                if args[0] == "nmcli":
+                    return 0, ("connected" if "STATE" in args else connectivity) + "\n", ""
+                return 0, json.dumps(route), ""
+            return run
+        with patch.object(ctl, "run", fake("full")):
+            with patch.object(ctl, "internet_reachable", return_value=True):
+                self.assertTrue(ctl.network_ready(strict=True))
+            with patch.object(ctl, "internet_reachable", return_value=False):
+                self.assertFalse(ctl.network_ready(strict=True))
+                self.assertTrue(ctl.network_ready())  # plain check is unchanged
+        with patch.object(ctl, "run", fake("portal")):
+            with patch.object(ctl, "internet_reachable", return_value=True):
+                self.assertFalse(ctl.network_ready(strict=True))
 
     def test_start_on_boot_connects_last_success_even_when_auto_reconnect_is_off(self):
         saved, popen = self.run_tick(autoconnect=True, reconnect=False)

@@ -344,7 +344,8 @@ Singleton {
         // (connecting, dropped, kill switch holding). A calm, settled tunnel
         // is also reported by the NetworkManager monitor, so it is checked
         // rarely.
-        interval: root.active ? 3000
+        interval: root.data.waitingNetwork === true ? 2000
+            : root.active ? 3000
             : (!root.settled || root.connecting || root.dropped || root.blocking
                || root.busy !== "") ? 6000 : 20000
         running: true
