@@ -174,9 +174,24 @@ Singleton {
         return value.startsWith("/") || value.startsWith(":/") || value.indexOf("://") > 0
     }
 
+    // A full path with no file extension (Icon=/path/to/app, file app.png):
+    // Qt cannot load it as it is, so the resolver script finds the real file.
+    function needsResolve(value) {
+        return value.startsWith("/") && !/\.[A-Za-z0-9]{2,5}$/.test(value)
+    }
+
     // The icon name to look up for an app: its own, or failing that its id.
     function iconName(entry) {
         return entry ? (entry.icon || entry.id || "") : ""
+    }
+
+    // A plain "/usr/share/..." string given to an Image is resolved against the
+    // component's own resources (qrc:/usr/share/...) and cannot be opened.
+    // A real file needs a file:// URL.
+    function fileUrl(value) {
+        if (!value || !value.startsWith("/"))
+            return value
+        return "file://" + value.split("/").map(encodeURIComponent).join("/")
     }
 
     // Resolve an icon to something an image can load. Full paths and URLs are
@@ -187,15 +202,15 @@ Singleton {
     function iconSource(name) {
         const value = name || ""
         if (isPath(value))
-            return value
+            return needsResolve(value) ? fileUrl(foundIcons[value] || "") : fileUrl(value)
 
         if (value !== "") {
             const themed = Quickshell.iconPath(value, true)
             if (themed !== "")
-                return themed
+                return fileUrl(themed)
             const found = foundIcons[value]
             if (found)
-                return found
+                return fileUrl(found)
         }
 
         // Nothing found: "" tells the caller (widgets/AppIcon.qml) to draw its
@@ -208,11 +223,17 @@ Singleton {
     // theme already has the icon or it was asked about before.
     function ensureIcon(entry) {
         const name = iconName(entry)
-        if (name === "" || isPath(name) || asked[name])
+        if (name === "" || (isPath(name) && !needsResolve(name)) || asked[name])
             return
-        if (Quickshell.iconPath(name, true) !== "")
+        if (!isPath(name) && Quickshell.iconPath(name, true) !== "") {
+            if (!asked["theme:" + name]) {
+                asked["theme:" + name] = true
+                console.warn("[dock-icon] theme has '" + name + "' -> " + Quickshell.iconPath(name, true))
+            }
             return
+        }
         asked[name] = true
+        console.warn("[dock-icon] asking resolver for '" + name + "' (entry " + entry.id + ")")
         const command = entry.command && entry.command.length > 0 ? entry.command[0] : ""
         iconQueue = iconQueue.concat([[name, command]])
         runNextIcon()
@@ -235,6 +256,7 @@ Singleton {
         } catch (e) {
             return
         }
+        console.warn("[dock-icon] resolver answered: " + text.trim())
         if (!data || !data.icon || !data.path)
             return
         const next = Object.assign({}, foundIcons)

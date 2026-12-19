@@ -104,5 +104,13 @@ class IconResolveTests(unittest.TestCase):
         self.assertEqual(json.loads(buf.getvalue()), {"icon": "nothing-here", "path": ""})
 
 
+class ExtensionlessPathTests(unittest.TestCase):
+    def test_absolute_path_without_extension_finds_the_real_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real = touch(Path(tmp) / ".icons" / "zedsecure.png")
+            self.assertEqual(mod.resolve(str(Path(tmp) / ".icons" / "zedsecure"), ""), str(real))
+            self.assertEqual(mod.resolve(str(Path(tmp) / ".icons" / "nothing"), ""), "")
+
+
 if __name__ == "__main__":
     unittest.main()

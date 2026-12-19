@@ -187,7 +187,14 @@ def resolve(name, exec_cmd):
     if not name:
         return ""
     if os.path.isabs(name):
-        return name if os.path.isfile(name) else ""
+        if os.path.isfile(name):
+            return name
+        # A launcher may give the path without the file extension
+        # (Icon=/home/me/AppImages/.icons/app, the file being app.png).
+        for ext in EXTS + (".jpg", ".jpeg", ".webp"):
+            if os.path.isfile(name + ext):
+                return name + ext
+        return ""
     hit = search_icon_dirs(name)
     if hit:
         return hit
