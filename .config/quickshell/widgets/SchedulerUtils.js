@@ -791,3 +791,37 @@ function cubicBezier(x1, y1, x2, y2, t) {
     }
     return ((ay * s + by) * s + cy) * s
 }
+
+
+// Make a ListModel of { rid } rows match `items` (objects with an `id`), in
+// order, by removing, inserting and moving rows in place. A Repeater on such a
+// model keeps the delegates of every row that stays, where one handed the
+// array itself would destroy and rebuild all of them on each reload.
+function syncIdModel(model, items) {
+    var want = []
+    var list = validList(items)
+    for (var i = 0; i < list.length; i++)
+        if (list[i] && list[i].id !== undefined && list[i].id !== null)
+            want.push(String(list[i].id))
+    var have = {}
+    for (var w = 0; w < want.length; w++)
+        have[want[w]] = true
+    for (var r = model.count - 1; r >= 0; r--)
+        if (!have[model.get(r).rid])
+            model.remove(r)
+    for (var j = 0; j < want.length; j++) {
+        if (j < model.count && model.get(j).rid === want[j])
+            continue
+        var from = -1
+        for (var k = j + 1; k < model.count; k++) {
+            if (model.get(k).rid === want[j]) {
+                from = k
+                break
+            }
+        }
+        if (from >= 0)
+            model.move(from, j, 1)
+        else
+            model.insert(j, { rid: want[j] })
+    }
+}

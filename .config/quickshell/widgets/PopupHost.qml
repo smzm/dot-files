@@ -215,9 +215,12 @@ PanelWindow {
     }
 
     readonly property real safeScreenWidth: screen ? screen.width : 1920
-    readonly property real frameX: Math.max(12, Math.min(
+    // The frame sits on a whole device pixel: a popup that starts on a half
+    // pixel draws all of its text soft, however it is rendered.
+    readonly property real dpr: Math.max(1, Screen.devicePixelRatio || 1)
+    readonly property real frameX: Math.round(Math.max(12, Math.min(
         anchorXOf(shown) - frameWidth / 2,
-        Math.max(12, safeScreenWidth - frameWidth - 12)))
+        Math.max(12, safeScreenWidth - frameWidth - 12))) * dpr) / dpr
 
     readonly property real frameHeight: Math.ceil(
         shown === "network" ? networkCard.implicitHeight

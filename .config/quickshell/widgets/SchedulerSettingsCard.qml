@@ -45,6 +45,7 @@ Rectangle {
             anchors { left: badge.right; leftMargin: 12; right: chipBox.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
             spacing: 3
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 width: parent.width
                 text: root.title
@@ -55,6 +56,7 @@ Rectangle {
                 elide: Text.ElideRight
             }
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 width: parent.width
                 visible: root.subtitle !== ""
@@ -75,6 +77,7 @@ Rectangle {
             radius: 10
             color: Theme.alpha(Theme.text, 0.07)
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 id: chipText
                 anchors.centerIn: parent

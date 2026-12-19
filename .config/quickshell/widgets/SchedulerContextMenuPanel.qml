@@ -53,7 +53,7 @@ Rectangle {
                     radius: 8
                     color: row.hot
                         ? (row.modelData.danger ? Theme.alpha(Theme.critical, 0.2) : Theme.alpha(Theme.accent, 0.28))
-                        : "transparent"
+                        : Theme.alpha(row.modelData.danger ? Theme.critical : Theme.accent, 0)
                     Behavior on color { ColorAnimation { duration: 90 } }
                 }
 
@@ -77,6 +77,7 @@ Rectangle {
                         }
                     }
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         anchors.verticalCenter: parent.verticalCenter
                         text: row.modelData.label || ""
@@ -88,6 +89,7 @@ Rectangle {
                 }
 
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     visible: !row.isSep && !row.hasSub && !!row.modelData.shortcut
                     anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }

@@ -67,6 +67,11 @@ Item {
     readonly property var stats: SchedulerUtils.dayStats(
         SchedulerData.projects, SchedulerData.sched, dayKey)
     readonly property bool isToday: dayOffset === 0
+    // Every item of the day is finished: the top box turns green.
+    readonly property bool dayComplete: shownStats.count > 0 && shownStats.done === shownStats.count
+    // Blue would vanish on the green header, so a finished day uses a light
+    // mint for hover, the Today pill and the progress line instead.
+    readonly property color headerAccent: dayComplete ? "#C9FFE3" : Theme.accent
 
     readonly property real gutter: 52
     readonly property real blockLeft: 64
@@ -407,23 +412,39 @@ Item {
     property int titleDir: 1
     property real titleShift: 0
     property real titleAlpha: 1
+    // The day the toolbar's words describe. It follows dayOffset with the
+    // slide: the old words leave first, then the new ones come in, so the
+    // words never change while they can be seen.
+    property int shownOffset: 0
+    readonly property var shownStats: SchedulerUtils.dayStats(
+        SchedulerData.projects, SchedulerData.sched, SchedulerUtils.keyForOffset(shownOffset))
 
     onDayOffsetChanged: {
         titleDir = dayOffset >= prevOffset ? 1 : -1
         prevOffset = dayOffset
+        if (!built)
+            shownOffset = dayOffset
         syncDay()
     }
 
     function syncDay() {
         if (!built)
             return
-        if (sliding)
-            finishSlide()
-        if (frontCol.dayOffset === dayOffset)
+        if (sliding) {
+            retargetSlide()
             return
+        }
+        if (frontCol.dayOffset === dayOffset) {
+            shownOffset = dayOffset
+            return
+        }
         const ready = initialScrollDone && visible && stage.width > 0
         if (!ready) {
             frontCol.dayOffset = dayOffset
+            shownOffset = dayOffset
+            titleAnim.stop()
+            titleShift = 0
+            titleAlpha = 1
             Qt.callLater(scrollToFocus, false)
             return
         }
@@ -435,8 +456,48 @@ Item {
         backCol.visible = true
         slideT = 0
         sliding = true
-        slideAnim.restart()
+        runSlide(1)
         titleAnim.restart()
+    }
+
+    // Move the slide on from wherever it is to 0 (back to the day being left)
+    // or 1 (on to the day being entered). The time it takes is the part of
+    // the way that is left, so a turn-around is as smooth as a start.
+    function runSlide(to) {
+        slideAnim.stop()
+        slideAnim.from = slideT
+        slideAnim.to = to
+        slideAnim.duration = Math.max(160, Math.round(slideBase * Math.abs(to - slideT)))
+        slideAnim.restart()
+    }
+    readonly property int slideBase: 400
+
+    // A step while a slide is running never snaps anything into place: the
+    // columns carry on from where they are.
+    function retargetSlide() {
+        if (dayOffset === frontCol.dayOffset) {
+            // Back to the day that was being left: turn the slide around.
+            runSlide(0)
+            titleAnim.restart()
+            return
+        }
+        if (backCol.dayOffset !== dayOffset)
+            backCol.dayOffset = dayOffset
+        if (slideAnim.to < 0.5)
+            runSlide(1)
+        titleAnim.restart()
+    }
+
+    // The slide was turned around and has come back: the day that was in
+    // front still is.
+    function cancelSlide() {
+        slideAnim.stop()
+        backCol.visible = false
+        backCol.x = 0
+        frontCol.x = 0
+        sliding = false
+        slideT = 0
+        shownOffset = dayOffset
     }
 
     onSlideTChanged: {
@@ -459,6 +520,7 @@ Item {
         frontIsA = !frontIsA
         sliding = false
         slideT = 0
+        shownOffset = dayOffset
         Qt.callLater(focusAfterSlide)
     }
 
@@ -485,28 +547,48 @@ Item {
         property: "slideT"
         from: 0
         to: 1
-        duration: 380
-        easing.type: Easing.InOutCubic
-        onFinished: root.finishSlide()
+        duration: 400
+        // Soft start, long soft landing: the same curve as the page changes.
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: [0.32, 0.72, 0, 1, 1, 1]
+        onFinished: {
+            if (slideAnim.to >= 1)
+                root.finishSlide()
+            else
+                root.cancelSlide()
+        }
     }
 
-    ParallelAnimation {
+    // The words of the toolbar: the old ones slip out and fade, then the new
+    // ones come in from the side the new day comes from. Nothing is swapped
+    // while it can be seen.
+    SequentialAnimation {
         id: titleAnim
-        NumberAnimation {
-            target: root
-            property: "titleShift"
-            from: root.titleDir * 28
-            to: 0
-            duration: 340
-            easing.type: Easing.OutCubic
+        ParallelAnimation {
+            NumberAnimation {
+                target: root; property: "titleShift"
+                to: -root.titleDir * 14; duration: 130; easing.type: Easing.InQuad
+            }
+            NumberAnimation {
+                target: root; property: "titleAlpha"
+                to: 0; duration: 130; easing.type: Easing.InQuad
+            }
         }
-        NumberAnimation {
-            target: root
-            property: "titleAlpha"
-            from: 0
-            to: 1
-            duration: 280
-            easing.type: Easing.OutCubic
+        ScriptAction {
+            script: {
+                root.shownOffset = root.dayOffset
+                root.titleShift = root.titleDir * 14
+            }
+        }
+        ParallelAnimation {
+            NumberAnimation {
+                target: root; property: "titleShift"
+                to: 0; duration: 270; easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+                target: root; property: "titleAlpha"
+                to: 1; duration: 230; easing.type: Easing.OutCubic
+            }
         }
     }
 
@@ -550,6 +632,7 @@ Item {
 
     Component.onCompleted: {
         built = true
+        shownOffset = dayOffset
         refreshZones()
         heights = targetH
         colA.dayOffset = dayOffset
@@ -613,6 +696,12 @@ Item {
         anchors { left: parent.left; right: parent.right; top: parent.top }
         height: 62
 
+        // A finished day: the whole header turns green, edge to edge.
+        SchedulerDoneGlow {
+            anchors.fill: parent
+            active: root.dayComplete
+        }
+
         component DayArrow: Rectangle {
             id: arrow
             property string icon: "chevronleft"
@@ -663,12 +752,13 @@ Item {
             transform: Translate { x: root.titleShift }
 
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 id: title
                 anchors { left: parent.left; right: parent.right; rightMargin: 16; top: parent.top }
-                text: SchedulerUtils.dayLabel(root.dayOffset)
-                color: dayTitleMouse.containsMouse ? Theme.accent : Theme.text
-                Behavior on color { ColorAnimation { duration: 120 } }
+                text: SchedulerUtils.dayLabel(root.shownOffset)
+                color: dayTitleMouse.containsMouse ? root.headerAccent : Theme.text
+                Behavior on color { ColorAnimation { duration: 160 } }
                 font.family: Theme.font
                 font.pixelSize: 17
                 font.weight: Font.DemiBold
@@ -681,7 +771,7 @@ Item {
                 name: "sortdown"
                 size: 12
                 strokeWidth: 2.2
-                color: dayTitleMouse.containsMouse ? Theme.accent : Theme.textMuted
+                color: dayTitleMouse.containsMouse ? root.headerAccent : Theme.textMuted
                 opacity: dayTitleMouse.containsMouse ? 1 : 0.55
                 Behavior on opacity { NumberAnimation { duration: 120 } }
                 Behavior on color { ColorAnimation { duration: 120 } }
@@ -695,23 +785,25 @@ Item {
                 onClicked: root.openDayMenu()
             }
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 anchors { left: parent.left; right: parent.right; top: title.bottom; topMargin: 2 }
                 text: {
-                    const shortDate = SchedulerUtils.dateSubLabel(root.dayOffset)
-                    const count = root.stats.count
+                    const shortDate = SchedulerUtils.dateSubLabel(root.shownOffset)
+                    const count = root.shownStats.count
                     const parts = count > 0
                         ? count + (count === 1 ? " item" : " items")
-                          + "  ·  " + SchedulerUtils.durationLabel(root.stats.minutes)
+                          + "  ·  " + SchedulerUtils.durationLabel(root.shownStats.minutes)
                         : "No scheduled items"
                     // Today / Yesterday / Tomorrow don't carry the date in the
                     // title, so the subtitle supplies it. Named weekdays already
                     // show the date, and repeating it there just adds noise.
-                    if (root.dayOffset === 0 || root.dayOffset === -1 || root.dayOffset === 1)
+                    if (root.shownOffset === 0 || root.shownOffset === -1 || root.shownOffset === 1)
                         return shortDate + "  ·  " + parts
                     return parts
                 }
-                color: Theme.textMuted
+                color: root.dayComplete ? "#D6F5E4" : Theme.textMuted
+                Behavior on color { ColorAnimation { duration: 300 } }
                 font.family: Theme.font
                 font.pixelSize: 10
                 elide: Text.ElideRight
@@ -730,10 +822,11 @@ Item {
                 anchors.centerIn: parent
                 width: 48; height: 24
                 radius: 8
-                color: todayMouse.containsMouse ? Theme.alpha(Theme.accent, 0.28)
-                    : Theme.alpha(Theme.accent, 0.14)
+                color: todayMouse.containsMouse ? Theme.alpha(root.headerAccent, 0.30)
+                    : Theme.alpha(root.headerAccent, 0.16)
                 border.width: 1
-                border.color: Theme.alpha(Theme.accent, 0.34)
+                border.color: Theme.alpha(root.headerAccent, 0.38)
+                Behavior on border.color { ColorAnimation { duration: 300 } }
                 opacity: root.dayOffset === 0 ? 0 : 1
                 scale: root.dayOffset === 0 ? 0.88 : 1
                 visible: opacity > 0.01
@@ -743,6 +836,7 @@ Item {
                 Behavior on color { ColorAnimation { duration: 110 } }
 
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     anchors.centerIn: parent
                     text: "Today"
@@ -778,9 +872,10 @@ Item {
         Rectangle {
             anchors { left: parent.left; bottom: parent.bottom }
             height: 1.5
-            width: parent.width * (root.stats.count > 0 ? root.stats.done / root.stats.count : 0)
-            color: Theme.accent
-            opacity: root.stats.count > 0 ? 0.9 : 0
+            width: parent.width * (root.shownStats.count > 0 ? root.shownStats.done / root.shownStats.count : 0)
+            color: root.headerAccent
+            opacity: root.shownStats.count > 0 ? 0.9 : 0
+            Behavior on color { ColorAnimation { duration: 500 } }
             Behavior on width { NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
             Behavior on opacity { NumberAnimation { duration: 220 } }
         }
@@ -869,6 +964,7 @@ Item {
                 color: root.toastBad ? Theme.critical : Theme.accent
             }
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.toastText

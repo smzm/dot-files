@@ -13,6 +13,27 @@ Item {
     property bool pageActive: false
     readonly property var projects: SchedulerData.projects
 
+    // Ids only, edited in place: the data file is read again after every
+    // change with brand new objects, and a Repeater fed the array itself would
+    // rebuild every card (each one fading in from nothing again: a blink).
+    ListModel { id: projectIds }
+    property var projectCache: ({})
+    function projectById(id) {
+        const list = SchedulerUtils.validList(projects)
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && String(list[i].id) === id) {
+                projectCache[id] = list[i]
+                return list[i]
+            }
+        }
+        return projectCache[id] || null
+    }
+    function syncProjects() {
+        SchedulerUtils.syncIdModel(projectIds, projects)
+    }
+    onProjectsChanged: syncProjects()
+    Component.onCompleted: syncProjects()
+
     function reset() {
         flick.contentY = 0
         editSheet.close()
@@ -87,14 +108,15 @@ Item {
                 spacing: 8
 
                 Repeater {
-                    model: root.projects
+                    model: projectIds
                     delegate: Rectangle {
                         id: cardItem
-                        required property var modelData
+                        required property string rid
                         required property int index
+                        readonly property var proj: root.projectById(rid)
 
-                        readonly property var summary: SchedulerUtils.projectSummary(modelData)
-                        readonly property color tint: modelData.color || SchedulerUtils.COLORS[0]
+                        readonly property var summary: SchedulerUtils.projectSummary(proj)
+                        readonly property color tint: proj.color || SchedulerUtils.COLORS[0]
                         // The same colour, lightened where needed so text and
                         // icons stay readable on the dark theme.
                         readonly property color readableTint: SchedulerUtils.readable(tint)
@@ -124,10 +146,10 @@ Item {
 
                         SequentialAnimation {
                             id: appear
-                            PauseAnimation { duration: Math.min(cardItem.index, 10) * 26 }
+                            PauseAnimation { duration: Math.min(cardItem.index, 10) * 28 }
                             ParallelAnimation {
-                                NumberAnimation { target: cardItem; property: "opacity"; to: 1; duration: 240; easing.type: Easing.OutCubic }
-                                NumberAnimation { target: cardItem; property: "enterY"; to: 0; duration: 300; easing.type: Easing.OutCubic }
+                                NumberAnimation { target: cardItem; property: "opacity"; to: 1; duration: 340; easing.type: Easing.OutCubic }
+                                NumberAnimation { target: cardItem; property: "enterY"; to: 0; duration: 420; easing.type: Easing.OutCubic }
                             }
                         }
                         onRemovingChanged: {
@@ -149,9 +171,10 @@ Item {
                             radius: parent.radius - 1
                             gradient: Gradient {
                                 orientation: Gradient.Horizontal
-                                GradientStop { position: 0; color: SchedulerUtils.colorAlpha(cardItem.tint, cardItem.hovered ? 0.22 : 0.15) }
-                                GradientStop { position: 0.7; color: SchedulerUtils.colorAlpha(cardItem.tint, 0.04) }
-                                GradientStop { position: 1; color: "transparent" }
+                                GradientStop { position: 0; color: SchedulerUtils.colorAlpha(cardItem.tint, cardItem.hovered ? 0.24 : 0.16) }
+                                GradientStop { position: 0.3; color: SchedulerUtils.colorAlpha(cardItem.tint, cardItem.hovered ? 0.12 : 0.085) }
+                                GradientStop { position: 0.7; color: SchedulerUtils.colorAlpha(cardItem.tint, 0.03) }
+                                GradientStop { position: 1; color: SchedulerUtils.colorAlpha(cardItem.tint, 0) }
                             }
                         }
 
@@ -182,17 +205,18 @@ Item {
                             Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
                             Text {
+                                font.hintingPreference: Font.PreferDefaultHinting
                                 renderType: Text.NativeRendering
-                                visible: !cardItem.modelData.frozen
+                                visible: !cardItem.proj.frozen
                                 anchors.centerIn: parent
-                                text: SchedulerUtils.initial(cardItem.modelData.name)
+                                text: SchedulerUtils.initial(cardItem.proj.name)
                                 color: cardItem.readableTint
                                 font.family: Theme.font
                                 font.pixelSize: 20
                                 font.weight: Font.Bold
                             }
                             Icon {
-                                visible: !!cardItem.modelData.frozen
+                                visible: !!cardItem.proj.frozen
                                 anchors.centerIn: parent
                                 name: "lock"
                                 size: 19
@@ -214,10 +238,11 @@ Item {
                                 spacing: 6
 
                                 Text {
+                                    font.hintingPreference: Font.PreferDefaultHinting
                                     renderType: Text.NativeRendering
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width - (frozenTag.visible ? frozenTag.width + 6 : 0)
-                                    text: cardItem.modelData.name || "Untitled project"
+                                    text: cardItem.proj.name || "Untitled project"
                                     color: Theme.text
                                     font.family: Theme.font
                                     font.pixelSize: 15
@@ -227,13 +252,14 @@ Item {
 
                                 Rectangle {
                                     id: frozenTag
-                                    visible: !!cardItem.modelData.frozen
+                                    visible: !!cardItem.proj.frozen
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: frozenLabel.implicitWidth + 12
                                     height: 17
                                     radius: 6
                                     color: Theme.alpha(Theme.text, 0.08)
                                     Text {
+                                        font.hintingPreference: Font.PreferDefaultHinting
                                         renderType: Text.NativeRendering
                                         id: frozenLabel
                                         anchors.centerIn: parent
@@ -248,13 +274,14 @@ Item {
                             }
 
                             Text {
+                                font.hintingPreference: Font.PreferDefaultHinting
                                 renderType: Text.NativeRendering
                                 anchors {
                                     left: parent.left; right: parent.right
                                     top: titleRow.bottom; topMargin: 4
                                 }
-                                text: String(cardItem.modelData.desc || "").trim() !== ""
-                                    ? cardItem.modelData.desc
+                                text: String(cardItem.proj.desc || "").trim() !== ""
+                                    ? cardItem.proj.desc
                                     : cardItem.summary.modules + (cardItem.summary.modules === 1 ? " module" : " modules")
                                 color: Theme.textMuted
                                 font.family: Theme.font
@@ -284,6 +311,7 @@ Item {
                                     }
                                 }
                                 Text {
+                                    font.hintingPreference: Font.PreferDefaultHinting
                                     renderType: Text.NativeRendering
                                     id: countText
                                     anchors { right: parent.right; verticalCenter: parent.verticalCenter }
@@ -323,9 +351,9 @@ Item {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: mouse => {
                                 if (mouse.button === Qt.RightButton)
-                                    root.openProjectMenu(cardItem.modelData, cardItem, mouse.x, mouse.y)
+                                    root.openProjectMenu(cardItem.proj, cardItem, mouse.x, mouse.y)
                                 else if (root.controller)
-                                    root.controller.openProject(cardItem.modelData.id)
+                                    root.controller.openProject(cardItem.proj.id)
                             }
                         }
 
@@ -335,10 +363,10 @@ Item {
                             anchors { right: parent.right; top: parent.top; rightMargin: 9; topMargin: 8 }
                             size: 22
                             label: "Remove"
-                            visible: !cardItem.modelData.frozen && (cardItem.hovered || armed)
+                            visible: !cardItem.proj.frozen && (cardItem.hovered || armed)
                             onConfirmed: {
                                 cardItem.removing = true
-                                SchedulerData.removeProject(cardItem.modelData.id, ok => {
+                                SchedulerData.removeProject(cardItem.proj.id, ok => {
                                     if (!ok)
                                         cardItem.removing = false
                                 })
@@ -353,7 +381,7 @@ Item {
                     width: contentColumn.width
                     height: 50
                     radius: 14
-                    color: newMouse.containsMouse ? Theme.alpha(Theme.accent, 0.13) : "transparent"
+                    color: newMouse.containsMouse ? Theme.alpha(Theme.accent, 0.13) : Theme.alpha(Theme.accent, 0)
                     border.width: 1
                     border.color: newMouse.containsMouse ? Theme.alpha(Theme.accent, 0.5) : Theme.alpha(Theme.text, 0.11)
                     scale: newMouse.pressed ? 0.99 : 1
@@ -372,6 +400,7 @@ Item {
                             color: newMouse.containsMouse ? Theme.accent : Theme.textMuted
                         }
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             anchors.verticalCenter: parent.verticalCenter
                             text: "New project"
@@ -416,6 +445,7 @@ Item {
             Icon { anchors.centerIn: parent; name: "folder"; size: 21; color: Theme.accent }
         }
         Text {
+            font.hintingPreference: Font.PreferDefaultHinting
             renderType: Text.NativeRendering
             anchors { left: parent.left; right: parent.right; top: emptyIcon.bottom; topMargin: 12 }
             horizontalAlignment: Text.AlignHCenter
@@ -426,6 +456,7 @@ Item {
             font.weight: Font.DemiBold
         }
         Text {
+            font.hintingPreference: Font.PreferDefaultHinting
             renderType: Text.NativeRendering
             anchors { left: parent.left; right: parent.right; top: emptyIcon.bottom; topMargin: 32; leftMargin: 26; rightMargin: 26 }
             horizontalAlignment: Text.AlignHCenter
@@ -449,6 +480,7 @@ Item {
                 spacing: 6
                 Icon { anchors.verticalCenter: parent.verticalCenter; name: "plus"; size: 13; color: "#FFFFFF" }
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     anchors.verticalCenter: parent.verticalCenter
                     text: "New project"
@@ -495,6 +527,7 @@ Item {
             spacing: 7
             Icon { anchors.verticalCenter: parent.verticalCenter; name: "close"; size: 9; strokeWidth: 2.4; color: Theme.critical }
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 anchors.verticalCenter: parent.verticalCenter
                 text: SchedulerData.actionError

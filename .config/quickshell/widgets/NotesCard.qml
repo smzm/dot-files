@@ -400,13 +400,15 @@ Rectangle {
     }
 
     Text {
+        font.hintingPreference: Font.PreferDefaultHinting
+        renderType: Text.NativeRendering
         x: 22
         y: 13
         text: "NOTE"
         color: Theme.textMuted
         opacity: 0.75
         font.family: Theme.font
-        font.pixelSize: 10
+        font.pixelSize: 14
         font.weight: Font.DemiBold
         font.letterSpacing: 1.1
     }
@@ -556,6 +558,8 @@ Rectangle {
                     }
 
                     TextEdit {
+                        font.hintingPreference: Font.PreferDefaultHinting
+                        renderType: Text.NativeRendering
                         id: editor
 
                         anchors.left: parent.left
@@ -567,7 +571,7 @@ Rectangle {
                         selectionColor: Theme.accent
                         selectedTextColor: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 13
+                        font.pixelSize: 18
                         wrapMode: TextEdit.Wrap
                         selectByMouse: true
                         persistentSelection: false
@@ -655,17 +659,23 @@ Rectangle {
                         }
 
                         Text {
+                            renderType: Text.NativeRendering
                             visible: editor.length === 0
                             x: 0
                             y: 0
                             text: "Write something…"
                             color: Theme.textMuted
                             opacity: 0.55
-                            font: editor.font
+                            font.family: editor.font.family
+                            font.pixelSize: editor.font.pixelSize
+                            font.weight: editor.font.weight
+                            font.hintingPreference: Font.PreferDefaultHinting
                         }
                     }
 
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
+                        renderType: Text.NativeRendering
                         id: rendered
 
                         anchors.left: parent.left
@@ -680,7 +690,7 @@ Rectangle {
                         opacity: blockItem.markdownSource.length === 0 ? 0.55 : 1
                         linkColor: Theme.accent
                         font.family: Theme.font
-                        font.pixelSize: 13
+                        font.pixelSize: 18
                         wrapMode: Text.Wrap
                         textFormat: blockItem.markdownSource.length === 0 ? Text.PlainText
                             : (card.richOk ? Text.RichText : Text.MarkdownText)
@@ -784,16 +794,20 @@ Rectangle {
         }
 
         Text {
+            font.hintingPreference: Font.PreferDefaultHinting
+            renderType: Text.NativeRendering
             anchors { left: dot.right; leftMargin: 8; verticalCenter: parent.verticalCenter }
             text: NoteData.dirty ? "Saving…" : "Saved"
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 10
+            font.pixelSize: 13
             opacity: card.markdownValue.length === 0 ? 0 : 0.5
             Behavior on opacity { NumberAnimation { duration: 240 } }
         }
 
         Text {
+            font.hintingPreference: Font.PreferDefaultHinting
+            renderType: Text.NativeRendering
             anchors { right: parent.right; rightMargin: 22; verticalCenter: parent.verticalCenter }
             readonly property int words: {
                 const value = card.markdownValue.trim()
@@ -802,7 +816,7 @@ Rectangle {
             text: words === 1 ? "1 word" : words + " words"
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 10
+            font.pixelSize: 13
             opacity: words === 0 ? 0 : 0.5
             Behavior on opacity { NumberAnimation { duration: 240 } }
         }

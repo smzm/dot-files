@@ -27,6 +27,10 @@ Item {
     // Turn off to draw the exact designed weight with no pixel snapping.
     property bool snapStroke: true
 
+    // A hover or state change eases the colour; it never snaps (a snap reads
+    // as a blink on small glyphs).
+    Behavior on color { ColorAnimation { duration: 110; easing.type: Easing.OutCubic } }
+
     readonly property var paths: Icons.defs[root.name] || ({})
 
     readonly property real dpr: Math.max(1, Screen.devicePixelRatio || 1)

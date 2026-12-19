@@ -50,6 +50,7 @@ Item {
             Behavior on border.color { ColorAnimation { duration: 130 } }
 
             TextInput {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: TextInput.NativeRendering
                 id: input
                 anchors { left: parent.left; right: browse.left; leftMargin: 11; rightMargin: 6; verticalCenter: parent.verticalCenter }
@@ -66,6 +67,7 @@ Item {
                 Keys.onEscapePressed: root.cancelled()
             }
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 anchors { left: input.left; verticalCenter: parent.verticalCenter }
                 visible: input.text === "" && input.preeditText === ""
@@ -115,6 +117,7 @@ Item {
                         border.color: picked ? Theme.alpha(Theme.accent, 0.6) : Theme.alpha(Theme.text, 0.08)
                         Behavior on color { ColorAnimation { duration: 120 } }
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             id: segText
                             anchors.centerIn: parent
@@ -133,6 +136,7 @@ Item {
                 }
             }
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 id: hint
                 anchors { left: parent.left; right: parent.right; top: segs.bottom; topMargin: 6 }
@@ -150,6 +154,7 @@ Item {
         }
 
         Text {
+            font.hintingPreference: Font.PreferDefaultHinting
             renderType: Text.NativeRendering
             visible: root.error !== ""
             width: parent.width

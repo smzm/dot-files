@@ -219,6 +219,45 @@ TestCase {
         compare(tl.frontCol.dayOffset, -1)
     }
 
+    function test_turning_a_day_slide_around_never_jumps() {
+        var tl = makeTimeline([0, 1])
+        var first = tl.frontCol
+        tl.stepDay(1)
+        wait(140)
+        verify(tl.sliding)
+        var at = first.x
+        verify(at < -5 && at > -tl.width + 5, "mid slide: " + at)
+        tl.stepDay(-1)
+        // right after the turn the columns are where they were: no snap
+        verify(Math.abs(first.x - at) < tl.width * 0.12, "no jump: " + first.x + " vs " + at)
+        var last = first.x
+        while (tl.sliding) {
+            verify(first.x >= last - 0.5, "comes straight back")
+            last = first.x
+            wait(16)
+        }
+        verify(tl.frontCol === first, "the day that was in front still is")
+        compare(tl.frontCol.dayOffset, 0)
+        compare(first.x, 0)
+        verify(!tl.backCol.visible)
+        compare(tl.shownOffset, 0)
+    }
+
+    function test_the_toolbar_words_change_while_they_are_out_of_sight() {
+        var tl = makeTimeline([0, 1])
+        compare(tl.shownOffset, 0)
+        tl.stepDay(1)
+        compare(tl.shownOffset, 0, "still the old words in the first frame")
+        var sawHidden = false
+        while (tl.sliding || tl.titleAlpha < 1) {
+            if (tl.shownOffset === 1 && !sawHidden)
+                sawHidden = tl.titleAlpha < 0.2
+            wait(8)
+        }
+        verify(sawHidden, "the words were swapped while invisible")
+        compare(tl.shownOffset, 1)
+    }
+
     function test_a_second_step_during_a_slide_lands_cleanly() {
         var tl = makeTimeline([0, 1, 2])
         tl.stepDay(1)
@@ -285,7 +324,7 @@ TestCase {
         verify(pop.shift > 300)
         card.toggleMonth()
         tryCompare(pop, "reveal", 0, 2000)
-        compare(stack.y, 0)
+        fuzzyCompare(stack.y, 0, 0.01)
     }
 
     function test_choose_a_day_hands_the_key_to_the_caller() {
@@ -303,317 +342,6 @@ TestCase {
         verify(got !== "")
         compare(pop.opened, false)
     }
-
-    // ---- hero transition ----
-
-    readonly property var heroFixture: ([
-        { id: "p1", name: "Alpha", color: "#5e6ad2",
-          tasks: [ { id: "t0", name: "Write", status: "todo", duration: 60 } ],
-          modules: [ { id: "m1", name: "Mod", desc: "", tasks: [ { id: "t1", name: "Inner", status: "todo", duration: 30 } ], modules: [] } ] }
-    ])
-
-    function heroCard(blocks) {
-        var s = {}
-        s[SchedulerUtils.keyForOffset(0)] = blocks
-        SchedulerData.reset(heroFixture, s)
-        var card = createTemporaryObject(cardComp, tc)
-        wait(200)
-        return card
-    }
-    function heroLayer(card) { return find(card, function (o) { return o.objectName === "heroLayer" }) }
-    // How visible an item really is: its opacity times that of everything above it.
-    function effOpacity(item) {
-        var v = 1
-        for (var o = item; o; o = o.parent) {
-            if (!o.visible) return 0
-            v *= o.opacity
-        }
-        return v
-    }
-    // Every text on the card that reads `word` and can really be seen: not
-    // transparent, and inside the card (pages parked beside it do not count).
-    function seen(card, word) {
-        return walk(card, function (o) {
-            if (o.text !== word || o.font === undefined || o.width <= 0 || effOpacity(o) <= 0.05)
-                return false
-            var q = o.mapToItem(card, 0, 0)
-            return q.x >= 0 && q.x < card.width && q.y >= 0 && q.y < card.height
-        }, [])
-    }
-    function boxOf(item, card) { var q = item.mapToItem(card, 0, 0); return { x: q.x, y: q.y, w: item.width, h: item.height } }
-    function projectPage(card) { return find(card, function (o) { return o.heroTarget !== undefined }) }
-
-    function test_a_task_block_morphs_into_its_row() {
-        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var tl = timelineOf(card)
-        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        verify(card.heroActive && card.transitioning, "started in the click's own frame")
-        verify(card.heroReady)
-        compare(card.heroTo.height, 62, "lands on the 62px task row")
-        var page = projectPage(card)
-        var body = page.heroBody
-        verify(body, "the page's own row is the thing that moves")
-        compare(page.heroTask, "t0")
-        compare(body.parent, heroLayer(card), "lifted into the flight layer, not copied")
-        verify(body.flying)
-        // there is no copy: nothing but the row itself lives in the layer
-        compare(heroLayer(card).children.length, 1)
-        tryVerify(function () { return card.heroP > 0.3 }, 1000)
-        verify(card.heroOldOpacity < 1)
-        // one line of words: the block's name and the row's name are the same item
-        compare(seen(card, "Write").length, 1, "'Write' is on screen once")
-        tryCompare(card, "heroActive", false, 3000)
-        compare(card.pageKind, "project")
-        compare(card.transitioning, false)
-        compare(page.heroTask, "")
-        compare(page.heroBody, null)
-        compare(body.flying, false)
-        compare(body.parent, body.home, "put back in its slot")
-        compare(body.x, 0)
-        compare(body.y, 0)
-        compare(heroLayer(card).children.length, 0)
-        compare(seen(card, "Write").length, 1)
-    }
-
-    function test_the_row_lands_exactly_where_it_lives() {
-        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var tl = timelineOf(card)
-        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        var to = card.heroTo
-        var page = projectPage(card)
-        var body = page.heroBody
-        var last = null
-        while (card.heroActive && card.heroP < 0.995) {
-            last = boxOf(body, card)
-            wait(8)
-        }
-        tryCompare(card, "heroActive", false, 3000)
-        var row = page.heroTarget("task", "t0").item
-        var q = boxOf(row, card)
-        fuzzyCompare(q.x, to.x, 0.5)
-        fuzzyCompare(q.y, to.y, 0.5)
-        var end = boxOf(body, card)
-        fuzzyCompare(end.x, to.x, 0.5)
-        fuzzyCompare(end.y, to.y, 0.5)
-        fuzzyCompare(end.w, to.width, 0.5)
-        fuzzyCompare(end.h, to.height, 0.5)
-        verify(last !== null)
-        verify(Math.abs(last.y - to.y) < 6 && Math.abs(last.h - to.height) < 6, "the last frame in flight is at the landing")
-    }
-
-    function test_the_box_starts_on_the_block_and_moves_without_jumping() {
-        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var tl = timelineOf(card)
-        var col = tl.frontCol
-        var g = col.geomOf(600, 660, 0, 1)
-        mouseClick(col, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        var body = projectPage(card).heroBody
-        var from = boxOf(body, card)
-        var q = col.mapToItem(card, g.x, g.y)
-        fuzzyCompare(from.x, q.x, 0.5)
-        fuzzyCompare(from.y, q.y, 0.5)
-        fuzzyCompare(from.w, g.w, 0.5)
-        fuzzyCompare(from.h, g.h, 0.5)
-        var prev = from
-        var maxStep = 0
-        var steps = 0
-        while (card.heroActive) {
-            var now = boxOf(body, card)
-            maxStep = Math.max(maxStep, Math.abs(now.x - prev.x), Math.abs(now.y - prev.y),
-                               Math.abs(now.w - prev.w), Math.abs(now.h - prev.h))
-            prev = now
-            wait(16)
-            steps++
-        }
-        verify(steps > 8)
-        verify(maxStep < 45, "no frame jumps: " + maxStep)
-    }
-
-    function test_the_real_block_steps_aside_under_its_stand_in_and_returns() {
-        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var tl = timelineOf(card)
-        var col = tl.frontCol
-        mouseClick(col, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        compare(col.heroHideId, "b1")
-        var block = find(col, function (o) { return o.bid === "b1" })
-        verify(block)
-        compare(col.heroReveal, 1, "at the first frame the block is still there, the box is exactly over it")
-        tryVerify(function () { return card.heroP > 0.2 }, 1000)
-        compare(col.heroReveal, 0)
-        compare(block.visible, false, "nothing left behind under the box")
-        tryCompare(card, "heroActive", false, 3000)
-        compare(col.heroHideId, "")
-        compare(col.heroReveal, 1)
-        card.goHome()
-        compare(col.heroHideId, "b1")
-        compare(col.heroReveal, 0)
-        tryCompare(card, "transitioning", false, 3000)
-        compare(block.visible, true)
-        compare(col.heroHideId, "")
-    }
-
-    function test_the_hero_fades_overlap_so_nothing_blinks() {
-        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var tl = timelineOf(card)
-        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        var sawOverlap = false
-        var maxJump = 0
-        var last = card.heroM
-        while (card.heroActive) {
-            if (card.heroOldOpacity > 0.02 && card.heroNewOpacity > 0.02)
-                sawOverlap = true
-            maxJump = Math.max(maxJump, Math.abs(card.heroM - last))
-            last = card.heroM
-            wait(16)
-        }
-        verify(sawOverlap, "old and new page are on screen together")
-        verify(maxJump < 0.2, "the morph never jumps: " + maxJump)
-        compare(card.detailRise, 0)
-        compare(card.heroM, 1)
-    }
-
-    function test_going_home_cross_fades_while_the_element_folds_back() {
-        var card = openedTaskCard("t0", "b1")
-        card.goHome()
-        var rep = find(card, function (o) { return o.objectName === "pageStack" })
-        var most = 0
-        while (card.transitioning) {
-            var n = 0
-            for (var i = 0; i < rep.children.length; i++)
-                if (rep.children[i].visible && rep.children[i].width > 0 && rep.children[i].opacity > 0.01)
-                    n++
-            most = Math.max(most, n)
-            wait(16)
-        }
-        compare(most, 2, "timeline and the page being left are on screen together")
-    }
-
-    function test_a_module_name_stays_inside_the_box() {
-        var card = heroCard([{ id: "b2", kind: "module", ref: "m1", start: 600, dur: 60 }])
-        var tl = timelineOf(card)
-        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        compare(card.titleFly, "", "the name does not fly to the header")
-        compare(card.heroTitleStart, null)
-        verify(card.heroActive, "morph running")
-        var layer = heroLayer(card)
-        var inside = null
-        for (var i = 0; i < 60 && !inside && card.heroActive; i++) {
-            inside = find(layer, function (o) { return o.text === "Mod" && o.font !== undefined && o.visible && effOpacity(o) > 0.02 })
-            if (!inside) wait(16)
-        }
-        verify(inside, "the name is drawn inside the morphing box")
-        tryCompare(card, "heroActive", false, 3000)
-        compare(card.titleFly, "")
-    }
-
-    function test_going_back_never_flies_the_name_out_of_the_box() {
-        var card = heroCard([{ id: "b2", kind: "module", ref: "m1", start: 600, dur: 60 }])
-        var tl = timelineOf(card)
-        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        tryCompare(card, "heroActive", false, 3000)
-        card.goHome()
-        compare(card.titleFly, "")
-        tryCompare(card, "transitioning", false, 3000)
-        compare(card.titleFly, "")
-    }
-
-    function test_the_flight_never_draws_over_the_header() {
-        var card = openedTaskCard("t0", "b1")
-        var header = find(card, function (o) { return o.z === 95 && o.height === 64 })
-        var layer = heroLayer(card)
-        verify(layer)
-        verify(header.z > layer.z)
-        fuzzyCompare(layer.mapToItem(card, 0, 0).y, header.height, 0.5)
-        compare(layer.clip, true)
-    }
-
-    function test_back_folds_the_row_back_into_its_block() {
-        var card = openedTaskCard("t0", "b1")
-        var tl = timelineOf(card)
-        var col = tl.frontCol
-        var page = projectPage(card)
-        var rowRect = boxOf(page.heroTarget("task", "t0").item, card)
-        card.back()
-        verify(card.heroActive && card.heroReverse, "the return is a morph too")
-        verify(card.transitioning)
-        compare(card.activeIndex, 0, "the header shows the timeline at once")
-        compare(col.heroHideId, "b1", "the block waits under the row")
-        compare(col.heroReveal, 0)
-        compare(page.heroTask, "t0")
-        var body = page.heroBody
-        compare(body.parent, heroLayer(card))
-        var start = boxOf(body, card)
-        fuzzyCompare(start.x, rowRect.x, 0.5)
-        fuzzyCompare(start.y, rowRect.y, 0.5)
-        compare(card.heroFrom.height, 62)
-        var g = col.geomOf(600, 660, 0, 1)
-        fuzzyCompare(card.heroTo.width, g.w, 0.5)
-        fuzzyCompare(card.heroTo.height, g.h, 0.5)
-        var to = card.heroTo
-        tryVerify(function () { return card.heroP > 0.4 }, 1000)
-        compare(seen(card, "Write").length, 1, "one 'Write' on the way back")
-        tryCompare(card, "heroActive", false, 3000)
-        // the timeline drifts while it fades in, so the block's place is
-        // checked once it has settled: that is where the box was headed
-        var q = col.mapToItem(card, g.x, g.y)
-        fuzzyCompare(to.x, q.x, 0.5)
-        fuzzyCompare(to.y, q.y, 0.5)
-        compare(col.heroHideId, "")
-        compare(col.heroReveal, 1)
-        compare(card.pages.length, 1)
-        compare(card.pageKind, "timeline")
-        compare(card.transitioning, false)
-        compare(card.heroMemo, null)
-    }
-
-    function test_a_module_block_lands_on_the_summary_card() {
-        var card = heroCard([{ id: "b2", kind: "module", ref: "m1", start: 600, dur: 60 }])
-        var tl = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        tryVerify(function () { return card.heroReady }, 1000)
-        compare(card.heroTo.height, 96)
-        tryCompare(card, "heroActive", false, 3000)
-        compare(card.pageKind, "module")
-        compare(projectPage(card).heroSummary, false)
-    }
-
-    function test_a_task_inside_a_module_opens_the_module_page_and_lands_on_its_row() {
-        var card = heroCard([{ id: "b3", kind: "task", ref: "t1", start: 600, dur: 60 }])
-        var tl = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        tryVerify(function () { return card.heroReady }, 1000)
-        compare(card.heroTo.height, 62)
-        tryCompare(card, "heroActive", false, 3000)
-        compare(card.pageKind, "module")
-        compare(card.activeIndex, 2)
-    }
-
-    function test_without_a_target_the_normal_slide_is_used() {
-        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var tl = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-        // a task that is not on the page that opens: nothing to land on
-        card.pushHero([{ kind: "project", projectId: "p1", moduleId: "" }], "task", "missing",
-            { item: tl.frontCol, x: 10, y: 10, w: 100, h: 40, color: "#5e6ad2", title: "x", subtitle: "", done: false })
-        // no element to land on: the hero gives up at once and the slide runs
-        verify(!card.heroActive)
-        verify(card.transitioning, "the slide is running instead")
-        tryCompare(card, "transitioning", false, 3000)
-        compare(card.pageKind, "project")
-        compare(card.slideOffset, 0)
-    }
-
-    function test_back_still_slides_home_after_a_hero_open() {
-        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var tl = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        tryCompare(card, "heroActive", false, 3000)
-        card.back()
-        tryCompare(card, "transitioning", false, 3000)
-        compare(card.pageKind, "timeline")
-        compare(card.activeIndex, 0)
-    }
-
-    // ---- header, calendar layering ----
 
     function test_header_has_a_background_and_sits_above_the_calendar() {
         SchedulerData.reset(fixture, schedFor([0]))
@@ -636,7 +364,254 @@ TestCase {
         fuzzyCompare(panel.y, 8, 0.5)
     }
 
-    // ---- motion helpers ----
+    // ---- page navigation: one motion ----
+
+    readonly property var heroFixture: ([
+        { id: "p1", name: "Alpha", color: "#5e6ad2",
+          tasks: [ { id: "t0", name: "Write", status: "todo", duration: 60 } ],
+          modules: [ { id: "m1", name: "Mod", desc: "", tasks: [ { id: "t1", name: "Inner", status: "todo", duration: 30 } ], modules: [] } ] }
+    ])
+
+    function heroCard(blocks) {
+        var s = {}
+        s[SchedulerUtils.keyForOffset(0)] = blocks
+        SchedulerData.reset(heroFixture, s)
+        var card = createTemporaryObject(cardComp, tc)
+        wait(200)
+        return card
+    }
+    function timelineOf(card) {
+        return find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
+    }
+    function homeButton(card) { return find(card, function (o) { return o.objectName === "homeButton" }) }
+    // The page holders of the card, in stack order.
+    function slotsOf(card) {
+        var all = walk(card, function (o) { return o.pageItem !== undefined && o.desc !== undefined }, [])
+        all.sort(function (a, b) { return a.index - b.index })
+        return all
+    }
+    function openedTaskCard(ref, id) {
+        var card = heroCard([{ id: id, kind: "task", ref: ref, start: 600, dur: 60 }])
+        var tl = timelineOf(card)
+        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
+        tryCompare(card, "transitioning", false, 3000)
+        return card
+    }
+
+    function test_opening_a_block_slides_the_page_in_from_the_right() {
+        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
+        var tl = timelineOf(card)
+        var w = card.width
+        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
+        verify(card.transitioning, "starts in the click's own frame")
+        compare(card.pages.length, 2)
+        var last = -1
+        var steps = 0
+        while (card.transitioning) {
+            var s = slotsOf(card)
+            verify(s[0].visible && s[1].visible, "both pages stay on screen for the whole move")
+            compare(s[0].opacity, 1, "the timeline is never faded")
+            compare(s[1].opacity, 1, "the new page is never faded")
+            compare(s[0].scale, 1)
+            compare(s[1].scale, 1)
+            compare(s[0].y, 0)
+            compare(s[1].y, 0)
+            fuzzyCompare(s[1].x - s[0].x, w, 0.6, "the two pages never move against each other")
+            verify(s[0].x <= 0.01, "the timeline moves left")
+            verify(s[1].x >= -0.01, "the page comes from the right")
+            verify(card.navPos >= last - 1e-9, "one direction only")
+            last = card.navPos
+            steps++
+            wait(16)
+        }
+        verify(steps > 5, "it is a real animation: " + steps)
+        compare(card.navPos, 1)
+        compare(slotsOf(card)[1].x, 0)
+        compare(card.pageKind, "project")
+    }
+
+    function test_going_back_slides_the_page_out_to_the_right() {
+        var card = openedTaskCard("t0", "b1")
+        var w = card.width
+        card.back()
+        verify(card.transitioning)
+        compare(card.activeIndex, 0, "the header switches at once")
+        var last = 2
+        var steps = 0
+        while (card.transitioning) {
+            var s = slotsOf(card)
+            verify(s[0].visible && s[1].visible, "both pages stay on screen for the whole move")
+            compare(s[0].opacity, 1)
+            compare(s[1].opacity, 1)
+            fuzzyCompare(s[1].x - s[0].x, w, 0.6, "the two pages never move against each other")
+            verify(s[0].x <= 0.01, "the timeline returns from the left")
+            verify(s[1].x >= -0.01, "the page leaves to the right")
+            verify(card.navPos <= last + 1e-9, "one direction only")
+            last = card.navPos
+            steps++
+            wait(16)
+        }
+        verify(steps > 5)
+        compare(card.navPos, 0)
+        compare(card.pages.length, 1)
+        compare(card.pageKind, "timeline")
+    }
+
+    function test_the_header_words_have_settled_when_the_page_has() {
+        var card = openedTaskCard("t0", "b1")
+        wait(80)
+        compare(card.titleCurAlpha, 1)
+        compare(card.titlePrevAlpha, 0)
+        compare(card.subCurAlpha, 1)
+        compare(card.subPrevAlpha, 0)
+    }
+
+    function test_the_header_buttons_never_change_size_or_place_while_a_page_moves() {
+        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
+        var header = find(card, function (o) { return o.z === 95 && o.height === 64 })
+        var tl = timelineOf(card)
+        var title = find(card, function (o) { return o.objectName === "dayTitleArea" })
+        var h0 = header.height
+        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
+        while (card.transitioning) {
+            compare(header.height, h0)
+            compare(card.y, 0)
+            wait(16)
+        }
+    }
+
+    function test_timeline_button_is_hidden_on_the_timeline() {
+        SchedulerData.reset(fixture, schedFor([0]))
+        var card = createTemporaryObject(cardComp, tc)
+        wait(250)
+        var btn = homeButton(card)
+        verify(btn)
+        compare(btn.parent.visible, false)
+        compare(card.canGoHome, false)
+    }
+
+    function test_timeline_button_slides_back_from_a_task_page() {
+        var card = openedTaskCard("t0", "b1")
+        compare(card.pageKind, "project")
+        var btn = homeButton(card)
+        tryCompare(btn.parent, "opacity", 1, 1000)
+        mouseClick(btn)
+        compare(card.pageKind, "timeline", "the header switches at once")
+        compare(card.activeIndex, 0)
+        verify(card.transitioning)
+        var s = slotsOf(card)
+        verify(s[1].x >= 0, "the page being left goes out to the right")
+        tryCompare(card, "transitioning", false, 3000)
+        compare(card.pages.length, 1)
+        compare(card.pageKind, "timeline")
+        compare(card.navPos, 0)
+    }
+
+    function test_timeline_button_skips_every_page_in_between() {
+        var card = openedTaskCard("t1", "b3")
+        compare(card.pageKind, "module")
+        compare(card.activeIndex, 2)
+        var btn = homeButton(card)
+        tryCompare(btn.parent, "opacity", 1, 1000)
+        mouseClick(btn)
+        var w = card.width
+        while (card.transitioning) {
+            var s = slotsOf(card)
+            for (var i = 1; i < s.length; i++)
+                fuzzyCompare(s[i].x - s[i - 1].x, w, 0.6, "the stack moves as one strip")
+            wait(16)
+        }
+        compare(card.activeIndex, 0)
+        compare(card.pages.length, 1)
+    }
+
+    function test_going_home_ignores_double_taps() {
+        var card = openedTaskCard("t0", "b1")
+        card.goHome()
+        card.goHome()
+        verify(card.transitioning)
+        tryCompare(card, "transitioning", false, 3000)
+        card.goHome()
+        compare(card.transitioning, false, "nothing to do on the timeline")
+    }
+
+    function test_escape_slides_back() {
+        var card = openedTaskCard("t0", "b1")
+        keyClick(Qt.Key_Escape)
+        verify(card.transitioning)
+        tryCompare(card, "transitioning", false, 3000)
+        compare(card.pageKind, "timeline")
+    }
+
+    function test_a_second_open_during_a_move_is_ignored() {
+        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
+        card.openProjects()
+        verify(card.transitioning)
+        card.openSettings()
+        card.back()
+        tryCompare(card, "transitioning", false, 3000)
+        compare(card.pages.length, 2)
+        compare(card.pageKind, "projects")
+    }
+
+    function test_a_created_project_slides_in_and_the_form_is_skipped_on_the_way_back() {
+        var card = heroCard([])
+        card.openProjects()
+        tryCompare(card, "transitioning", false, 3000)
+        card.openNewProject()
+        tryCompare(card, "transitioning", false, 3000)
+        compare(card.pageKind, "newProject")
+        card.projectCreated("p1")
+        verify(card.transitioning)
+        var w = card.width
+        while (card.transitioning) {
+            var s = slotsOf(card)
+            fuzzyCompare(s[s.length - 1].x - s[s.length - 2].x, w, 0.6)
+            wait(16)
+        }
+        compare(card.pageKind, "project")
+        compare(card.pages[2].hidden, true, "the form no longer takes a place")
+        compare(card.navPos, 2, "the page keeps the place it was sliding to")
+        compare(slotsOf(card)[3].x, 0)
+        card.back()
+        tryCompare(card, "transitioning", false, 3000)
+        compare(card.pageKind, "projects", "the form is skipped")
+    }
+
+    // ---- pages stay alive ----
+
+    function test_the_timeline_is_never_rebuilt_by_navigation() {
+        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
+        var before = timelineOf(card)
+        var col = before.frontCol
+        mouseClick(col, before.blockLeft + 60, ypx(before, 630), Qt.LeftButton)
+        while (card.transitioning) {
+            var now = timelineOf(card)
+            verify(now === before, "same timeline object while opening")
+            compare(now.frontCol.width, col.width)
+            wait(16)
+        }
+        var contentY = before.flickable.contentY
+        card.goHome()
+        while (card.transitioning) {
+            verify(timelineOf(card) === before, "same timeline object while going home")
+            wait(16)
+        }
+        verify(timelineOf(card) === before, "same timeline object afterwards")
+        compare(before.flickable.contentY, contentY, "scroll position kept")
+    }
+
+    function test_the_page_that_is_left_keeps_its_content_until_it_has_gone() {
+        var card = openedTaskCard("t0", "b1")
+        var page = slotsOf(card)[1].pageItem
+        card.back()
+        while (card.transitioning) {
+            verify(slotsOf(card)[1].pageItem === page, "the page is not rebuilt or emptied")
+            verify(card.focusTaskId === "t0" || card.focusTaskId === "", "path tree keeps its ending until the end")
+            wait(16)
+        }
+        compare(card.focusTaskId, "")
+    }
 
     function test_emphasized_ease_is_monotonic_and_front_loaded() {
         var prev = 0
@@ -651,143 +626,6 @@ TestCase {
         compare(SchedulerUtils.smoothRamp(0.5, 0, 1), 0.5)
         compare(SchedulerUtils.smoothRamp(-1, 0, 1), 0)
         compare(SchedulerUtils.smoothRamp(2, 0, 1), 1)
-    }
-
-    // ---- hero overlap rules ----
-
-    // ---- back to the timeline from any depth ----
-
-    function openedTaskCard(ref, id) {
-        var card = heroCard([{ id: id, kind: "task", ref: ref, start: 600, dur: 60 }])
-        var tl = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        tryCompare(card, "heroActive", false, 3000)
-        return card
-    }
-    function homeButton(card) { return find(card, function (o) { return o.objectName === "homeButton" }) }
-
-    function test_timeline_button_is_hidden_on_the_timeline() {
-        SchedulerData.reset(fixture, schedFor([0]))
-        var card = createTemporaryObject(cardComp, tc)
-        wait(250)
-        var btn = homeButton(card)
-        verify(btn)
-        compare(btn.parent.visible, false)
-        compare(card.canGoHome, false)
-    }
-
-    function test_timeline_button_returns_from_a_task_page() {
-        var card = openedTaskCard("t0", "b1")
-        compare(card.pageKind, "project")
-        var btn = homeButton(card)
-        tryCompare(btn.parent, "opacity", 1, 1000)
-        mouseClick(btn)
-        compare(card.pageKind, "timeline", "the header switches at once")
-        compare(card.activeIndex, 0)
-        verify(card.heroActive && card.heroReverse, "the row flies back into its block")
-        verify(card.transitioning)
-        tryCompare(card, "transitioning", false, 3000)
-        compare(card.homeActive, false)
-        compare(card.heroActive, false)
-        compare(card.pages.length, 1)
-        compare(card.pageKind, "timeline")
-        compare(card.slideOffset, 0)
-    }
-
-    function test_timeline_button_skips_every_page_in_between() {
-        var card = openedTaskCard("t1", "b3")
-        compare(card.pageKind, "module")
-        compare(card.activeIndex, 2)
-        var btn = homeButton(card)
-        tryCompare(btn.parent, "opacity", 1, 1000)
-        mouseClick(btn)
-        tryCompare(card, "transitioning", false, 3000)
-        compare(card.activeIndex, 0)
-        compare(card.pages.length, 1)
-    }
-
-    function test_going_home_leaves_selection_mode_and_ignores_double_taps() {
-        var card = openedTaskCard("t0", "b1")
-        card.goHome()
-        card.goHome()
-        verify(card.homeActive || card.heroReverse)
-        tryCompare(card, "transitioning", false, 3000)
-        card.goHome()
-        compare(card.homeActive, false, "nothing to do on the timeline")
-    }
-
-    // ---- pages stay alive ----
-
-    function test_the_timeline_is_never_rebuilt_by_navigation() {
-        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var before = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-        var col = before.frontCol
-        mouseClick(col, before.blockLeft + 60, ypx(before, 630), Qt.LeftButton)
-        // right after the click and all through the flight
-        while (card.heroActive) {
-            var now = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-            verify(now === before, "same timeline object during the hero")
-            compare(now.frontCol.width, col.width)
-            wait(16)
-        }
-        var contentY = before.flickable.contentY
-        card.goHome()
-        while (card.transitioning) {
-            var mid = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-            verify(mid === before, "same timeline object while going home")
-            wait(16)
-        }
-        var after = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-        verify(after === before, "same timeline object afterwards")
-        compare(after.flickable.contentY, contentY, "scroll position kept")
-    }
-
-    function test_back_also_keeps_the_timeline() {
-        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var before = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-        mouseClick(before.frontCol, before.blockLeft + 60, ypx(before, 630), Qt.LeftButton)
-        tryCompare(card, "heroActive", false, 3000)
-        card.back()
-        tryCompare(card, "transitioning", false, 3000)
-        var after = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-        verify(after === before)
-    }
-
-    // ---- the way back flies the element into its block ----
-
-    function timelineOf(card) {
-        return find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-    }
-
-    function test_back_slides_when_the_block_left_the_day() {
-        var card = openedTaskCard("t0", "b1")
-        SchedulerData.sched = ({})
-        card.back()
-        verify(!card.heroActive, "nothing to land on")
-        verify(card.transitioning, "the slide runs instead")
-        tryCompare(card, "transitioning", false, 3000)
-        compare(card.pageKind, "timeline")
-        compare(card.activeIndex, 0)
-    }
-
-    function test_escape_also_flies_back() {
-        var card = openedTaskCard("t0", "b1")
-        keyClick(Qt.Key_Escape)
-        verify(card.heroActive && card.heroReverse)
-        tryCompare(card, "transitioning", false, 3000)
-        compare(card.pageKind, "timeline")
-    }
-
-    function test_a_module_block_flies_back_from_its_summary_card() {
-        var card = heroCard([{ id: "b2", kind: "module", ref: "m1", start: 600, dur: 60 }])
-        var tl = timelineOf(card)
-        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        tryCompare(card, "heroActive", false, 3000)
-        card.goHome()
-        verify(card.heroActive && card.heroReverse)
-        compare(card.heroFrom.height, 96, "starts on the summary card")
-        tryCompare(card, "transitioning", false, 3000)
-        compare(card.pages.length, 1)
     }
 
     // ---- notification bell ----

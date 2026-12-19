@@ -131,6 +131,46 @@ Item {
         body.skinStyle = null
     }
 
+    // ---- stable lists ----
+    // The data file is read again after every change and hands over brand new
+    // objects. A Repeater given the arrays themselves would destroy and rebuild
+    // every card each time, and the whole list would blink. These models hold
+    // only ids, edited in place, and each card looks its data up by id, so the
+    // cards that stay are never touched.
+    ListModel { id: moduleIds }
+    ListModel { id: taskIds }
+    property var moduleCache: ({})
+    property var taskCache: ({})
+
+    function moduleById(id) {
+        const list = submodules
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && String(list[i].id) === id) {
+                moduleCache[id] = list[i]
+                return list[i]
+            }
+        }
+        return moduleCache[id] || null
+    }
+
+    function taskById(id) {
+        const list = tasks
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && String(list[i].id) === id) {
+                taskCache[id] = list[i]
+                return list[i]
+            }
+        }
+        return taskCache[id] || null
+    }
+
+    function syncLists() {
+        SchedulerUtils.syncIdModel(moduleIds, ready ? submodules : [])
+        SchedulerUtils.syncIdModel(taskIds, ready ? tasks : [])
+    }
+    onSubmodulesChanged: syncLists()
+    onTasksChanged: syncLists()
+
     // ---- path tree ----
     // Where this page sits: [Projects ->] Project -> Module -> ... [-> Task].
     // Every node above the page is a link; the task is only there when the
@@ -231,10 +271,10 @@ Item {
 
     SequentialAnimation {
         id: flashAnim
-        PauseAnimation { duration: 140 }
-        NumberAnimation { target: root; property: "flashAmt"; to: 1; duration: 150; easing.type: Easing.OutCubic }
-        PauseAnimation { duration: 240 }
-        NumberAnimation { target: root; property: "flashAmt"; to: 0; duration: 700; easing.type: Easing.InOutSine }
+        PauseAnimation { duration: 85 }
+        NumberAnimation { target: root; property: "flashAmt"; to: 1; duration: 155; easing.type: Easing.OutCubic }
+        PauseAnimation { duration: 125 }
+        NumberAnimation { target: root; property: "flashAmt"; to: 0; duration: 335; easing.type: Easing.InOutSine }
     }
 
     property string composerMode: ""
@@ -504,6 +544,7 @@ Item {
             Qt.callLater(() => { root.primed = true })
     }
     Component.onCompleted: {
+        syncLists()
         syncTyping()
         if (ready)
             primed = true
@@ -554,6 +595,7 @@ Item {
             spacing: 7
 
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 anchors.verticalCenter: parent.verticalCenter
                 text: section.label
@@ -571,6 +613,7 @@ Item {
                 radius: 8.5
                 color: Theme.alpha(Theme.text, 0.075)
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     id: sectionCount
                     anchors.centerIn: parent
@@ -585,7 +628,13 @@ Item {
     }
 
     // One node of the path tree: an elbow joining it to the node above, and a
-    // pill with the kind's icon and the name. Nodes fade in one after another.
+    // pill with the kind's icon and the name. The tree builds itself layer by
+    // layer, top to bottom. For each layer the elbow is drawn first (the line
+    // runs down from the node above, then turns toward this node), the pill
+    // opens out of the elbow's end, its icon pops in, then the name appears.
+    // The next layer starts while this one is still settling, so it reads as
+    // one quick, continuous growth. The node the person is on gets a soft
+    // "you are here" pulse at the end.
     component PathRow: Item {
         id: row
         required property int index
@@ -600,59 +649,121 @@ Item {
             : node.kind === "project" ? "folder"
             : node.kind === "module" ? "apps"
             : (node.done ? "check" : "checksquare")
-        property real shown: 0
+        // 0..1 progress of each stage of this layer.
+        property real elbowDown: 0
+        property real elbowTurn: 0
+        property real pillOpen: 0
+        property real iconPop: 0
+        property real textShown: 0
+        property real pulse: 0
 
+        // Whole pixels only: text that sits on a fractional position or
+        // moves while it is drawn is what makes it look soft.
         x: 8 + index * 20
         y: 8 + index * 26
-        width: Math.max(44, Math.min(9 + 14 + 7 + labelMetrics.advanceWidth + 12, root.pathWidth - x - 8))
+        width: Math.max(44, Math.min(Math.ceil(9 + 14 + 7 + labelMetrics.advanceWidth + 12), root.pathWidth - x - 8))
         height: 26
-        opacity: shown
-        transform: Translate { x: (1 - row.shown) * -8 }
 
         TextMetrics {
             id: labelMetrics
             font.family: Theme.font
+            font.hintingPreference: Font.PreferDefaultHinting
             font.pixelSize: 11
             font.weight: row.current ? Font.DemiBold : Font.Normal
             text: row.node.name
         }
 
+        // The whole tree, from the click to the last pulse, takes 700 ms:
+        // a layer needs 336 ms, the closing pulse 210 ms, and what is left
+        // is shared out as the delay between layers (so a deep tree packs its
+        // layers closer, but each one still starts after the one above).
+        readonly property real layerStep: Math.min(126, 154 / Math.max(1, count - 1))
+
         SequentialAnimation {
             running: true
-            PauseAnimation { duration: 110 + row.index * 70 }
-            NumberAnimation { target: row; property: "shown"; to: 1; duration: 260; easing.type: Easing.OutCubic }
+            // Layers start one after another.
+            PauseAnimation { duration: Math.round(row.index * row.layerStep) }
+            ParallelAnimation {
+                // The elbow: down first, then the turn, as one drawn line.
+                SequentialAnimation {
+                    NumberAnimation { target: row; property: "elbowDown"; to: 1; duration: 84; easing.type: Easing.OutQuad }
+                    NumberAnimation { target: row; property: "elbowTurn"; to: 1; duration: 70; easing.type: Easing.OutQuad }
+                }
+                // The pill opens from the end of the elbow.
+                SequentialAnimation {
+                    PauseAnimation { duration: 105 }
+                    ParallelAnimation {
+                        NumberAnimation { target: row; property: "pillOpen"; to: 1; duration: 231; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: row; property: "iconPop"; to: 1; duration: 231; easing.type: Easing.OutBack; easing.overshoot: 2.2 }
+                        SequentialAnimation {
+                            PauseAnimation { duration: 70 }
+                            NumberAnimation { target: row; property: "textShown"; to: 1; duration: 161; easing.type: Easing.OutQuad }
+                        }
+                    }
+                }
+            }
+            // "You are here": one soft pulse on the node the person is on.
+            NumberAnimation { target: row; property: "pulse"; to: row.current ? 1 : 0; duration: 1 }
+            NumberAnimation { target: row; property: "pulse"; to: 0; duration: row.current ? 209 : 1; easing.type: Easing.OutQuad }
         }
 
-        // The elbow from the icon of the node above to this node's icon.
-        Shape {
+        // The elbow from the icon of the node above to this node's icon. A
+        // clip uncovers it: first its height (the line runs down), then its
+        // width (the line turns toward the node).
+        Item {
             visible: row.index > 0
             x: -4
             y: -4
-            width: 11
-            height: 19
-            preferredRendererType: Shape.CurveRenderer
-            ShapePath {
-                strokeWidth: 1.2
-                strokeColor: row.current ? SchedulerUtils.colorAlpha(row.tone, 0.62) : Theme.alpha(Theme.text, 0.2)
-                fillColor: "transparent"
-                capStyle: ShapePath.RoundCap
-                joinStyle: ShapePath.RoundJoin
-                startX: 0.5
-                startY: 0
-                PathLine { x: 0.5; y: 11 }
-                PathQuad { x: 6.5; y: 17; controlX: 0.5; controlY: 17 }
-                PathLine { x: 9.5; y: 17 }
+            width: 2 + row.elbowTurn * 9
+            height: Math.ceil(19 * row.elbowDown)
+            clip: true
+            Shape {
+                width: 11
+                height: 19
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    strokeWidth: 1.2
+                    strokeColor: row.current ? SchedulerUtils.colorAlpha(row.tone, 0.62) : Theme.alpha(Theme.text, 0.2)
+                    fillColor: "transparent"
+                    capStyle: ShapePath.RoundCap
+                    joinStyle: ShapePath.RoundJoin
+                    startX: 0.5
+                    startY: 0
+                    PathLine { x: 0.5; y: 11 }
+                    PathQuad { x: 6.5; y: 17; controlX: 0.5; controlY: 17 }
+                    PathLine { x: 9.5; y: 17 }
+                }
             }
+        }
+
+        // Soft ring that marks the current node once the tree has built.
+        Rectangle {
+            anchors { fill: pill; margins: -2 }
+            radius: pill.radius + 2
+            color: "transparent"
+            border.width: 1.5
+            border.color: SchedulerUtils.colorAlpha(row.tone, 0.5)
+            opacity: row.pulse
+            scale: 1 + (1 - row.pulse) * 0.06
+            visible: row.pulse > 0.01
         }
 
         Rectangle {
             id: pill
-            anchors { fill: parent; topMargin: 2; bottomMargin: 2 }
+            x: 0
+            y: 2
+            height: row.height - 4
+            // The pill opens out from its left edge; the words inside are
+            // laid out for the full width the whole time so nothing re-wraps
+            // or re-elides while it grows.
+            width: Math.max(height, Math.round(row.width * row.pillOpen))
+            visible: row.pillOpen > 0.001
+            clip: true
             radius: 9
             scale: pathMouse.pressed ? 0.97 : 1
             color: row.current
                 ? SchedulerUtils.colorAlpha(row.tone, pathMouse.containsMouse ? 0.28 : 0.2)
-                : (pathMouse.containsMouse ? SchedulerUtils.colorAlpha(row.tone, 0.14) : "transparent")
+                : (pathMouse.containsMouse ? SchedulerUtils.colorAlpha(row.tone, 0.14) : SchedulerUtils.colorAlpha(row.tone, 0))
             border.width: row.current ? 1 : 0
             border.color: SchedulerUtils.colorAlpha(row.tone, 0.42)
             Behavior on color { ColorAnimation { duration: 120 } }
@@ -664,13 +775,16 @@ Item {
                 name: row.iconName
                 size: 14
                 strokeWidth: 2
+                scale: 0.55 + 0.45 * row.iconPop
+                opacity: Math.min(1, row.iconPop * 2)
                 color: row.current ? SchedulerUtils.lighten(row.tone, 0.12) : SchedulerUtils.colorAlpha(row.tone, 0.92)
             }
 
             Text {
                 renderType: Text.NativeRendering
+                font.hintingPreference: Font.PreferDefaultHinting
                 x: 9 + 14 + 7
-                width: Math.max(0, pill.width - x - 8)
+                width: Math.max(0, row.width - x - 8)
                 anchors.verticalCenter: parent.verticalCenter
                 text: row.node.name
                 elide: Text.ElideRight
@@ -679,6 +793,7 @@ Item {
                 font.pixelSize: 11
                 font.weight: row.current ? Font.DemiBold : Font.Normal
                 font.strikeout: row.node.kind === "task" && row.node.done
+                opacity: row.textShown
                 color: row.current || pathMouse.containsMouse ? Theme.text : Theme.alpha(Theme.text, 0.72)
                 Behavior on color { ColorAnimation { duration: 120 } }
             }
@@ -800,6 +915,7 @@ Item {
                 anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 11 }
                 spacing: 6
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     width: parent.width - (modScheduledDot.visible ? modScheduledDot.width + 6 : 0)
                     text: modCard.moduleData.name || "Untitled module"
@@ -819,6 +935,7 @@ Item {
             }
 
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 anchors { left: parent.left; right: parent.right; top: modTitleRow.bottom; topMargin: 4 }
                 text: String(modCard.moduleData.desc || "").trim() !== ""
@@ -847,6 +964,7 @@ Item {
                 }
             }
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 id: modCount
                 anchors { right: parent.right; bottom: parent.bottom; bottomMargin: 7 }
@@ -879,7 +997,7 @@ Item {
             width: 20; height: 20; radius: 6
             opacity: root.selecting ? 1 : 0
             visible: opacity > 0.01
-            color: modCard.picked ? modCard.modColor : "transparent"
+            color: modCard.picked ? modCard.modColor : SchedulerUtils.colorAlpha(modCard.modColor, 0)
             border.width: modCard.picked ? 0 : 1.5
             border.color: Theme.alpha(Theme.text, 0.4)
             Behavior on opacity { NumberAnimation { duration: 140 } }
@@ -956,10 +1074,13 @@ Item {
             value: root.controller ? root.controller.heroM : 1
         }
 
-        x: flying ? rectFrom.x + (rectTo.x - rectFrom.x) * m : 0
-        y: flying ? rectFrom.y + (rectTo.y - rectFrom.y) * m : 0
-        width: flying ? rectFrom.width + (rectTo.width - rectFrom.width) * m : (home ? home.width : 0)
-        height: flying ? rectFrom.height + (rectTo.height - rectFrom.height) * m : (home ? home.height : 0)
+        // In flight the box lands on whole pixels every frame. The words inside
+        // it are drawn with the platform's glyph hinting; moved by fractions of
+        // a pixel they swim and shimmer, on whole pixels they stay crisp.
+        x: flying ? Math.round(rectFrom.x + (rectTo.x - rectFrom.x) * m) : 0
+        y: flying ? Math.round(rectFrom.y + (rectTo.y - rectFrom.y) * m) : 0
+        width: flying ? Math.round(rectFrom.width + (rectTo.width - rectFrom.width) * m) : (home ? home.width : 0)
+        height: flying ? Math.round(rectFrom.height + (rectTo.height - rectFrom.height) * m) : (home ? home.height : 0)
         opacity: flying
             ? (skinStyle ? skinStyle.opacity : 1) + (restOpacity - (skinStyle ? skinStyle.opacity : 1)) * m
             : restOpacity
@@ -1097,9 +1218,9 @@ Item {
                 width: 22; height: 22
                 // A round status circle normally; a square checkbox while selecting.
                 radius: root.selecting ? 7 : 11
-                color: root.selecting ? (taskCard.picked ? root.tint : "transparent")
+                color: root.selecting ? (taskCard.picked ? root.tint : SchedulerUtils.colorAlpha(root.tint, 0))
                     : taskCard.done ? root.tint
-                    : taskCard.doing ? Theme.alpha(Theme.warning, 0.16) : "transparent"
+                    : taskCard.doing ? Theme.alpha(Theme.warning, 0.16) : SchedulerUtils.colorAlpha(root.tint, 0)
                 border.width: root.selecting ? (taskCard.picked ? 0 : 1.5)
                     : taskCard.done ? 0 : 1.5
                 border.color: root.selecting ? Theme.alpha(Theme.text, 0.4)
@@ -1156,6 +1277,7 @@ Item {
                     // starts where the block's name stands, at the block's size,
                     // and travels to its place here.
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         id: taskTitleText
                         readonly property real layoutWidth: parent.width
@@ -1194,6 +1316,7 @@ Item {
                             ? Theme.alpha(Theme.critical, 0.18)
                             : Theme.alpha(Theme.text, 0.075)
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             id: dueLabel
                             anchors.centerIn: parent
@@ -1214,6 +1337,7 @@ Item {
                 }
 
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     id: taskSubText
                     anchors { left: parent.left; right: parent.right; top: taskTopRow.bottom; topMargin: 4 }
@@ -1325,6 +1449,7 @@ Item {
                     opacity: summaryCard.chrome
 
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         id: summaryDesc
                         anchors { left: parent.left; right: pctBlock.left; top: parent.top; leftMargin: 14; rightMargin: 10; topMargin: 12 }
@@ -1343,6 +1468,7 @@ Item {
                     }
 
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         id: summaryMeta
                         anchors { left: parent.left; right: pctBlock.left; bottom: progressTrack.top; bottomMargin: 15; leftMargin: 14; rightMargin: 10 }
@@ -1366,6 +1492,7 @@ Item {
                         height: 50
 
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             anchors { right: parent.right; top: parent.top }
                             text: root.ready ? root.summary.pct + "%" : "—"
@@ -1375,6 +1502,7 @@ Item {
                             font.weight: Font.DemiBold
                         }
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             anchors { right: parent.right; bottom: parent.bottom }
                             text: "complete"
@@ -1442,6 +1570,7 @@ Item {
                         color: root.composerMode === "task" ? Theme.accent : Theme.textMuted
                     }
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         anchors.verticalCenter: parent.verticalCenter
                         text: "Add task"
@@ -1487,6 +1616,7 @@ Item {
                         color: root.composerMode === "module" ? Theme.accent : Theme.textMuted
                     }
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         anchors.verticalCenter: parent.verticalCenter
                         text: root.isModule ? "Add submodule" : "Add module"
@@ -1506,6 +1636,7 @@ Item {
             }
 
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 visible: root.ready && !root.frozen && root.hasContent
                 width: parent.width - addTaskButton.width - addModuleButton.width - 16
@@ -1524,6 +1655,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 Icon { anchors.verticalCenter: parent.verticalCenter; name: "lock"; size: 13; color: Theme.textMuted }
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     anchors.verticalCenter: parent.verticalCenter
                     text: "Frozen project  ·  read-only"
@@ -1568,9 +1700,10 @@ Item {
             }
 
             Repeater {
-                model: root.ready ? root.submodules : []
+                model: moduleIds
                 delegate: ModuleCard {
-                    moduleData: modelData
+                    required property string rid
+                    moduleData: root.moduleById(rid)
                     projectData: root.project
                 }
             }
@@ -1588,9 +1721,10 @@ Item {
 
             Repeater {
                 id: taskRepeater
-                model: root.ready ? root.tasks : []
+                model: taskIds
                 delegate: TaskCard {
-                    taskData: modelData
+                    required property string rid
+                    taskData: root.taskById(rid)
                 }
             }
 
@@ -1629,6 +1763,7 @@ Item {
             Icon { anchors.centerIn: parent; name: "list"; size: 20; color: SchedulerUtils.lighten(root.tint, 0.2) }
         }
         Text {
+            font.hintingPreference: Font.PreferDefaultHinting
             renderType: Text.NativeRendering
             anchors { left: parent.left; right: parent.right; top: emptyTile.bottom; topMargin: 11 }
             horizontalAlignment: Text.AlignHCenter
@@ -1639,6 +1774,7 @@ Item {
             font.weight: Font.DemiBold
         }
         Text {
+            font.hintingPreference: Font.PreferDefaultHinting
             renderType: Text.NativeRendering
             anchors { left: parent.left; right: parent.right; top: emptyTile.bottom; topMargin: 30; leftMargin: 24; rightMargin: 24 }
             horizontalAlignment: Text.AlignHCenter
@@ -1663,6 +1799,7 @@ Item {
                 spacing: 5
                 Icon { anchors.verticalCenter: parent.verticalCenter; name: "plus"; size: 12; color: "#FFFFFF" }
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     anchors.verticalCenter: parent.verticalCenter
                     text: "Add task"
@@ -1707,6 +1844,7 @@ Item {
             }
         }
         Text {
+            font.hintingPreference: Font.PreferDefaultHinting
             renderType: Text.NativeRendering
             anchors { left: parent.left; right: parent.right; top: loadingIcon.bottom; topMargin: 12 }
             horizontalAlignment: Text.AlignHCenter
@@ -1747,6 +1885,7 @@ Item {
                 color: Theme.critical
             }
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 anchors.verticalCenter: parent.verticalCenter
                 text: SchedulerData.actionError
@@ -1809,6 +1948,7 @@ Item {
                 color: SchedulerUtils.lighten(root.tint, 0.25)
             }
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - 38
@@ -1824,7 +1964,7 @@ Item {
             Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 24; height: 24; radius: 8
-                color: closeComposerMouse.containsMouse ? Theme.surfaceHover : "transparent"
+                color: closeComposerMouse.containsMouse ? Theme.surfaceHover : Theme.alpha(Theme.text, 0)
                 Behavior on color { ColorAnimation { duration: 110 } }
                 Icon {
                     anchors.centerIn: parent
@@ -1856,6 +1996,7 @@ Item {
             Behavior on border.color { ColorAnimation { duration: 120 } }
 
             TextInput {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: TextInput.NativeRendering
                 id: composerName
                 anchors { fill: parent; leftMargin: 11; rightMargin: 11 }
@@ -1875,6 +2016,7 @@ Item {
                 Keys.onEscapePressed: root.closeComposer()
             }
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 anchors { left: parent.left; leftMargin: 11; verticalCenter: parent.verticalCenter }
                 visible: composerName.text === "" && composerName.preeditText === ""
@@ -1896,6 +2038,7 @@ Item {
                 spacing: 4
 
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     anchors.verticalCenter: parent.verticalCenter
                     text: "Duration"
@@ -1917,6 +2060,7 @@ Item {
                         border.color: selected ? Theme.alpha(Theme.accent, 0.55) : Theme.alpha(Theme.text, 0.07)
                         Behavior on color { ColorAnimation { duration: 110 } }
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             anchors.centerIn: parent
                             text: modelData.label
@@ -1939,6 +2083,7 @@ Item {
             // A failed write keeps the composer open, with the reason in
             // place of the duration chips so it can't be missed.
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 visible: SchedulerData.actionError !== ""
                 anchors { left: parent.left; right: composerSubmit.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
@@ -1962,6 +2107,7 @@ Item {
                 Behavior on scale { NumberAnimation { duration: 90 } }
 
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     anchors.centerIn: parent
                     text: root.composerSubmitting ? "Adding…"
@@ -2016,6 +2162,7 @@ Item {
                 border.color: Theme.alpha(Theme.text, 0.08)
                 Behavior on color { ColorAnimation { duration: 110 } }
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     id: cancelLabel
                     anchors.centerIn: parent
@@ -2041,6 +2188,7 @@ Item {
                 border.color: Theme.alpha(Theme.text, 0.08)
                 Behavior on color { ColorAnimation { duration: 110 } }
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     id: allLabel
                     anchors.centerIn: parent
@@ -2100,6 +2248,7 @@ Item {
                             color: modelData.color
                         }
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             id: chipText
                             anchors.verticalCenter: parent.verticalCenter

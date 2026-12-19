@@ -161,6 +161,7 @@ Item {
                         height: caption.implicitHeight
 
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             id: caption
 
@@ -175,6 +176,7 @@ Item {
                         }
 
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             id: more
 
@@ -188,6 +190,7 @@ Item {
                     }
 
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         width: parent.width
                         text: root.shown ? root.shown.name : ""
@@ -213,6 +216,7 @@ Item {
                         }
 
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             width: Math.min(implicitWidth, 220)
                             text: root.shown ? root.shown.project : ""
@@ -255,6 +259,7 @@ Item {
                     height: startText.implicitHeight
 
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         id: startText
 
@@ -266,6 +271,7 @@ Item {
                     }
 
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         anchors.right: parent.right
                         text: root.shown

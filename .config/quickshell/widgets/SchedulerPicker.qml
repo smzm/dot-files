@@ -153,6 +153,7 @@ Item {
                     anchors { left: parent.left; leftMargin: 16; verticalCenter: parent.verticalCenter }
                     spacing: 2
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         text: "Add to timeline"
                         color: Theme.text
@@ -161,6 +162,7 @@ Item {
                         font.weight: Font.DemiBold
                     }
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         text: root.dayText
                         color: Theme.textMuted
@@ -201,6 +203,7 @@ Item {
                 height: 40
 
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     anchors { left: parent.left; leftMargin: 16; verticalCenter: parent.verticalCenter }
                     text: "Starts at"
@@ -255,6 +258,7 @@ Item {
                         border.width: 1
                         border.color: Theme.alpha(Theme.accent, 0.34)
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             anchors.centerIn: parent
                             text: SchedulerUtils.timeLabel(root.startMinute)
@@ -297,9 +301,10 @@ Item {
                             height: parent.height
                             radius: 8
                             color: on ? Theme.alpha(Theme.accent, 0.3)
-                                : (segMouse.containsMouse ? Theme.alpha(Theme.text, 0.06) : "transparent")
+                                : (segMouse.containsMouse ? Theme.alpha(Theme.text, 0.06) : Theme.alpha(Theme.text, 0))
                             Behavior on color { ColorAnimation { duration: 120 } }
                             Text {
+                                font.hintingPreference: Font.PreferDefaultHinting
                                 renderType: Text.NativeRendering
                                 anchors.centerIn: parent
                                 text: parent.modelData.label
@@ -343,6 +348,7 @@ Item {
                     color: Theme.textMuted
                 }
                 TextInput {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: TextInput.NativeRendering
                     id: search
                     anchors { left: searchGlyph.right; leftMargin: 8; right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
@@ -358,6 +364,7 @@ Item {
                     Keys.onEscapePressed: root.close()
                 }
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     anchors { left: searchGlyph.right; leftMargin: 8; verticalCenter: parent.verticalCenter }
                     visible: search.text === "" && search.preeditText === ""
@@ -371,6 +378,7 @@ Item {
 
             // ---- error ----
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 id: errorLine
                 anchors { left: parent.left; right: parent.right; top: searchBox.bottom; leftMargin: 16; rightMargin: 16; topMargin: 8 }
@@ -406,7 +414,7 @@ Item {
                     width: ListView.view.width
                     height: 50
                     radius: 11
-                    color: rowMouse.containsMouse && !modelData.frozen ? Theme.alpha(Theme.text, 0.07) : "transparent"
+                    color: rowMouse.containsMouse && !modelData.frozen ? Theme.alpha(Theme.text, 0.07) : Theme.alpha(Theme.text, 0)
                     opacity: modelData.frozen ? 0.45 : (modelData.done ? 0.7 : 1)
                     Behavior on color { ColorAnimation { duration: 100 } }
 
@@ -425,6 +433,7 @@ Item {
                         }
                         spacing: 2
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             width: parent.width
                             text: row.modelData.name
@@ -436,6 +445,7 @@ Item {
                             elide: Text.ElideRight
                         }
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             width: parent.width
                             text: {
@@ -457,6 +467,7 @@ Item {
                     }
 
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         id: timeText
                         anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
@@ -477,6 +488,7 @@ Item {
                 }
 
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     anchors.centerIn: parent
                     visible: list.count === 0

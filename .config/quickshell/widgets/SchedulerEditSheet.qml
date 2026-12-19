@@ -138,6 +138,7 @@ Item {
                 color: SchedulerUtils.lighten(root.tint, 0.25)
             }
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - 38
@@ -151,7 +152,7 @@ Item {
             Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 24; height: 24; radius: 8
-                color: closeMouse.containsMouse ? Theme.surfaceHover : "transparent"
+                color: closeMouse.containsMouse ? Theme.surfaceHover : Theme.alpha(Theme.text, 0)
                 Behavior on color { ColorAnimation { duration: 110 } }
                 Icon { anchors.centerIn: parent; name: "close"; size: 12; strokeWidth: 2.2; color: Theme.textMuted }
                 MouseArea {
@@ -177,6 +178,7 @@ Item {
             Behavior on border.color { ColorAnimation { duration: 120 } }
 
             TextInput {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: TextInput.NativeRendering
                 id: nameField
                 anchors { fill: parent; leftMargin: 11; rightMargin: 11 }
@@ -195,6 +197,7 @@ Item {
                 Keys.onEscapePressed: root.close()
             }
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 anchors { left: parent.left; leftMargin: 11; verticalCenter: parent.verticalCenter }
                 visible: nameField.text === "" && nameField.preeditText === ""
@@ -217,6 +220,7 @@ Item {
             Behavior on border.color { ColorAnimation { duration: 120 } }
 
             TextInput {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: TextInput.NativeRendering
                 id: descField
                 anchors { fill: parent; leftMargin: 11; rightMargin: 11 }
@@ -235,6 +239,7 @@ Item {
                 Keys.onEscapePressed: root.close()
             }
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 anchors { left: parent.left; leftMargin: 11; verticalCenter: parent.verticalCenter }
                 visible: descField.text === "" && descField.preeditText === ""
@@ -252,6 +257,7 @@ Item {
             spacing: 4
 
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Duration"
@@ -273,6 +279,7 @@ Item {
                     border.color: selected ? Theme.alpha(Theme.accent, 0.55) : Theme.alpha(Theme.text, 0.07)
                     Behavior on color { ColorAnimation { duration: 110 } }
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         id: chipLabel
                         anchors.centerIn: parent
@@ -299,6 +306,7 @@ Item {
             height: 30
 
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 visible: SchedulerData.actionError !== ""
                 anchors { left: parent.left; right: saveButton.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
@@ -322,6 +330,7 @@ Item {
                 Behavior on scale { NumberAnimation { duration: 90 } }
 
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     anchors.centerIn: parent
                     text: root.submitting ? "Saving…" : "Save"

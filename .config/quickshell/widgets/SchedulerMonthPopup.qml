@@ -321,6 +321,7 @@ Item {
                     spacing: 3
 
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         width: parent.width
                         text: root.monthTitle
@@ -335,6 +336,7 @@ Item {
                         spacing: 8
 
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             visible: root.jalaliTitle !== ""
                             anchors.verticalCenter: parent.verticalCenter
@@ -353,6 +355,7 @@ Item {
                             color: Qt.alpha(Theme.accent, todayArea.containsMouse ? 0.28 : 0.18)
 
                             Text {
+                                font.hintingPreference: Font.PreferDefaultHinting
                                 renderType: Text.NativeRendering
                                 id: todayLabel
                                 anchors.centerIn: parent
@@ -385,6 +388,7 @@ Item {
                     model: root.weekdayLabels
 
                     delegate: Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         required property string modelData
                         required property int index
@@ -608,13 +612,14 @@ Item {
                         ? (hovered ? Qt.lighter(Theme.accent, 1.12) : Theme.accent)
                         : hovered ? Theme.surfaceHover
                         : isSelected ? Qt.alpha(Theme.accent, 0.16)
-                        : "transparent"
+                        : Qt.alpha(Theme.text, 0)
                     border.width: isSelected ? 1.5 : 0
                     border.color: isToday ? Qt.alpha("#FFFFFF", 0.85) : Theme.accent
 
                     Behavior on color { ColorAnimation { duration: 90 } }
 
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         anchors.centerIn: parent
                         anchors.verticalCenterOffset: -3
@@ -627,6 +632,7 @@ Item {
 
                     // Jalali day number, only when that setting is on.
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         visible: cell.modelData.valid && CityStore.showJalaliCalendar
                         anchors { right: parent.right; bottom: parent.bottom; rightMargin: 5; bottomMargin: 3 }

@@ -87,6 +87,7 @@ Item {
         opacity: skin.wordsAlpha
 
         Text {
+            font.hintingPreference: Font.PreferDefaultHinting
             renderType: Text.NativeRendering
             readonly property var t: skin.style ? skin.style.title : null
             visible: skin.drawTitle && t !== null && t !== undefined
@@ -106,6 +107,7 @@ Item {
         Repeater {
             model: skin.style && skin.style.lines ? skin.style.lines : []
             delegate: Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 required property var modelData
                 x: modelData.x

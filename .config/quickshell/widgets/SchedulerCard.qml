@@ -2,36 +2,29 @@ import QtQuick
 import ".."
 import "SchedulerUtils.js" as SchedulerUtils
 
-// Scheduler popup. All sections live in one fixed-size column and slide
-// horizontally inside a clipped body, while the header stays put and only
-// swaps its title and actions. The timeline page is always the root of the
-// stack, so going back never loses the day you were looking at.
+// Scheduler popup. All sections live in one fixed-size column inside a clipped
+// body, while the header stays put and only swaps its words and actions. The
+// timeline page is always the root of the stack, so going back never loses the
+// day you were looking at.
 //
-// Opening a timeline block is a morph, not a slide and not a flight of a copy.
-// Every piece of the block exists exactly once, before, during and after:
+// One motion drives every page change.
 //
-//   the box     the element of the new page that stands for the block (a task
-//               row, or the summary card of a module or project) is lifted into
-//               a flight layer, starts at the block's place and size wearing the
-//               block's skin, and moves and resizes to its own place. Its own
-//               look fades in under the skin, its own marks (status circle, due
-//               chip, percentage, progress bar) fade in on it as it grows. When
-//               it has landed it is put back in its slot.
-//   the name    the one piece of text both ends share is a real text item that
-//               travels: a task's name is the row's own title; a module's or
-//               project's name is the header's own title, which flies out of the
-//               block into the bar and grows from the block's size to the
-//               header's. The words that were in the header slide out as it
-//               arrives.
-//   the rest    the page being left drifts back and fades, the new page rises
-//               into place and fades in, both as functions of the same clock.
-//
-// The clock is `heroM` (0 = the block, 1 = the page). Going back runs the same
-// morph with `heroM` falling from 1 to 0: the header's back arrow, the
-// timeline button and Escape all fold the element into its block again. Only
-// when there is nothing to land on (the block is not on the day shown, or the
-// page no longer holds the element) is the plain cross-fade (goHome) or slide
-// used instead.
+//   navPos     Where the pages are, in page slots. It is a whole number at
+//              rest and the only thing that changes while a page moves. Every
+//              page is placed from it (x = (slot - navPos) * width), so the
+//              page being left and the page being entered are always exactly
+//              one page-width apart, whatever the direction, and nothing can
+//              shift against anything else.
+//   Opening    A page opened from another one comes in from the right.
+//   Going back The page being left goes out to the right, and the page under
+//              it returns from the left. Back arrow, Escape, the timeline
+//              button and the path tree all do this.
+//   Nothing is hidden, faded or swapped while a page moves. The two pages
+//   keep every element they have until the move has ended, and only then are
+//   the pages that were left dropped from the stack.
+//   The header follows the same clock: the old words fade out in the first
+//   part of the move and the new words fade in during the rest, so the
+//   header has settled when the page has.
 //
 Item {
     id: root
@@ -52,78 +45,31 @@ Item {
     property string selectedDayKey: SchedulerUtils.keyForOffset(0)
 
     property var pages: [{ kind: "timeline" }]
+    // The page the card is on, or on its way to.
     property int activeIndex: 0
-    property real slideOffset: 0
+    // Where the pages are, in slots. Pages marked `hidden` (a form that was
+    // replaced by the page it created) take no slot.
+    property real navPos: 0
     property bool transitioning: false
-    property bool pendingPop: false
-    property var pendingReplace: null
-
-    // ---- block morph (timeline block <-> its page) ----
-    // heroP is linear time, 0..1. The geometry of the moving element follows
-    // heroE, heroP through a standard ease (it leaves gently, travels at pace
-    // and lands softly, so every stage of the move can be followed); heroM turns that into "how much of the page is there": 0 is the
-    // block, 1 is the page, whichever way the morph runs. Everything else is a
-    // smooth ramp of heroM, overlapped on purpose so nothing is ever fully gone
-    // or fully there for a frame:
-    //   0.00-0.30  the timeline fades (and drifts back)
-    //   0.12-0.55  the page fades in while it rises into place
-    //   0.00-0.50  the element's own box replaces the block's
-    //   0.42-0.90  the element's own marks come in
-    // and, in time rather than in heroM, the real block dissolves for the first
-    // tenth of the flight (and comes back for the last tenth of the way home)
-    // under the element that stands exactly where it is.
-    property bool heroActive: false
-    property bool heroReverse: false
-    property real heroP: 0
-    readonly property real heroE: SchedulerUtils.cubicBezier(0.4, 0, 0.2, 1, heroP)
-    readonly property real heroM: !heroActive ? 1 : (heroReverse ? 1 - heroE : heroE)
-    property bool heroReady: false
-    property int heroFromIndex: 0
-    property var heroSource: null
-    property var heroPage: null
-    property string heroKind: ""
-    property string heroRef: ""
-    // The block the open pages came from: { kind, ref, blockId }. Kept while
-    // those pages are on the stack so the way back can fly to the same block.
-    property var heroMemo: null
-    // The two ends of the morph in the card's coordinates: the block and the
-    // slot of the element on the page.
-    property rect heroFrom: Qt.rect(0, 0, 0, 0)
-    property rect heroTo: Qt.rect(0, 0, 0, 0)
-    // The block's name as the header has to start from it, in the card's
-    // coordinates ({ x, y, px, w, color, weight }); null unless the name is the
-    // header's (module and project blocks). `titleFly` says which of the
-    // header's two titles carries it: "cur" going in, "prev" coming back.
-    property var heroTitleStart: null
-    property string titleFly: ""
-    readonly property real timelineOpacity: 1 - SchedulerUtils.smoothRamp(heroM, 0, 0.30)
-    readonly property real detailOpacity: SchedulerUtils.smoothRamp(heroM, 0.12, 0.55)
-    readonly property real heroOldOpacity: heroReverse ? detailOpacity : timelineOpacity
-    readonly property real heroNewOpacity: heroReverse ? timelineOpacity : detailOpacity
-    // How the two pages move while they cross-fade. Zero while the target is
-    // being measured, so the element lands on the final position.
-    readonly property bool heroMoving: heroActive && heroReady
-    readonly property real detailRise: heroMoving ? 12 * (1 - SchedulerUtils.smoothRamp(heroM, 0, 0.5)) : 0
-    readonly property real detailScale: heroMoving ? 0.985 + 0.015 * SchedulerUtils.smoothRamp(heroM, 0, 0.6) : 1
-    readonly property real timelineLift: heroMoving ? -8 * SchedulerUtils.smoothRamp(heroM, 0, 0.35) : 0
-    readonly property real timelineScale: heroMoving ? 1 - 0.02 * SchedulerUtils.smoothRamp(heroM, 0, 0.4) : 1
-    // How much of the real block shows: it dissolves under its stand-in.
-    readonly property real heroBlockAlpha: !heroActive ? 1
-        : heroReverse ? SchedulerUtils.smoothRamp(heroP, 0.9, 1)
-        : 1 - SchedulerUtils.smoothRamp(heroP, 0, 0.1)
-    onHeroBlockAlphaChanged: {
-        if (heroActive && heroSource && heroSource.item && heroSource.blockId !== undefined)
-            heroSource.item.heroReveal = heroBlockAlpha
+    // Page slot of every page of the stack.
+    readonly property var slots: {
+        const out = []
+        let n = 0
+        for (let i = 0; i < pages.length; i++) {
+            out.push(n)
+            if (!(pages[i] && pages[i].hidden === true))
+                n++
+        }
+        return out
     }
-    // ---- home transition (any page -> the timeline) ----
-    // activeIndex drops to 0 at once (so the header already shows the timeline)
-    // while the page being left stays on screen and cross-fades with the
-    // timeline. homeP is linear time, 0..1.
-    property bool homeActive: false
-    property real homeP: 0
-    property int homeFromIndex: 0
-    // The page the home / path transition lands on (0 = the timeline).
-    property int homeToIndex: 0
+    // After a move: the stack is cut to this many pages (-1: keep it all), and
+    // the focus task goes with the pages that were left.
+    property int settleLength: -1
+    // Device pixels per logical pixel. Text is only crisp when it sits on whole
+    // device pixels, so everything that moves is snapped to that grid, and
+    // every texture the card makes is as large as the screen will show it.
+    readonly property real dpr: Math.max(1, Screen.devicePixelRatio || 1)
+    function snap(v) { return Math.round(v * dpr) / dpr }
     readonly property bool canGoHome: (pageKind === "project" || pageKind === "module") && !transitioning
 
     // A page-level overlay (the timeline's "Add to timeline" sheet) that wants
@@ -146,13 +92,6 @@ Item {
 
     ListModel { id: pageModel }
 
-    function syncPageModel() {
-        const n = pages ? pages.length : 0
-        while (pageModel.count < n)
-            pageModel.append({ slot: pageModel.count })
-        while (pageModel.count > n)
-            pageModel.remove(pageModel.count - 1)
-    }
     onPagesChanged: syncPageModel()
 
     readonly property var currentPage: pages && pages.length > 0
@@ -220,7 +159,7 @@ Item {
     // of the page (and the timeline button), so they carry no back arrow.
     readonly property bool treeNav: pageKind === "project" || pageKind === "module"
     // The task whose block opened the pages on the stack, so the path tree can
-    // end on it. Cleared together with heroMemo.
+    // end on it. Cleared once the timeline is back.
     property string focusTaskId: ""
 
     // The header's two titles (and subtitles): the one that is current and the
@@ -260,16 +199,31 @@ Item {
             inputFocused = typing
     }
 
+    function syncPageModel() {
+        const n = pages ? pages.length : 0
+        while (pageModel.count < n)
+            pageModel.append({ slot: pageModel.count })
+        while (pageModel.count > n)
+            pageModel.remove(pageModel.count - 1)
+    }
+
+    function slotOf(index) {
+        return index >= 0 && index < slots.length ? slots[index] : 0
+    }
+
+    // The nearest page below `index` that is on screen at some point (not
+    // hidden), or 0.
+    function pageBelow(index) {
+        let i = index - 1
+        while (i > 0 && pages[i] && pages[i].hidden === true)
+            i--
+        return Math.max(0, i)
+    }
+
     function stopAnimations() {
-        heroAnim.stop()
-        endHero()
         navAnim.stop()
-        swapAnim.stop()
         titleAnim.stop()
         subAnim.stop()
-        homeAnim.stop()
-        homeActive = false
-        homeP = 0
     }
 
     function reset() {
@@ -279,15 +233,12 @@ Item {
         exitSelection()
         stopAnimations()
         transitioning = false
-        pendingPop = false
-        pendingReplace = null
-        slideOffset = 0
-        activeIndex = 0
+        settleLength = -1
         pages = [{ kind: "timeline" }]
-        heroMemo = null
+        activeIndex = 0
+        navPos = 0
         focusTaskId = ""
         inputFocused = false
-        pageHost.opacity = 1
         prevTitle = ""
         prevSub = ""
         shownTitle = titleText
@@ -296,6 +247,111 @@ Item {
         selectedDayKey = SchedulerUtils.keyForOffset(0)
         session = session + 1
     }
+
+    // ---- page navigation ----
+    // Every move goes through slideTo: the stack already holds the pages that
+    // will be on it, `index` is the page to end on, and the one animation
+    // carries navPos there. `keep` is how many pages the stack is cut to once
+    // the move is over (-1: none are dropped).
+    function slideTo(index, keep) {
+        navAnim.stop()
+        closeMenu()
+        inputFocused = false
+        settleLength = keep
+        activeIndex = index
+        transitioning = true
+        const from = navPos
+        const to = slotOf(index)
+        if (Math.abs(to - from) < 0.001) {
+            finishNav()
+            return
+        }
+        const hops = Math.abs(to - from)
+        navAnim.from = from
+        navAnim.to = to
+        // A longer way takes a little longer, never more than a bit over half a second.
+        navAnim.duration = Math.round(Math.min(560, 400 + 60 * (hops - 1)))
+        navAnim.restart()
+    }
+
+    function finishNav() {
+        navAnim.stop()
+        if (settleLength >= 0 && settleLength < pages.length)
+            pages = pages.slice(0, settleLength)
+        settleLength = -1
+        if (formHiddenAfter >= 0 && formHiddenAfter < pages.length) {
+            const next = pages.slice()
+            next[formHiddenAfter] = Object.assign({}, next[formHiddenAfter], { hidden: true })
+            pages = next
+        }
+        formHiddenAfter = -1
+        navPos = slotOf(activeIndex)
+        if (activeIndex === 0)
+            focusTaskId = ""
+        transitioning = false
+        inputFocused = false
+        forceActiveFocus()
+    }
+
+    // Open pages on top of the current one; the first of them comes in from the right.
+    function pushPages(descs) {
+        if (transitioning || !descs || descs.length === 0)
+            return
+        pages = pages.concat(descs)
+        slideTo(pages.length - 1, -1)
+    }
+
+    function pushPage(desc) {
+        pushPages([desc])
+    }
+
+    // One page back: the page goes out to the right, the one below returns from the left.
+    function back() {
+        if (transitioning)
+            return
+        if (selectionActive) {
+            exitSelection()
+            return
+        }
+        if (activeIndex <= 0) {
+            if (root.active)
+                root.closeRequested()
+            return
+        }
+        goToPage(pageBelow(activeIndex))
+    }
+
+    // Jump back to the timeline from any depth. The pages in between slide
+    // past on the way and are dropped once it has landed; the timeline keeps
+    // the day it was showing.
+    function goHome() {
+        goToPage(0)
+    }
+
+    // Go to an earlier page of the stack, `index` levels from the bottom.
+    function goToPage(index) {
+        if (transitioning || index < 0 || index >= activeIndex)
+            return
+        closeMenu()
+        if (overlay)
+            overlay.close()
+        exitSelection()
+        slideTo(index, index + 1)
+    }
+
+    // A new project was created on the form page: the project's page comes in
+    // from the right like any other page. The form stays under it, out of the
+    // way (hidden: it takes no slot), so going back skips it and the page
+    // below keeps its place.
+    function projectCreated(id) {
+        if (!id || transitioning)
+            return
+        const formIndex = activeIndex
+        pages = pages.concat([{ kind: "project", projectId: id, moduleId: "" }])
+        formHiddenAfter = formIndex
+        slideTo(pages.length - 1, -1)
+    }
+    property int formHiddenAfter: -1
 
     function syncSelectedDay(offset) {
         selectedDayKey = SchedulerUtils.keyForOffset(offset)
@@ -321,101 +377,6 @@ Item {
         if (pageKind !== "timeline" || transitioning)
             return
         monthPopup.openPick(callback)
-    }
-
-    function pushPages(descs) {
-        if (transitioning || !descs || descs.length === 0)
-            return
-        const next = pages.concat(descs)
-        slideOffset = 1
-        pages = next
-        activeIndex = next.length - 1
-        transitioning = true
-        pendingPop = false
-        inputFocused = false
-        navAnim.from = 1
-        navAnim.to = 0
-        navAnim.restart()
-    }
-
-    function pushPage(desc) {
-        pushPages([desc])
-    }
-
-    function back() {
-        if (transitioning)
-            return
-        if (selectionActive) {
-            exitSelection()
-            return
-        }
-        if (activeIndex <= 0) {
-            if (root.active)
-                root.closeRequested()
-            return
-        }
-        closeMenu()
-        // From the page a timeline block opened, the way back is the way in.
-        if (activeIndex === 1 && heroMemo && startReverseHero(1))
-            return
-        pendingPop = true
-        transitioning = true
-        navAnim.from = 0
-        navAnim.to = 1
-        navAnim.restart()
-    }
-
-    // Jump back to the timeline from any depth. The pages in between are
-    // dropped; the timeline keeps the day it was showing.
-    function goHome() {
-        if (transitioning || activeIndex <= 0)
-            return
-        closeMenu()
-        if (overlay)
-            overlay.close()
-        exitSelection()
-        // Fly the element back into its block when there is one to land on.
-        if (heroMemo && startReverseHero(activeIndex))
-            return
-        homeFromIndex = activeIndex
-        homeToIndex = 0
-        homeP = 0
-        homeActive = true
-        transitioning = true
-        pendingPop = false
-        inputFocused = false
-        activeIndex = 0
-        homeAnim.restart()
-    }
-
-    // Go to an earlier page of the stack, `index` levels from the bottom. One
-    // level up slides back like the old back arrow did; further up the page
-    // gives way to the target the way going home does, with the pages in
-    // between dropped once it has landed.
-    function goToPage(index) {
-        if (transitioning || index < 0 || index >= activeIndex)
-            return
-        if (index === 0) {
-            goHome()
-            return
-        }
-        closeMenu()
-        if (overlay)
-            overlay.close()
-        exitSelection()
-        if (index === activeIndex - 1) {
-            back()
-            return
-        }
-        homeFromIndex = activeIndex
-        homeToIndex = index
-        homeP = 0
-        homeActive = true
-        transitioning = true
-        pendingPop = false
-        inputFocused = false
-        activeIndex = index
-        homeAnim.restart()
     }
 
     // A link of the path tree: the page for a project, a module or the project
@@ -457,19 +418,6 @@ Item {
             }
         }
         return false
-    }
-
-    function finishHome() {
-        homeAnim.stop()
-        const to = Math.max(0, Math.min(homeToIndex, pages.length - 1))
-        pages = pages.slice(0, to + 1)
-        activeIndex = to
-        slideOffset = 0
-        homeActive = false
-        homeP = 0
-        transitioning = false
-        inputFocused = false
-        forceActiveFocus()
     }
 
     function openProjects() {
@@ -534,254 +482,12 @@ Item {
             // collapse to a clean stack so the path below stays consistent.
             pages = [{ kind: "timeline" }]
             activeIndex = 0
-            slideOffset = 0
+            navPos = 0
         }
-        // Set before the pages open: the morph measures where it lands, and
-        // the path tree's height (it ends on this task) is part of that.
+        // Set before the pages open: the path tree on the new pages ends on
+        // this task, and it must be there from the first frame of the move.
         focusTaskId = taskToFocus
-        if (source && source.item && pageKind === "timeline")
-            pushHero(descs, kind, ref, source)
-        else
-            pushPages(descs)
-    }
-
-    // How a block looks (and where its words stand) when its source did not
-    // describe itself: the plain look, with the title and the time line where
-    // a regular block puts them.
-    function plainBlockStyle(src, hover) {
-        const past = src.past === true
-        const color = String(src.color || Theme.accent)
-        const style = {
-            radius: 11,
-            c0: SchedulerUtils.colorAlpha(color, past ? (hover ? 0.2 : 0.13) : (hover ? 0.42 : 0.30)),
-            c1: SchedulerUtils.colorAlpha(color, past ? (hover ? 0.1 : 0.05) : (hover ? 0.22 : 0.13)),
-            border: hover ? SchedulerUtils.lighten(color, 0.25) : SchedulerUtils.colorAlpha(color, 0.48),
-            opacity: 1,
-            bar: { x: 1, w: 3, top: 6, color: SchedulerUtils.lighten(color, 0.12), on: !past },
-            title: { text: String(src.title || ""), x: 12, y: 7, w: Math.max(0, (src.w || 0) - 21), px: 12,
-                     color: past ? String(Theme.textMuted) : String(Theme.text),
-                     weight: Font.DemiBold, strike: src.done === true },
-            lines: [], glyph: null, bell: null
-        }
-        if ((src.h || 0) >= 54 && src.subtitle)
-            style.lines.push({ text: String(src.subtitle), x: 12, y: 25, w: Math.max(0, (src.w || 0) - 21), px: 10,
-                               color: String(Theme.alpha(Theme.text, past ? 0.4 : 0.66)),
-                               weight: Font.Normal, strike: false })
-        return style
-    }
-
-    // Open the pages for a block with the morph. The new page is created at
-    // once but kept out of sight; in this same frame (its rows have been laid
-    // out) the element to land on is measured and the morph starts.
-    function pushHero(descs, kind, ref, source) {
-        const p = source.item.mapToItem(root, source.x, source.y)
-        heroFrom = Qt.rect(p.x, p.y, source.w, source.h)
-        heroTo = heroFrom
-        heroSource = source
-        heroKind = kind
-        heroRef = ref
-        heroPage = null
-        heroReady = false
-        heroReverse = false
-        heroP = 0
-        heroFromIndex = activeIndex
-        const next = pages.concat(descs)
-        slideOffset = 0
-        pages = next
-        activeIndex = next.length - 1
-        heroActive = true
-        transitioning = true
-        pendingPop = false
-        inputFocused = false
-        closeMenu()
-        heroMemo = source.blockId !== undefined ? { kind: kind, ref: ref, blockId: source.blockId } : null
-        // The new page already exists and has its size, so the morph can be
-        // measured and started in this same frame: no frame passes in which
-        // the header has changed but nothing on the page has moved yet.
-        startHero()
-    }
-
-    // Keep a block dissolved under its stand-in (reveal 0..1), or give it back.
-    function holdBlock(source, reveal) {
-        if (!source || !source.item || source.blockId === undefined)
-            return
-        source.item.heroHideId = source.blockId
-        source.item.heroReveal = reveal
-    }
-
-    function releaseBlock(source) {
-        if (!source || !source.item || source.blockId === undefined)
-            return
-        source.item.heroHideId = ""
-        source.item.heroReveal = 1
-    }
-
-    // The block's name, placed for the header: card coordinates, or null when
-    // the name is not the header's (a task's name stays in its row).
-    function headerTitleStart(kind, blockRect, style) {
-        // Nothing travels outside the box: the name stays inside it.
-        return null
-    }
-
-    // Where the header's title stands at rest, in the card's coordinates.
-    function headerTitleHome() {
-        const q = titleBlock.mapToItem(root, 0, 1)
-        return Qt.point(q.x, q.y)
-    }
-
-    function startHero() {
-        const slot = pageRepeater.itemAt(activeIndex)
-        const page = slot ? slot.pageItem : null
-        const target = page && page.heroTarget ? page.heroTarget(heroKind, heroRef) : null
-        if (!target || !target.item || !target.body) {
-            // Nothing on the new page to land on: fall back to the slide.
-            endHero()
-            slideOffset = 1
-            navAnim.from = 1
-            navAnim.to = 0
-            navAnim.restart()
-            return
-        }
-        const q = target.item.mapToItem(root, 0, 0)
-        heroTo = Qt.rect(q.x, q.y, target.item.width, target.item.height)
-        // The block as it looks under the pointer is where the morph starts.
-        const style = heroSource.styleHover ? heroSource.styleHover : plainBlockStyle(heroSource, true)
-        const h = header.height
-        const began = page.heroBegin(heroKind, heroRef, heroLayer,
-            Qt.rect(heroFrom.x, heroFrom.y - h, heroFrom.width, heroFrom.height),
-            Qt.rect(heroTo.x, heroTo.y - h, heroTo.width, heroTo.height), style)
-        if (!began) {
-            endHero()
-            slideOffset = 1
-            navAnim.from = 1
-            navAnim.to = 0
-            navAnim.restart()
-            return
-        }
-        heroPage = page
-        heroTitleStart = headerTitleStart(heroKind, heroFrom, style)
-        titleFly = heroTitleStart ? "cur" : ""
-        // The block steps aside under its stand-in.
-        holdBlock(heroSource, heroBlockAlpha)
-        heroAnim.duration = 640
-        heroReady = true
-        heroAnim.restart()
-        // The header words already started fading when the page changed;
-        // restarting that here is what used to make them jump.
-    }
-
-    // The way back: fold the element on page `fromIndex` into the timeline
-    // block it was opened from. Returns false (and changes nothing) when there
-    // is nothing to land on; the caller then falls back to the cross-fade or
-    // slide.
-    function startReverseHero(fromIndex) {
-        const memo = heroMemo
-        if (!memo || fromIndex <= 0 || fromIndex >= pages.length)
-            return false
-        const slot = pageRepeater.itemAt(fromIndex)
-        const page = slot ? slot.pageItem : null
-        const tlSlot = pageRepeater.itemAt(0)
-        const tlPage = tlSlot ? tlSlot.pageItem : null
-        if (!page || !tlPage || !page.heroTarget || !page.heroBegin || !tlPage.heroBlockSource)
-            return false
-        const target = page.heroTarget(memo.kind, memo.ref)
-        if (!target || !target.item || !target.body)
-            return false
-        const src = tlPage.heroBlockSource(memo.blockId)
-        if (!src)
-            return false
-        // Put the pages where the morph keeps them (both at x = 0) before
-        // measuring: until then the timeline is parked a page to the left.
-        slideOffset = 0
-        pendingPop = false
-        inputFocused = false
-        transitioning = true
-        heroReverse = true
-        heroP = 0
-        heroReady = false
-        heroActive = true
-        heroFromIndex = fromIndex
-        // The header already shows the timeline; the page being left stays on
-        // screen (heroFromIndex) until the morph is over.
-        activeIndex = 0
-        const a = target.item.mapToItem(root, 0, 0)
-        const b = src.item.mapToItem(root, src.x, src.y)
-        // The way back lands on the block as it looks at rest.
-        const style = src.styleRest ? src.styleRest : plainBlockStyle(src, false)
-        const h = header.height
-        const pageRect = Qt.rect(a.x, a.y - h, target.item.width, target.item.height)
-        const blockRect = Qt.rect(b.x, b.y - h, src.w, src.h)
-        if (!page.heroBegin(memo.kind, memo.ref, heroLayer, blockRect, pageRect, style)) {
-            // Cannot happen (the target was just found); undo anyway.
-            heroActive = false
-            heroReverse = false
-            activeIndex = fromIndex
-            transitioning = false
-            return false
-        }
-        heroFrom = Qt.rect(a.x, a.y, target.item.width, target.item.height)
-        heroTo = Qt.rect(b.x, b.y, src.w, src.h)
-        heroSource = src
-        heroKind = memo.kind
-        heroRef = memo.ref
-        heroPage = page
-        // The block stays dissolved under the element until it has landed.
-        holdBlock(src, heroBlockAlpha)
-        heroTitleStart = headerTitleStart(memo.kind, heroTo, style)
-        titleFly = heroTitleStart ? "prev" : ""
-        heroAnim.duration = 600
-        heroReady = true
-        heroAnim.restart()
-        return true
-    }
-
-    function endHero() {
-        releaseBlock(heroSource)
-        if (heroPage)
-            heroPage.heroEnd()
-        heroPage = null
-        heroActive = false
-        heroReady = false
-        heroReverse = false
-        heroSource = null
-        heroTitleStart = null
-        titleFly = ""
-        heroP = 0
-    }
-
-    function finishHero() {
-        const reverse = heroReverse
-        endHero()
-        if (reverse) {
-            // Back on the timeline: the pages that were left are dropped.
-            pages = [pages[0]]
-            activeIndex = 0
-            slideOffset = 0
-            heroMemo = null
-            focusTaskId = ""
-        }
-        transitioning = false
-        inputFocused = false
-        forceActiveFocus()
-    }
-
-    function projectCreated(id) {
-        if (!id || transitioning)
-            return
-        pendingReplace = { kind: "project", projectId: id, moduleId: "" }
-        transitioning = true
-        swapAnim.restart()
-    }
-
-    function finishReplace() {
-        if (!pendingReplace)
-            return
-        const next = pages.slice(0, pages.length - 1)
-        next.push(pendingReplace)
-        pendingReplace = null
-        slideOffset = 0
-        pages = next
-        activeIndex = next.length - 1
+        pushPages(descs)
     }
 
     onActiveChanged: {
@@ -797,12 +503,6 @@ Item {
             inputFocused = false
         }
     }
-    onActiveIndexChanged: {
-        if (activeIndex === 0 && !heroActive) {
-            heroMemo = null
-            focusTaskId = ""
-        }
-    }
     onPageKindChanged: {
         ctxMenu.close()
         if (overlay)
@@ -813,7 +513,7 @@ Item {
     onTitleTextChanged: {
         if (titleText === shownTitle)
             return
-        const animate = active || heroActive
+        const animate = active
         const visibleNow = titleCurAlpha
         prevTitle = shownTitle
         shownTitle = titleText
@@ -829,7 +529,7 @@ Item {
     onSubtitleTextChanged: {
         if (subtitleText === shownSub)
             return
-        const animate = active || heroActive
+        const animate = active
         const visibleNow = subCurAlpha
         prevSub = shownSub
         shownSub = subtitleText
@@ -869,69 +569,17 @@ Item {
         }
     }
 
-    NumberAnimation {
-        id: heroAnim
-        target: root
-        property: "heroP"
-        from: 0
-        to: 1
-        duration: 640
-        easing.type: Easing.Linear
-        onFinished: root.finishHero()
-    }
-
-    NumberAnimation {
-        id: homeAnim
-        target: root
-        property: "homeP"
-        from: 0
-        to: 1
-        duration: 340
-        easing.type: Easing.Linear
-        onFinished: root.finishHome()
-    }
-
+    // The one motion of a page change. A long, soft landing: the page leaves
+    // at once, travels fast through the middle and settles over the last
+    // third without ever stopping short (the curve of a sheet on a phone).
     NumberAnimation {
         id: navAnim
         target: root
-        property: "slideOffset"
-        duration: 340
-        easing.type: Easing.OutCubic
-
-        onFinished: {
-            if (root.pendingPop) {
-                const next = root.pages.slice(0, root.pages.length - 1)
-                root.pages = next
-                root.activeIndex = Math.max(0, next.length - 1)
-                root.slideOffset = 0
-                root.pendingPop = false
-            }
-            root.transitioning = false
-            root.inputFocused = false
-            root.forceActiveFocus()
-        }
-    }
-
-    SequentialAnimation {
-        id: swapAnim
-        NumberAnimation {
-            target: pageHost
-            property: "opacity"
-            from: 1
-            to: 0
-            duration: 110
-            easing.type: Easing.InQuad
-        }
-        ScriptAction { script: root.finishReplace() }
-        NumberAnimation {
-            target: pageHost
-            property: "opacity"
-            from: 0
-            to: 1
-            duration: 200
-            easing.type: Easing.OutCubic
-        }
-        onFinished: root.transitioning = false
+        property: "navPos"
+        duration: 420
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: [0.32, 0.72, 0, 1, 1, 1]
+        onFinished: root.finishNav()
     }
 
     // Cross-fade of the header words: the old ones ease out while the new
@@ -941,13 +589,13 @@ Item {
         id: titleAnim
         NumberAnimation {
             target: root; property: "titlePrevAlpha"
-            to: 0; duration: 220; easing.type: Easing.InOutSine
+            to: 0; duration: 170; easing.type: Easing.OutQuad
         }
         SequentialAnimation {
             PauseAnimation { duration: 110 }
             NumberAnimation {
                 target: root; property: "titleCurAlpha"
-                to: 1; duration: 300; easing.type: Easing.InOutSine
+                to: 1; duration: 310; easing.type: Easing.InOutSine
             }
         }
     }
@@ -956,13 +604,13 @@ Item {
         id: subAnim
         NumberAnimation {
             target: root; property: "subPrevAlpha"
-            to: 0; duration: 220; easing.type: Easing.InOutSine
+            to: 0; duration: 170; easing.type: Easing.OutQuad
         }
         SequentialAnimation {
             PauseAnimation { duration: 110 }
             NumberAnimation {
                 target: root; property: "subCurAlpha"
-                to: 1; duration: 300; easing.type: Easing.InOutSine
+                to: 1; duration: 310; easing.type: Easing.InOutSine
             }
         }
     }
@@ -976,42 +624,63 @@ Item {
         // Above the month popup: the calendar slides out from behind this bar.
         z: 95
 
-        // Soft dark glass behind the title and the buttons. A low-opacity
-        // vertical fade, a faint accent wash from the left, and a hairline of
-        // light on the top edge.
+        // Dark glass behind the title and the buttons: a deep vertical fade,
+        // a bloom of the accent from the left, a faint cool light from the
+        // right, and a hairline of light along the top that is brightest in
+        // the middle. Every gradient keeps one hue from end to end (a colour
+        // that fades to "transparent" passes through grey on the way), and has
+        // an extra stop so the ramp is smooth and does not band.
         Rectangle {
             id: headerBackground
             anchors.fill: parent
             gradient: Gradient {
                 orientation: Gradient.Vertical
-                GradientStop { position: 0.0; color: Qt.rgba(0.04, 0.05, 0.09, 0.62) }
-                GradientStop { position: 1.0; color: Qt.rgba(0.04, 0.05, 0.09, 0.34) }
+                GradientStop { position: 0.0; color: Qt.rgba(0.045, 0.055, 0.095, 0.70) }
+                GradientStop { position: 0.6; color: Qt.rgba(0.045, 0.055, 0.095, 0.46) }
+                GradientStop { position: 1.0; color: Qt.rgba(0.045, 0.055, 0.095, 0.36) }
             }
 
             Rectangle {
                 anchors.fill: parent
                 gradient: Gradient {
                     orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: SchedulerUtils.colorAlpha(Theme.accent, 0.13) }
-                    GradientStop { position: 0.55; color: SchedulerUtils.colorAlpha(Theme.accent, 0.03) }
-                    GradientStop { position: 1.0; color: "#0A8B5CF6" }
+                    GradientStop { position: 0.0; color: SchedulerUtils.colorAlpha(Theme.accent, 0.17) }
+                    GradientStop { position: 0.28; color: SchedulerUtils.colorAlpha(Theme.accent, 0.08) }
+                    GradientStop { position: 0.62; color: SchedulerUtils.colorAlpha(Theme.accent, 0.025) }
+                    GradientStop { position: 1.0; color: SchedulerUtils.colorAlpha(Theme.accent, 0) }
+                }
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.55; color: SchedulerUtils.colorAlpha("#8B5CF6", 0) }
+                    GradientStop { position: 1.0; color: SchedulerUtils.colorAlpha("#8B5CF6", 0.045) }
                 }
             }
 
             Rectangle {
                 anchors { left: parent.left; right: parent.right; top: parent.top }
                 height: 1
-                color: Theme.alpha(Theme.text, 0.06)
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0.0; color: Theme.alpha(Theme.text, 0.02) }
+                    GradientStop { position: 0.5; color: Theme.alpha(Theme.text, 0.10) }
+                    GradientStop { position: 1.0; color: Theme.alpha(Theme.text, 0.02) }
+                }
             }
         }
 
-        // Contact shadow on whatever slides out from under the bar.
+        // Contact shadow on whatever slides out from under the bar. Three
+        // stops follow a soft falloff instead of a straight, banded ramp.
         Rectangle {
             anchors { left: parent.left; right: parent.right; top: parent.bottom }
-            height: 12
+            height: 14
             gradient: Gradient {
                 orientation: Gradient.Vertical
-                GradientStop { position: 0.0; color: "#38000000" }
+                GradientStop { position: 0.0; color: "#3A000000" }
+                GradientStop { position: 0.4; color: "#14000000" }
                 GradientStop { position: 1.0; color: "#00000000" }
             }
         }
@@ -1021,10 +690,11 @@ Item {
             id: leftSlot
             x: 12
             y: 15
-            width: root.treeNav ? 0 : 34
+            // A fixed footprint: the title's left edge is in the same place on
+            // every page, so opening a page never slides or reflows the title.
+            // (On project and module pages the slot is simply empty.)
+            width: 34
             height: 34
-
-            Behavior on width { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
 
             Rectangle {
                 anchors.centerIn: parent
@@ -1107,7 +777,7 @@ Item {
                 : (root.pageKind === "project" || root.pageKind === "module") ? 30 : 96
             height: 32
 
-            Behavior on width { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
+            Behavior on width { NumberAnimation { duration: 420; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.32, 0.72, 0, 1, 1, 1] } }
 
             Rectangle {
                 id: settingsButton
@@ -1180,6 +850,7 @@ Item {
                         color: "white"
                     }
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         anchors.verticalCenter: parent.verticalCenter
                         text: "Projects"
@@ -1265,6 +936,7 @@ Item {
                         color: "white"
                     }
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         anchors.verticalCenter: parent.verticalCenter
                         text: "New"
@@ -1284,41 +956,17 @@ Item {
             }
         }
 
-        // The two lines of text in the bar. Each is a real item: the current
-        // words fade in while the previous ones fade out, in place.
-        // A module's or project's name, when a block opens into it, is the one
-        // that travels: it leaves the block at the block's size and grows into
-        // the bar (and, on the way back, the other way round).
+        // The two lines of text in the bar. Each is a real item that stays
+        // where it is: the current words fade in while the previous ones fade
+        // out, in place, so nothing in the bar ever moves.
         component HeaderLine: Text {
             renderType: Text.NativeRendering
             id: line
-            property real px: 16
-            // The line's own opacity while it is not carried by the morph.
             property real alpha: 1
-            property bool outgoing: false
-            // The card's morph carries this line.
-            property bool fly: false
             property real restY: 0
-            readonly property var st: fly ? root.heroTitleStart : null
-            readonly property real m: root.heroM
-            readonly property real s0: st ? st.px / px : 1
-            // Re-measured whenever the card starts or ends carrying this line.
-            readonly property point home: { const dep = line.st; return root.headerTitleHome() }
 
-            anchors { left: parent.left; top: parent.top; topMargin: restY }
-            width: st && st.w !== undefined
-                ? (st.w + (parent.width - st.w) * m) / scale : parent.width
-            transformOrigin: Item.TopLeft
-            scale: st ? s0 + (1 - s0) * m : 1
-            transform: Translate {
-                x: line.st ? (line.st.x - line.home.x) * (1 - line.m) : 0
-                y: line.st ? (line.st.y - line.home.y) * (1 - line.m)
-                    : 0
-            }
-            // The words that leave are gone before the new ones are really
-            // there, so the two never read on top of each other.
-            opacity: st ? (outgoing ? 1 - SchedulerUtils.smoothRamp(root.heroP, 0.9, 1) : 1)
-                : alpha
+            anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: restY }
+            opacity: alpha
             visible: opacity > 0.01 && text !== ""
             elide: Text.ElideRight
             font.family: Theme.font
@@ -1328,44 +976,43 @@ Item {
         Item {
             id: titleBlock
             anchors {
-                left: leftSlot.right; leftMargin: root.treeNav ? 6 : 10
+                left: leftSlot.right; leftMargin: 10
                 right: rightSlot.left; rightMargin: 8
                 verticalCenter: parent.verticalCenter
             }
             height: 38
-            // The name that travels may not be cut by the bar's edges.
-            clip: root.titleFly === ""
+            clip: true
+            // While the words fade or the block slides to make room for the
+            // back arrow, draw it as one texture so the text does not shimmer.
+            layer.enabled: titleAnim.running || subAnim.running
+            layer.smooth: true
+            layer.textureSize: Qt.size(Math.ceil(width * root.dpr), Math.ceil(height * root.dpr))
 
             HeaderLine {
                 id: headerTitlePrev
                 text: root.prevTitle
-                outgoing: true
                 alpha: root.titlePrevAlpha
-                fly: root.titleFly === "prev"
                 restY: 1
-                color: st ? root.mixColor(st.color, Theme.text, m) : Theme.text
+                color: Theme.text
                 font.pixelSize: 16
-                font.weight: st && m < 0.5 ? st.weight : Font.DemiBold
+                font.weight: Font.DemiBold
             }
 
             HeaderLine {
                 id: headerTitle
                 text: root.shownTitle
                 alpha: root.titleCurAlpha
-                fly: root.titleFly === "cur"
                 restY: 1
-                color: st ? root.mixColor(st.color, Theme.text, m) : Theme.text
+                color: Theme.text
                 font.pixelSize: 16
-                font.weight: st && m < 0.5 ? st.weight : Font.DemiBold
+                font.weight: Font.DemiBold
             }
 
             HeaderLine {
                 id: headerSubtitlePrev
                 text: root.prevSub
-                outgoing: true
                 alpha: root.subPrevAlpha
                 restY: 21
-                px: 10
                 color: Theme.textMuted
                 font.pixelSize: 10
                 maximumLineCount: 1
@@ -1376,18 +1023,22 @@ Item {
                 text: root.shownSub
                 alpha: root.subCurAlpha
                 restY: 21
-                px: 10
                 color: Theme.textMuted
                 font.pixelSize: 10
                 maximumLineCount: 1
             }
         }
 
-        // Hairline under the header.
+        // Hairline under the header: faint at the ends, clearer in the middle.
         Rectangle {
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
             height: 1
-            color: Theme.alpha(Theme.text, 0.07)
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: Theme.alpha(Theme.text, 0.035) }
+                GradientStop { position: 0.5; color: Theme.alpha(Theme.text, 0.10) }
+                GradientStop { position: 1.0; color: Theme.alpha(Theme.text, 0.035) }
+            }
         }
     }
 
@@ -1423,29 +1074,26 @@ Item {
                 readonly property var desc: root.pages[index] || ({ kind: "timeline" })
                 readonly property bool isActive: index === root.activeIndex && !root.transitioning
                 readonly property alias pageItem: loader.item
-                readonly property bool heroOld: root.heroActive && index === root.heroFromIndex
-                readonly property bool heroNew: root.heroActive && index === root.activeIndex
-                readonly property bool homeOld: root.homeActive && index === root.homeFromIndex
-                readonly property bool homeNew: root.homeActive && index === root.homeToIndex
-                // In the morph the timeline is the page at the block's end of
-                // it and every other page is the one at the element's end.
-                readonly property bool heroTimeline: index === 0
+                readonly property bool hidden: desc.hidden === true
 
                 width: pageHost.width
                 height: pageHost.height
-                x: (heroOld || heroNew || homeOld || homeNew) ? 0
-                    : (index - root.activeIndex) * width + root.slideOffset * pageHost.width
-                y: (heroOld || heroNew) ? (heroTimeline ? root.timelineLift : root.detailRise)
-                    : homeOld ? 10 * SchedulerUtils.smoothRamp(root.homeP, 0, 1)
-                    : homeNew ? -6 * (1 - SchedulerUtils.smoothRamp(root.homeP, 0, 0.8)) : 0
-                scale: (heroOld || heroNew) ? (heroTimeline ? root.timelineScale : root.detailScale) : 1
-                opacity: (heroOld || heroNew) ? (heroTimeline ? root.timelineOpacity : root.detailOpacity)
-                    : homeOld ? 1 - SchedulerUtils.smoothRamp(root.homeP, 0, 0.4)
-                    : homeNew ? SchedulerUtils.smoothRamp(root.homeP, 0.25, 0.75) : 1
+                // Every page is placed from the one number navPos: a page is
+                // always exactly (its slot - navPos) pages from the middle.
+                x: root.snap((root.slotOf(index) - root.navPos) * pageHost.width)
+                // While a page moves it is drawn as one texture: text drawn
+                // straight onto a moving item is re-snapped to the pixel grid
+                // every frame, which shimmers and blinks.
+                layer.enabled: root.transitioning
+                layer.smooth: true
+                // One texel per device pixel, so the texture is shown 1:1 and
+                // stays as sharp as live text.
+                layer.textureSize: Qt.size(Math.ceil(width * root.dpr), Math.ceil(height * root.dpr))
                 enabled: isActive
-                visible: root.heroActive ? (heroOld || heroNew)
-                    : root.homeActive ? (homeOld || homeNew)
-                    : Math.abs(index - root.activeIndex + root.slideOffset) < 1.99
+                // At rest only the page on screen is there. While moving, every
+                // page stays there (the ones off to the side cost nothing), so
+                // nothing appears or disappears in the middle of the move.
+                visible: !hidden && (root.transitioning || index === root.activeIndex)
 
                 Loader {
                     id: loader
@@ -1511,22 +1159,6 @@ Item {
         controller: root
         selectedKey: root.selectedDayKey
         onDaySelected: key => root.goToDay(key)
-    }
-
-    // The flight layer: the element that morphs from (or into) a timeline block
-    // is moved in here for the length of the morph, so that no page's clip or
-    // fade touches it. It covers the page area only, so what moves can never
-    // draw over the header, and it is above both pages and the calendar.
-    Item {
-        id: heroLayer
-        objectName: "heroLayer"
-        x: 0
-        y: header.height
-        width: root.width
-        height: root.height - header.height
-        clip: true
-        z: 80
-        visible: root.heroActive
     }
 
     // Shared right-click menu, above every page and the header.

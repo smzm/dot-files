@@ -57,6 +57,7 @@ Item {
             spacing: 13
 
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 width: parent.width
                 text: "Set up a workspace for modules and tasks. It is saved straight into Scheduler."
@@ -102,6 +103,7 @@ Item {
                     spacing: 5
 
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         width: parent.width
                         text: nameInput.text.trim() !== "" ? nameInput.text.trim() : "Project name"
@@ -112,6 +114,7 @@ Item {
                         elide: Text.ElideRight
                     }
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         width: parent.width
                         text: descInput.text.trim() !== "" ? descInput.text.trim() : "Your project description"
@@ -135,6 +138,7 @@ Item {
                 spacing: 6
 
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     text: "NAME"
                     color: Theme.textMuted
@@ -154,6 +158,7 @@ Item {
                     Behavior on border.color { ColorAnimation { duration: 130 } }
 
                     TextInput {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: TextInput.NativeRendering
                         id: nameInput
                         anchors { fill: parent; leftMargin: 13; rightMargin: 13 }
@@ -173,6 +178,7 @@ Item {
                         Keys.onEscapePressed: if (root.controller) root.controller.back()
                     }
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         anchors { left: parent.left; leftMargin: 13; verticalCenter: parent.verticalCenter }
                         visible: nameInput.text === "" && nameInput.preeditText === ""
@@ -190,6 +196,7 @@ Item {
                 spacing: 6
 
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     text: "DESCRIPTION"
                     color: Theme.textMuted
@@ -209,6 +216,7 @@ Item {
                     Behavior on border.color { ColorAnimation { duration: 130 } }
 
                     TextInput {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: TextInput.NativeRendering
                         id: descInput
                         anchors { fill: parent; leftMargin: 13; rightMargin: 13 }
@@ -228,6 +236,7 @@ Item {
                         Keys.onEscapePressed: if (root.controller) root.controller.back()
                     }
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         anchors { left: parent.left; leftMargin: 13; verticalCenter: parent.verticalCenter }
                         visible: descInput.text === "" && descInput.preeditText === ""
@@ -245,6 +254,7 @@ Item {
                 spacing: 8
 
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     text: "COLOR"
                     color: Theme.textMuted
@@ -307,6 +317,7 @@ Item {
 
             // Reserve one line for an error so the form never jumps.
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 width: parent.width
                 height: 18
@@ -338,6 +349,7 @@ Item {
             Behavior on scale { NumberAnimation { duration: 90 } }
 
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 anchors.centerIn: parent
                 text: "Cancel"
@@ -379,6 +391,7 @@ Item {
                     color: "#FFFFFF"
                 }
                 Text {
+                    font.hintingPreference: Font.PreferDefaultHinting
                     renderType: Text.NativeRendering
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.submitting ? "Creating…" : "Create project"

@@ -91,6 +91,7 @@ Rectangle {
             RotationAnimator on rotation { running: root.busy; from: 0; to: 360; duration: 900; loops: Animation.Infinite }
         }
         Text {
+            font.hintingPreference: Font.PreferDefaultHinting
             renderType: Text.NativeRendering
             anchors.verticalCenter: parent.verticalCenter
             text: root.arming ? root.confirmLabel : root.text

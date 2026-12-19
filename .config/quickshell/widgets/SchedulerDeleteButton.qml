@@ -138,6 +138,7 @@ Item {
 
         // Label, revealed as the pill grows.
         Text {
+            font.hintingPreference: Font.PreferDefaultHinting
             renderType: Text.NativeRendering
             anchors { left: parent.left; leftMargin: 10; verticalCenter: parent.verticalCenter }
             text: root.label

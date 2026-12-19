@@ -672,6 +672,7 @@ Item {
                         color: Theme.alpha(Theme.text, quarter === 2 ? 0.22 : 0.14)
                     }
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         x: 4
                         y: -6
@@ -687,6 +688,7 @@ Item {
             }
 
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 x: 4
                 y: -7
@@ -846,7 +848,11 @@ Item {
             scale: dragging ? 1.018 : 1
             property real fadeK: col.fading[bid] === true ? 0 : 1
             Behavior on fadeK { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
-            opacity: (heldByHero ? col.heroReveal : 1) * fadeK
+            // A block that is new to the day eases in; it never pops.
+            property real enterK: 0
+            Behavior on enterK { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+            Component.onCompleted: enterK = 1
+            opacity: (heldByHero ? col.heroReveal : 1) * fadeK * enterK
                 * (past && !hovered ? 0.6 : (done && !hovered ? 0.74 : 1))
 
             // Everything the morph needs to start from, or land on, this block:
@@ -985,6 +991,7 @@ Item {
                     anchors { left: parent.left; leftMargin: 11; right: parent.right; rightMargin: 8 + block.bellReserve; verticalCenter: parent.verticalCenter }
                     spacing: 6
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         id: compactTime
                         anchors.verticalCenter: parent.verticalCenter
@@ -995,6 +1002,7 @@ Item {
                         font.weight: Font.DemiBold
                     }
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         id: compactTitle
                         anchors.verticalCenter: parent.verticalCenter
@@ -1024,6 +1032,7 @@ Item {
                         spacing: 6
 
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             id: regTitle
                             anchors.verticalCenter: parent.verticalCenter
@@ -1049,6 +1058,7 @@ Item {
                     }
 
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         id: regSub
                         width: parent.width
@@ -1064,6 +1074,7 @@ Item {
 
                     // Taller blocks have room for the project context too.
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         id: regProject
                         width: parent.width
@@ -1112,7 +1123,7 @@ Item {
                     radius: width / 2
                     color: block.notifyOn
                         ? Theme.alpha(Theme.accent, bell.hot ? 0.4 : 0.26)
-                        : (bell.hot ? Theme.alpha(Theme.text, 0.16) : (block.hovered ? Theme.alpha(Theme.text, 0.07) : "transparent"))
+                        : (bell.hot ? Theme.alpha(Theme.text, 0.16) : (block.hovered ? Theme.alpha(Theme.text, 0.07) : Theme.alpha(Theme.text, 0)))
                     border.width: block.notifyOn ? 1 : 0
                     border.color: Theme.alpha(Theme.accent, 0.55)
                     Behavior on color { ColorAnimation { duration: 130 } }
@@ -1166,6 +1177,7 @@ Item {
         Behavior on y { NumberAnimation { duration: 90; easing.type: Easing.OutCubic } }
 
         Text {
+            font.hintingPreference: Font.PreferDefaultHinting
             renderType: Text.NativeRendering
             id: badgeText
             anchors.centerIn: parent
@@ -1343,6 +1355,7 @@ Item {
                         }
                     }
                     Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         anchors { left: moonBox.right; leftMargin: 6; verticalCenter: parent.verticalCenter }
                         text: zone.label
@@ -1371,6 +1384,7 @@ Item {
                             }
                         }
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             anchors.verticalCenter: parent.verticalCenter
                             text: zone.inside.length + (zone.inside.length === 1 ? " item" : " items")
@@ -1414,6 +1428,7 @@ Item {
                             Behavior on rotation { NumberAnimation { duration: 260; easing.type: Easing.OutBack } }
                         }
                         Text {
+                            font.hintingPreference: Font.PreferDefaultHinting
                             renderType: Text.NativeRendering
                             anchors.verticalCenter: parent.verticalCenter
                             text: "Fold sleep"
@@ -1475,6 +1490,7 @@ Item {
             radius: 8.5
             color: Theme.accent
             Text {
+                font.hintingPreference: Font.PreferDefaultHinting
                 renderType: Text.NativeRendering
                 id: nowLabel
                 anchors.centerIn: parent

@@ -17,7 +17,7 @@
 //          { dropTrailing: true } leave out the empty last line that follows
 //                                 a final newline (display only)
 
-var HEADING_SIZES = [22, 19, 17, 15, 14, 13]
+var HEADING_SIZES = [32, 29, 26, 23, 21, 19]
 
 function esc(s) {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")

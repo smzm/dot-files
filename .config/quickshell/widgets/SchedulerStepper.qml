@@ -61,6 +61,7 @@ Item {
     StepButton { x: 0; delta: -1; owner: root }
 
     Text {
+        font.hintingPreference: Font.PreferDefaultHinting
         renderType: Text.NativeRendering
         x: 26 + 4
         width: 56
