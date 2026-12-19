@@ -128,6 +128,10 @@ PanelWindow {
     visible: shown || dock.opacity > 0.01
     mask: Region { item: hit }
 
+    // The card uses the shared frosted-glass background; only its rounded
+    // shape is blurred, not the whole input/shadow window.
+    BackgroundEffect.blurRegion: glass.blurRegion
+
     WlrLayershell.layer: WlrLayer.Top
     WlrLayershell.namespace: "quickshell-dock"
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
@@ -181,6 +185,47 @@ PanelWindow {
         } else if (row.kind === "unpin") {
             DockData.unpin(slot.id)
         }
+    }
+
+    // ---- Frosted backdrop --------------------------------------------------
+    // The dock only shows over an empty workspace, so all that is behind it is
+    // the wallpaper. It is blurred here, once for the whole screen, and the
+    // card shows the part of it behind itself. This works even where the
+    // compositor does not blur the surface.
+    readonly property real cardRadius: Math.min(28, cardH * 0.36)
+    readonly property bool hasWallpaper: DockData.showBackground
+        && wallImage.status === Image.Ready
+    // Screen y of this window's top edge (the bar takes the strip it sits on).
+    readonly property real barReserve:
+        (atBottom === BarState.bottomDocked) ? Theme.barHeight : 0
+    readonly property real winTop: atBottom
+        ? modelData.height - barReserve - height : barReserve
+
+    Image {
+        id: wallImage
+        visible: false
+        width: modelData.width
+        height: modelData.height
+        source: root.visible && DockData.showBackground ? WallpaperData.url : ""
+        fillMode: Image.PreserveAspectCrop
+        asynchronous: true
+        cache: false
+        // Half resolution is plenty for something that gets blurred.
+        sourceSize: Qt.size(Math.round(modelData.width * 0.5),
+            Math.round(modelData.height * 0.5))
+    }
+
+    MultiEffect {
+        id: wallBlur
+        visible: false
+        width: modelData.width
+        height: modelData.height
+        source: wallImage
+        blurEnabled: true
+        blurMax: 64
+        blur: GlassData.blur
+        saturation: 0.7
+        brightness: 0.1
     }
 
     // ---- Content -----------------------------------------------------------
@@ -247,60 +292,60 @@ PanelWindow {
                 NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
             }
 
-            // Shadow: one soft blur of the card's own shape, pushed down (light
-            // from above) and kept faint. It is a single smooth fall-off, with
-            // no hard-edged layers that could show as steps.
-            readonly property bool shadowOn: DockData.showBackground
+            // The blurred wallpaper behind the card, cut to its rounded shape.
+            ShaderEffectSource {
+                id: wallCrop
+                visible: false
+                width: dock.width
+                height: dock.height
+                sourceItem: wallBlur
+                sourceRect: Qt.rect(dock.x, root.winTop + dock.y,
+                    dock.width, dock.height)
+                live: true
+            }
 
-            Rectangle {
-                id: bg
-                anchors.fill: parent
-                visible: DockData.showBackground
-                radius: Math.min(28, height * 0.36)
-                color: DockData.cardColor
-                border.width: 1
-                border.color: root.toned(DockData.cardIsLight ? 0.14 : 0.17)
-                antialiasing: true
-
-                // The main shadow is a real blur of the card's shape, pushed
-                // down. The effect pads the layer by itself, so nothing is
-                // clipped at the card's bottom edge.
-                layer.enabled: dock.shadowOn
-                layer.smooth: true
-                layer.samples: 4
-                layer.effect: MultiEffect {
-                    autoPaddingEnabled: true
-                    shadowEnabled: true
-                    shadowColor: "#000000"
-                    shadowOpacity: DockData.cardIsLight ? 0.2 : 0.3
-                    blurMax: 64
-                    blurMultiplier: 2.0
-                    shadowBlur: 1.0
-                    shadowScale: 1.04
-                    shadowVerticalOffset: Math.round(root.base * 0.22)
-                    shadowHorizontalOffset: 0
-                }
-
-                // A faint gloss from the top edge.
+            Item {
+                id: wallMask
+                visible: false
+                width: dock.width
+                height: dock.height
+                layer.enabled: true
                 Rectangle {
                     anchors.fill: parent
-                    anchors.margins: 1
-                    radius: parent.radius - 1
-                    antialiasing: true
-                    // Eased, so it fades out without a visible edge.
-                    opacity: DockData.cardIsLight ? 1 : 0.32
-                    gradient: Gradient {
-                        GradientStop { position: 0; color: "#66FFFFFF" }
-                        GradientStop { position: 0.12; color: "#62FFFFFF" }
-                        GradientStop { position: 0.24; color: "#57FFFFFF" }
-                        GradientStop { position: 0.36; color: "#48FFFFFF" }
-                        GradientStop { position: 0.48; color: "#36FFFFFF" }
-                        GradientStop { position: 0.6; color: "#24FFFFFF" }
-                        GradientStop { position: 0.72; color: "#14FFFFFF" }
-                        GradientStop { position: 0.86; color: "#05FFFFFF" }
-                        GradientStop { position: 1; color: "#00FFFFFF" }
-                    }
+                    radius: root.cardRadius
                 }
+            }
+
+            MultiEffect {
+                anchors.fill: parent
+                visible: root.hasWallpaper
+                source: wallCrop
+                maskEnabled: true
+                maskSource: wallMask
+                maskThresholdMin: 0.5
+                maskSpreadAtMin: 1.0
+            }
+
+            // The same shared frosted glass as the pinned lyric pill: 40%
+            // tinted glass, compositor blur, faint top sheen. The dock's
+            // saved colour/opacity still control the tint, and the card keeps
+            // its soft drop shadow.
+            GlassBackground {
+                id: glass
+                anchors.fill: parent
+                visible: DockData.showBackground
+                radius: root.cardRadius
+                color: DockData.cardColor
+                borderColor: root.toned(DockData.cardIsLight ? 0.16 : 0.24)
+                shadowEnabled: true
+                shadowColor: "#000000"
+                shadowOpacity: DockData.cardIsLight ? 0.2 : 0.3
+                shadowBlurMax: 64
+                shadowBlurMultiplier: 2.0
+                shadowBlur: 1.0
+                shadowScale: 1.04
+                shadowVerticalOffset: Math.round(root.base * 0.22)
+                shadowHorizontalOffset: 0
             }
 
             // Divider before the "+" tile.

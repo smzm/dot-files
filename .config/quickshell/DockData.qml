@@ -22,7 +22,7 @@ Singleton {
     property alias showBackground: adapter.showBackground
     // "#RRGGBB". Always set it through setBackgroundColor(), which checks it.
     property alias backgroundColor: adapter.backgroundColor
-    // 0.2 .. 1.0
+    // 0.05 .. 1.0
     property alias backgroundOpacity: adapter.backgroundOpacity
     // Desktop entry ids, in dock order. Always assign a new array.
     property alias pinned: adapter.pinned
@@ -32,8 +32,8 @@ Singleton {
     // The card colour with its opacity applied, and whether it is light enough
     // that the dock must draw its lines and plates dark instead of white.
     readonly property color cardColor: {
-        const c = Qt.color(validColor(backgroundColor) ? backgroundColor : "#191A1F")
-        return Qt.rgba(c.r, c.g, c.b, Math.max(0.2, Math.min(1, backgroundOpacity)))
+        const c = Qt.color(validColor(backgroundColor) ? backgroundColor : "#0E0F13")
+        return Qt.rgba(c.r, c.g, c.b, Math.max(0.05, Math.min(1, backgroundOpacity)))
     }
     readonly property bool cardIsLight: showBackground
         && (0.2126 * cardColor.r + 0.7152 * cardColor.g + 0.0722 * cardColor.b) > 0.6
@@ -257,8 +257,8 @@ Singleton {
         adapter.magnify = true
         adapter.showLabels = true
         adapter.showBackground = true
-        adapter.backgroundColor = "#191A1F"
-        adapter.backgroundOpacity = 0.85
+        adapter.backgroundColor = "#0E0F13"
+        adapter.backgroundOpacity = 0.20
     }
 
     FileView {
@@ -280,8 +280,8 @@ Singleton {
             property bool magnify: true
             property bool showLabels: true
             property bool showBackground: true
-            property string backgroundColor: "#191A1F"
-            property real backgroundOpacity: 0.85
+            property string backgroundColor: "#0E0F13"
+            property real backgroundOpacity: 0.20
             property var pinned: []
         }
     }

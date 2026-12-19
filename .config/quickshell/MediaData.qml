@@ -82,8 +82,8 @@ Singleton {
         root.externalEngaged = root.player !== null && root.player.isPlaying
         root.externalWasPlaying = root.player !== null && root.player.isPlaying
         root.externalNearEnd = false
-        if (root.tracking)
-            root.browserArtDelay.restart()
+        if (root.tracking && browserArtDelay)
+            browserArtDelay.restart()
 
         // Do not leave a repeat-one override behind on a player we stopped
         // controlling. Restore that player's previous repeat setting.
@@ -291,10 +291,11 @@ Singleton {
         : player !== null && player.canGoNext
     readonly property bool canPrevious: offline || (player !== null && player.canGoPrevious)
 
-    // True while the popup is open: only then is the position polled and
-    // missing browser artwork resolved. Artwork lookup is deliberately
-    // deferred until the user opens the popup to keep idle resource use low.
-    property bool tracking: false
+    // Number of media cards currently open on screen. Position polling and
+    // artwork lookup stay active while either a card or the pinned lyric
+    // window needs them, and stop when both are hidden.
+    property int activePopups: 0
+    readonly property bool tracking: activePopups > 0 || lyricPinned
 
     // Use MPRIS native repeat where supported. For players that do not expose
     // LoopStatus, watch for a stop very close to the track end as a fallback.
@@ -495,9 +496,21 @@ Singleton {
     readonly property bool popupPinned: saved.popupPinned
     readonly property int popupOpacity: Math.max(0, Math.min(100,
         Number(saved.popupOpacity === undefined ? 100 : saved.popupOpacity)))
+    // A single-line lyric surface pinned to the screen, independent of the
+    // hover popup. Persisted next to the player pin.
+    readonly property bool lyricPinned: saved.lyricPinned === true
 
     function togglePopupPinned() {
         saved.popupPinned = !saved.popupPinned
+    }
+
+    function toggleLyricPinned() {
+        saved.lyricPinned = !saved.lyricPinned
+        if (saved.lyricPinned) {
+            root.lyricPinFollowing = true
+            root.lyricPinManualIndex = 0
+            lyricPinFollowTimer.stop()
+        }
     }
 
     function setPopupOpacity(value) {
@@ -509,7 +522,7 @@ Singleton {
     }
 
     // ---- lyrics -----------------------------------------------------------
-    property bool lyricsWanted: false
+    readonly property bool lyricsWanted: activePopups > 0 || lyricPinned
 
     // Lyrics belong to media that is actually open: a saved file in the popup
     // (playing or paused), or a browser/MPRIS track that has been played.
@@ -684,6 +697,77 @@ Singleton {
         return found
     }
 
+    // ---- pinned lyric line ------------------------------------------------
+    // The pinned window shows one line at a time. It follows playback until
+    // the pointer wheel moves through the lyrics; after a few seconds of no
+    // scrolling a synced lyric smoothly returns to the line being sung.
+    // Normalised to the same { text } shape as synced lines so the pinned
+    // window can show either lyric format.
+    readonly property var plainLyricLines: plainLyrics === ""
+        ? []
+        : plainLyrics.split(/\r?\n/)
+            .map(line => line.trim())
+            .filter(line => line !== "")
+            .map((line, index) => ({ t: index, text: line }))
+    readonly property var lyricPinLines: lyricState === "synced" ? lyricLines
+        : lyricState === "plain" ? plainLyricLines : []
+
+    property bool lyricPinFollowing: true
+    property int lyricPinManualIndex: 0
+
+    Timer {
+        id: lyricPinFollowTimer
+        interval: 4500
+        onTriggered: root.lyricPinFollowing = true
+    }
+
+    readonly property int lyricPinIndex: {
+        const lines = root.lyricPinLines
+        if (lines.length === 0)
+            return -1
+        let i
+        if (root.lyricState === "synced" && root.lyricPinFollowing) {
+            i = root.lyricIndex
+            if (i < 0)
+                i = 0
+        } else {
+            i = root.lyricPinFollowing ? 0 : root.lyricPinManualIndex
+        }
+        return Math.max(0, Math.min(lines.length - 1, i))
+    }
+
+    readonly property string lyricPinText: {
+        const lines = root.lyricPinLines
+        const i = root.lyricPinIndex
+        if (i >= 0 && lines[i])
+            return String(lines[i].text || "")
+        if (root.lyricState === "loading")
+            return "Searching for lyrics…"
+        if (root.lyricState === "instrumental")
+            return "Instrumental"
+        if (root.lyricState === "none")
+            return "No lyrics found"
+        if (root.hasPlayer)
+            return "Lyrics are searched automatically"
+        return ""
+    }
+
+    // Positive delta moves to the next line (wheel down), negative to the
+    // previous one (wheel up). Plain lyrics stay where the user left them;
+    // synced lyrics rejoin playback after the short hold.
+    function scrollLyricPin(delta) {
+        const lines = root.lyricPinLines
+        if (lines.length === 0 || !delta)
+            return
+        const base = root.lyricPinIndex < 0 ? 0 : root.lyricPinIndex
+        root.lyricPinManualIndex = Math.max(0, Math.min(lines.length - 1, base + delta))
+        root.lyricPinFollowing = false
+        if (root.lyricState === "synced")
+            lyricPinFollowTimer.restart()
+        else
+            lyricPinFollowTimer.stop()
+    }
+
     function loadLyrics() {
         if (!root.hasPlayer || root.title === "" || root.videoOn || !root.lyricsEligible) {
             root.lyricState = "idle"
@@ -741,6 +825,9 @@ Singleton {
         root.plainLyrics = ""
         root.syncedText = ""
         root.lyricsFor = ""
+        root.lyricPinFollowing = true
+        root.lyricPinManualIndex = 0
+        lyricPinFollowTimer.stop()
         if (root.lyricsWanted)
             lyricsDebounce.restart()
     }
@@ -1137,9 +1224,11 @@ Singleton {
         target: root.player
         ignoreUnknownSignals: true
 
-        function onTrackChanged() { browserArtDelay.restart() }
-        function onPostTrackChanged() { browserArtDelay.restart() }
+        function onTrackChanged() { if (browserArtDelay) browserArtDelay.restart() }
+        function onPostTrackChanged() { if (browserArtDelay) browserArtDelay.restart() }
         function onTrackArtUrlChanged() {
+            if (!browserArtDelay)
+                return
             if (root.player && root.player.trackArtUrl !== "")
                 browserArtDelay.stop()
             else if (root.tracking)
@@ -1764,6 +1853,7 @@ Singleton {
             property var libTagFilters: []
             property bool popupPinned: false
             property int popupOpacity: 100
+            property bool lyricPinned: false
         }
     }
 
@@ -2314,10 +2404,12 @@ Singleton {
     }
 
     onTrackingChanged: {
-        if (root.tracking)
-            browserArtDelay.restart()
-        else
-            browserArtDelay.stop()
+        if (browserArtDelay) {
+            if (root.tracking)
+                browserArtDelay.restart()
+            else
+                browserArtDelay.stop()
+        }
         if (root.tracking && root.offline && mpvSocket.connected)
             root.sendMpv({ command: ["get_property", "time-pos"], request_id: 1 })
     }

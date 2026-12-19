@@ -223,12 +223,18 @@ Rectangle {
     }
 
     onActiveChanged: {
-        if (active)
+        if (active) {
             claimVideo()
-        if (!active)
+            MediaData.activePopups += 1
+        } else {
             sheetOpen = false
-        MediaData.tracking = active
-        MediaData.lyricsWanted = active
+            MediaData.activePopups = Math.max(0, MediaData.activePopups - 1)
+        }
+    }
+
+    Component.onDestruction: {
+        if (active)
+            MediaData.activePopups = Math.max(0, MediaData.activePopups - 1)
     }
 
     // The download options sheet, drawn over the lyrics.
@@ -912,6 +918,21 @@ Rectangle {
                         iconColor: stageSection.displayedPane === "subs" ? Theme.accent : Theme.textMuted
                         onClicked: card.pane = stageSection.displayedPane === "subs" ? "main" : "subs"
                     }
+
+                    // Pin the current lyric line as a small always-on-top
+                    // window on each screen. Stays visible after the popup
+                    // closes; click again to unpin.
+                    IconButton {
+                        id: lyricsPinButton
+                        visible: MediaData.lyricPinned
+                            || (!MediaData.videoOn && MediaData.lyricsAvailable)
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: 22
+                        iconSize: 13
+                        icon: "pin"
+                        iconColor: MediaData.lyricPinned ? Theme.accent : Theme.textMuted
+                        onClicked: MediaData.toggleLyricPinned()
+                    }
                 }
 
                 // Status of the offline copy
@@ -935,6 +956,9 @@ Rectangle {
                             : MediaData.lyricState === "instrumental" ? "Instrumental"
                             : MediaData.lyricState === "none" ? "No lyrics found"
                             : "Lyrics are searched automatically")
+                        : lyricsPinButton.hovered ? (MediaData.lyricPinned
+                            ? "Unpin lyrics from screen"
+                            : "Pin current lyric to screen")
                         : repeatButton.hovered ? (MediaData.repeatOne
                             ? "Repeat one enabled · replay after each finish"
                             : "Repeat current media after it finishes")

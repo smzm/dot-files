@@ -13,6 +13,7 @@ PanelWindow {
     property bool open: false
     property bool windowVisible: false
     property string activeTab: "appearance"
+    onActiveTabChanged: card.tipOwner = null
 
     onOpenChanged: {
         if (open) {
@@ -44,12 +45,12 @@ PanelWindow {
     readonly property real cardWidth: Math.max(560, Math.min(1040, width - 40))
     readonly property real cardHeight: Math.max(360, Math.min(720, height - 40))
     readonly property var tabs: [
-        { id: "appearance", label: "Appearance", icon: "sliders", note: "Layout and surface" },
-        { id: "modules", label: "Modules", icon: "apps", note: "Choose what is shown" },
-        { id: "dock", label: "Dock", icon: "pin", note: "Pinned apps on empty workspaces" },
-        { id: "typography", label: "Typography", icon: "textsize", note: "Fonts and sizing" },
-        { id: "behavior", label: "Behavior", icon: "gear", note: "Interaction and timing" },
-        { id: "backup", label: "Backup", icon: "download", note: "Save and restore everything" }
+        { id: "appearance", label: "Appearance", icon: "sliders" },
+        { id: "modules", label: "Modules", icon: "apps" },
+        { id: "dock", label: "Dock", icon: "pin" },
+        { id: "typography", label: "Typography", icon: "textsize" },
+        { id: "behavior", label: "Behavior", icon: "gear" },
+        { id: "backup", label: "Backup", icon: "download" }
     ]
 
     // Backup page state: which inline path editor is open ("", "restore" or
@@ -98,6 +99,18 @@ PanelWindow {
         border.width: 1
         border.color: "#30FFFFFF"
         clip: true
+        objectName: "settingsTipHost"
+        property Item tipOwner: null
+        property string tipText: ""
+        function showTip(owner, text, px, py) {
+            tipOwner = owner
+            tipText = text
+            tipBubble.place(px, py)
+        }
+        function hideTip(owner) {
+            if (tipOwner === owner)
+                tipOwner = null
+        }
         scale: root.open ? 1 : 0.985
         opacity: root.open ? 1 : 0
         Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
@@ -116,7 +129,7 @@ PanelWindow {
             // Header
             Rectangle {
                 width: parent.width
-                height: 92
+                height: 68
                 color: "#16181D"
 
                 Item {
@@ -124,9 +137,9 @@ PanelWindow {
 
                     Rectangle {
                         x: 28
-                        width: 42
-                        height: 42
-                        radius: 14
+                        width: 36
+                        height: 36
+                        radius: 12
                         anchors.verticalCenter: parent.verticalCenter
                         color: Theme.alpha(Theme.accent, 0.17)
                         border.width: 1
@@ -140,7 +153,7 @@ PanelWindow {
                     }
 
                     Column {
-                        x: 85
+                        x: 76
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 5
                         Text {
@@ -149,14 +162,6 @@ PanelWindow {
                             font.family: Theme.font
                             font.pixelSize: 19 * Theme.fontScale
                             font.weight: Font.DemiBold
-                            renderType: Text.NativeRendering
-                            font.hintingPreference: Font.PreferDefaultHinting
-                        }
-                        Text {
-                            text: "Shape your workspace, modules and interactions"
-                            color: Theme.textMuted
-                            font.family: Theme.font
-                            font.pixelSize: 11 * Theme.fontScale
                             renderType: Text.NativeRendering
                             font.hintingPreference: Font.PreferDefaultHinting
                         }
@@ -191,7 +196,7 @@ PanelWindow {
             // Main workspace: section navigation at left, live settings at right.
             Row {
                 width: parent.width
-                height: parent.height - 92
+                height: parent.height - 68
                 spacing: 0
 
                 Rectangle {
@@ -202,28 +207,17 @@ PanelWindow {
 
                     Column {
                         anchors.fill: parent
-                        anchors.topMargin: 24
+                        anchors.topMargin: 18
                         anchors.leftMargin: 14
                         anchors.rightMargin: 14
                         spacing: 6
-
-                        Text {
-                            text: "CONTROL CENTER"
-                            x: 12
-                            color: "#69717D"
-                            font.family: Theme.font
-                            font.pixelSize: 9 * Theme.fontScale
-                            font.weight: Font.Bold
-                            font.letterSpacing: 1.2
-                            renderType: Text.NativeRendering
-                        }
 
                         Repeater {
                             model: root.tabs
                             delegate: Rectangle {
                                 required property var modelData
                                 width: sidebar.width - 28
-                                height: 54
+                                height: 44
                                 radius: 13
                                 color: root.activeTab === modelData.id ? Theme.alpha(Theme.accent, 0.17)
                                     : tabMouse.containsMouse ? "#18FFFFFF" : "transparent"
@@ -263,15 +257,6 @@ PanelWindow {
                                             font.weight: root.activeTab === modelData.id ? Font.DemiBold : Font.Medium
                                             renderType: Text.NativeRendering
                                         }
-                                        Text {
-                                            width: parent.width
-                                            elide: Text.ElideRight
-                                            text: modelData.note
-                                            color: "#78808B"
-                                            font.family: Theme.font
-                                            font.pixelSize: 9 * Theme.fontScale
-                                            renderType: Text.NativeRendering
-                                        }
                                     }
                                 }
 
@@ -285,7 +270,7 @@ PanelWindow {
                             }
                         }
 
-                        Item { height: 22; width: 1 }
+                        Item { height: 14; width: 1 }
 
                         Rectangle {
                             width: sidebar.width - 28
@@ -293,20 +278,13 @@ PanelWindow {
                             color: "#1FFFFFFF"
                         }
 
-                        Row {
+                        Item {
                             x: 10
-                            spacing: 7
-                            Icon { name: "check"; size: 13; color: "#65D6A5" }
-                            Text {
-                                text: "Saved automatically"
-                                color: "#7F8995"
-                                font.family: Theme.font
-                                font.pixelSize: 9 * Theme.fontScale
-                                renderType: Text.NativeRendering
-                            }
+                            width: 26
+                            height: 26
+                            Icon { anchors.centerIn: parent; name: "check"; size: 14; color: "#65D6A5" }
+                            HoverTip { text: "Changes are saved automatically." }
                         }
-
-                        Item { height: 16; width: 1 }
                     }
                 }
 
@@ -321,8 +299,8 @@ PanelWindow {
                         Column {
                             id: pageHeading
                             x: 30
-                            y: 25
-                            spacing: 5
+                            y: 22
+                            spacing: 0
                             Text {
                                 text: root.activeTab === "appearance" ? "Appearance"
                                     : root.activeTab === "modules" ? "Bar modules"
@@ -337,26 +315,14 @@ PanelWindow {
                                 renderType: Text.NativeRendering
                                 font.hintingPreference: Font.PreferDefaultHinting
                             }
-                            Text {
-                                text: root.activeTab === "appearance" ? "Tune the bar position, size and visual character."
-                                    : root.activeTab === "modules" ? "Choose which controls and popup shortcuts live on the bar."
-                                    : root.activeTab === "dock" ? "A launcher for your pinned apps that appears on empty workspaces."
-                                    : root.activeTab === "typography" ? "Set the typeface and text scale used throughout the bar."
-                                    : root.activeTab === "backup" ? "Keep a copy of the whole bar, so a fresh install can get everything back."
-                                    : "Adjust how the bar responds to clicks and pointer movement."
-                                color: Theme.textMuted
-                                font.family: Theme.font
-                                font.pixelSize: 10 * Theme.fontScale
-                                renderType: Text.NativeRendering
-                            }
                         }
 
                         Flickable {
                             id: pageFlick
                             x: 0
-                            y: 106
+                            y: 66
                             width: parent.width
-                            height: parent.height - 106
+                            height: parent.height - 66
                             clip: true
                             contentWidth: width
                             contentHeight: pageLoader.height + 54
@@ -380,6 +346,89 @@ PanelWindow {
                 }
             }
         }
+
+        // Shared tooltip: every description lives here instead of on the page.
+        Rectangle {
+            id: tipBubble
+            z: 100
+            visible: opacity > 0.01
+            opacity: card.tipOwner ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            width: Math.min(300, tipMetrics.width + 26)
+            height: tipLabel.implicitHeight + 18
+            radius: 10
+            color: "#F2101216"
+            border.width: 1
+            border.color: "#2EFFFFFF"
+
+            function place(px, py) {
+                const o = card.tipOwner
+                if (!o)
+                    return
+                const p = o.mapToItem(card, px, py)
+                x = Math.max(12, Math.min(card.width - width - 12, p.x + 10))
+                let ny = p.y + 22
+                if (ny + height > card.height - 10)
+                    ny = p.y - height - 10
+                y = Math.max(8, ny)
+            }
+
+            TextMetrics {
+                id: tipMetrics
+                font.family: Theme.font
+                font.pixelSize: 10 * Theme.fontScale
+                text: card.tipText
+            }
+            Text {
+                id: tipLabel
+                x: 13
+                y: 9
+                width: parent.width - 26
+                text: card.tipText
+                color: "#DDE1E8"
+                font.family: Theme.font
+                font.pixelSize: 10 * Theme.fontScale
+                wrapMode: Text.WordWrap
+                renderType: Text.NativeRendering
+            }
+        }
+    }
+
+    // Hover tooltip: fill a row or label with this and set its text.
+    component HoverTip: Item {
+        id: ht
+        property string text: ""
+        property Item host: null
+        anchors.fill: parent
+
+        function findHost() {
+            let p = ht.parent
+            while (p) {
+                if (p.objectName === "settingsTipHost")
+                    return p
+                p = p.parent
+            }
+            return null
+        }
+
+        HoverHandler { id: hh }
+        Timer {
+            interval: 400
+            running: hh.hovered && ht.text !== ""
+            onTriggered: {
+                ht.host = ht.findHost()
+                if (ht.host)
+                    ht.host.showTip(ht, ht.text, hh.point.position.x, hh.point.position.y)
+            }
+        }
+        Connections {
+            target: hh
+            function onHoveredChanged() {
+                if (!hh.hovered && ht.host)
+                    ht.host.hideTip(ht)
+            }
+        }
+        Component.onDestruction: if (host) host.hideTip(ht)
     }
 
     // Shared controls keep spacing and interaction consistent across tabs.
@@ -402,29 +451,44 @@ PanelWindow {
             x: 17
             y: 15
             width: parent.width - 34
-            spacing: 12
+            spacing: 10
 
-            Column {
-                width: parent.width
-                spacing: 4
-                Text {
-                    text: section.title
-                    color: Theme.text
-                    font.family: Theme.font
-                    font.pixelSize: 11 * Theme.fontScale
-                    font.weight: Font.DemiBold
-                    renderType: Text.NativeRendering
+            Item {
+                width: titleRow.implicitWidth
+                height: titleRow.implicitHeight
+                Row {
+                    id: titleRow
+                    spacing: 7
+                    Text {
+                        text: section.title
+                        color: Theme.text
+                        font.family: Theme.font
+                        font.pixelSize: 11 * Theme.fontScale
+                        font.weight: Font.DemiBold
+                        renderType: Text.NativeRendering
+                    }
+                    Rectangle {
+                        visible: section.subtitle !== ""
+                        width: 13
+                        height: 13
+                        radius: 7
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: "transparent"
+                        border.width: 1
+                        border.color: "#5A6270"
+                        antialiasing: true
+                        Text {
+                            anchors.centerIn: parent
+                            text: "i"
+                            color: "#8E97A4"
+                            font.family: Theme.font
+                            font.pixelSize: 8
+                            font.weight: Font.Bold
+                            renderType: Text.NativeRendering
+                        }
+                    }
                 }
-                Text {
-                    visible: section.subtitle !== ""
-                    text: section.subtitle
-                    color: Theme.textMuted
-                    font.family: Theme.font
-                    font.pixelSize: 9 * Theme.fontScale
-                    wrapMode: Text.WordWrap
-                    width: parent.width
-                    renderType: Text.NativeRendering
-                }
+                HoverTip { text: section.subtitle }
             }
 
             Column {
@@ -438,40 +502,27 @@ PanelWindow {
     component SwitchRow: Item {
         id: switchRow
         property string label: ""
+        // Shown as a tooltip.
         property string description: ""
         property bool checked: false
         signal toggled(bool value)
 
         width: parent ? parent.width : 500
-        implicitHeight: description === "" ? 42 : 54
+        implicitHeight: 40
         height: implicitHeight
 
-        Column {
+        Text {
             anchors.left: parent.left
             anchors.right: toggleSwitch.left
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 3
-            Text {
-                text: switchRow.label
-                color: "#E7EAF0"
-                font.family: Theme.font
-                font.pixelSize: 10 * Theme.fontScale
-                font.weight: Font.Medium
-                renderType: Text.NativeRendering
-                width: parent.width
-                elide: Text.ElideRight
-            }
-            Text {
-                visible: switchRow.description !== ""
-                text: switchRow.description
-                color: "#8E97A4"
-                font.family: Theme.font
-                font.pixelSize: 9 * Theme.fontScale
-                renderType: Text.NativeRendering
-                width: parent.width
-                elide: Text.ElideRight
-            }
+            text: switchRow.label
+            color: "#E7EAF0"
+            font.family: Theme.font
+            font.pixelSize: 10 * Theme.fontScale
+            font.weight: Font.Medium
+            renderType: Text.NativeRendering
+            elide: Text.ElideRight
         }
 
         Toggle {
@@ -481,6 +532,8 @@ PanelWindow {
             on: switchRow.checked
             onToggled: switchRow.toggled(value)
         }
+
+        HoverTip { text: switchRow.description }
     }
 
     component ChoiceRow: Item {
@@ -492,33 +545,21 @@ PanelWindow {
         signal selected(string value)
 
         width: parent ? parent.width : 500
-        implicitHeight: Math.max(54, options.length > 3 ? 70 : 56)
+        implicitHeight: 46
         height: implicitHeight
 
-        Column {
+        Text {
             anchors.left: parent.left
             anchors.right: choices.left
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 4
-            Text {
-                text: choiceRow.label
-                color: "#E7EAF0"
-                font.family: Theme.font
-                font.pixelSize: 10 * Theme.fontScale
-                font.weight: Font.Medium
-                renderType: Text.NativeRendering
-            }
-            Text {
-                visible: choiceRow.description !== ""
-                text: choiceRow.description
-                color: "#8E97A4"
-                font.family: Theme.font
-                font.pixelSize: 9 * Theme.fontScale
-                renderType: Text.NativeRendering
-                width: parent.width
-                wrapMode: Text.WordWrap
-            }
+            text: choiceRow.label
+            color: "#E7EAF0"
+            font.family: Theme.font
+            font.pixelSize: 10 * Theme.fontScale
+            font.weight: Font.Medium
+            renderType: Text.NativeRendering
+            elide: Text.ElideRight
         }
 
         Row {
@@ -560,6 +601,8 @@ PanelWindow {
                 }
             }
         }
+
+        HoverTip { text: choiceRow.description }
     }
 
     component SliderRow: Item {
@@ -574,7 +617,7 @@ PanelWindow {
         signal changed(real value)
 
         width: parent ? parent.width : 500
-        implicitHeight: 70
+        implicitHeight: 48
         height: implicitHeight
         readonly property real normalized: maximum > minimum
             ? Math.max(0, Math.min(1, (value - minimum) / (maximum - minimum))) : 0
@@ -582,7 +625,8 @@ PanelWindow {
         Column {
             anchors.left: parent.left
             anchors.right: parent.right
-            spacing: 7
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 9
 
             Item {
                 width: parent.width
@@ -607,15 +651,6 @@ PanelWindow {
                     renderType: Text.NativeRendering
                 }
             }
-            Text {
-                visible: sliderRow.description !== ""
-                text: sliderRow.description
-                color: "#8E97A4"
-                font.family: Theme.font
-                font.pixelSize: 9 * Theme.fontScale
-                renderType: Text.NativeRendering
-            }
-
             Rectangle {
                 id: sliderTrack
                 width: parent.width
@@ -655,6 +690,8 @@ PanelWindow {
                 }
             }
         }
+
+        HoverTip { text: sliderRow.description }
     }
 
     // A row of colour swatches plus a field for any "#RRGGBB" value.
@@ -684,17 +721,6 @@ PanelWindow {
                 font.weight: Font.Medium
                 renderType: Text.NativeRendering
             }
-            Text {
-                visible: swatchRow.description !== ""
-                text: swatchRow.description
-                color: "#8E97A4"
-                font.family: Theme.font
-                font.pixelSize: 9 * Theme.fontScale
-                width: parent.width
-                wrapMode: Text.WordWrap
-                renderType: Text.NativeRendering
-            }
-
             Flow {
                 width: parent.width
                 spacing: 9
@@ -766,6 +792,8 @@ PanelWindow {
                     hexInput.text = swatchRow.value
             }
         }
+
+        HoverTip { text: swatchRow.description }
     }
 
     // APPEARANCE ---------------------------------------------------------------
@@ -799,6 +827,20 @@ PanelWindow {
                     ]
                     value: BarState.barSize
                     onSelected: value => BarState.barSize = value
+                }
+            }
+
+            SectionCard {
+                title: "Glass blur"
+                subtitle: "The frosted-glass effect behind the pinned lyric and the dock."
+                SliderRow {
+                    label: "Blur strength"
+                    description: "Higher values blur the desktop more. Hyprland has a single blur setting, so this also changes the blur of other translucent windows."
+                    minimum: 0.1
+                    maximum: 1
+                    percent: true
+                    value: GlassData.blur
+                    onChanged: value => GlassData.blur = Math.round(value * 100) / 100
                 }
             }
 
@@ -927,6 +969,7 @@ PanelWindow {
                     description: "Pick a color or type any hex value such as #1B2A3A."
                     value: DockData.backgroundColor
                     colors: [
+                        { name: "Glass", value: "#0E0F13" },
                         { name: "Graphite", value: "#191A1F" },
                         { name: "Midnight", value: "#0F1B2D" },
                         { name: "Slate", value: "#2B3340" },
@@ -942,7 +985,7 @@ PanelWindow {
                     opacity: DockData.showBackground ? 1 : 0.4
                     label: "Background opacity"
                     description: "Lower values show more of the desktop through the dock."
-                    minimum: 0.2
+                    minimum: 0.05
                     maximum: 1
                     percent: true
                     value: DockData.backgroundOpacity
@@ -972,10 +1015,8 @@ PanelWindow {
             }
 
             SectionCard {
-                title: "Pinned apps"
-                subtitle: (DockData.slots.length === 1 ? "1 app is pinned. "
-                    : DockData.slots.length + " apps are pinned. ")
-                    + "Right-click an icon on the dock to move or unpin it. The + tile on the dock only shows while you have double-clicked the bar."
+                title: "Pinned apps  ·  " + DockData.slots.length
+                subtitle: "Right-click an icon on the dock to move or unpin it. The + tile on the dock only shows after you double-click the bar."
                 Rectangle {
                     width: parent.width
                     height: 42
@@ -1049,14 +1090,14 @@ PanelWindow {
                 }
                 Rectangle {
                     width: parent.width
-                    height: 68
+                    height: 48
                     radius: 12
                     color: "#15181D"
                     border.width: 1
                     border.color: "#18FFFFFF"
                     Column {
                         anchors.centerIn: parent
-                        spacing: 4
+                        spacing: 0
                         Text {
                             text: "Preview · 12:45  ·  23°  ·  CPU 8%"
                             color: Theme.text
@@ -1065,13 +1106,6 @@ PanelWindow {
                             font.weight: Font.Medium
                             renderType: Text.NativeRendering
                             font.hintingPreference: Font.PreferDefaultHinting
-                        }
-                        Text {
-                            text: "A little more clarity, at the size you prefer."
-                            color: Theme.textMuted
-                            font.family: Theme.font
-                            font.pixelSize: Math.max(9, Theme.fontSize - 3)
-                            renderType: Text.NativeRendering
                         }
                     }
                 }
@@ -1166,7 +1200,7 @@ PanelWindow {
 
             SectionCard {
                 title: "Full backup"
-                subtitle: "One file with everything: bar and dock settings, pinned apps, notes, reminders, feeds, VPN profiles, network usage, monitor layouts, and your Scheduler projects, tasks and schedule."
+                subtitle: "One file with everything: bar and dock settings, pinned apps, notes, reminders, feeds, VPN profiles, network usage, monitor layouts and your Scheduler projects, tasks and schedule. The file is readable by you only because it includes your VPN secrets, so keep it somewhere safe. To restore after a reinstall, open these settings, go to Backup and choose Restore from file. What is on the machine is saved as a pre-restore file first, so a restore can be undone."
 
                 Row {
                     spacing: 6
@@ -1218,26 +1252,11 @@ PanelWindow {
                     wrapMode: Text.WordWrap
                     renderType: Text.NativeRendering
                 }
-
-                Text {
-                    width: parent.width
-                    text: "The file is readable by you only, because it includes your VPN secrets. Keep it somewhere safe."
-                    color: Theme.alpha(Theme.textMuted, 0.85)
-                    font.family: Theme.font
-                    font.pixelSize: 9 * Theme.fontScale
-                    wrapMode: Text.WordWrap
-                    renderType: Text.NativeRendering
-                }
-            }
-
-            SectionCard {
-                title: "Reinstalling?"
-                subtitle: "Install the bar, open its settings (double-click the bar, then the gear), go to Backup, choose Restore from file and pick your backup. The bar reloads with every setting, pinned app, note, reminder, feed, VPN profile and Scheduler project back in place. Before restoring, what is on the machine is saved as a pre-restore file, so a restore can be undone."
             }
 
             SectionCard {
                 title: "Backup folder"
-                subtitle: "Where new backups are saved."
+                subtitle: ""
 
                 Rectangle {
                     width: parent.width
@@ -1289,10 +1308,8 @@ PanelWindow {
             }
 
             SectionCard {
-                title: BackupData.backups.length > 0 ? "Recent backups" : "No backups in this folder yet"
-                subtitle: BackupData.backups.length > 0
-                    ? "Restoring replaces the bar's current settings and data with the ones in the file."
-                    : "Use Back up now, or restore a file from somewhere else with Restore from file."
+                title: BackupData.backups.length > 0 ? "Recent backups" : "No backups yet"
+                subtitle: "Restoring replaces the bar's current settings and data with the ones in the file."
 
                 Repeater {
                     model: BackupData.backups.slice(0, 6)

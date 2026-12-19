@@ -46,6 +46,13 @@ ShellRoot {
         EqualizerOverlay {}
     }
 
+    // The pinned one-line lyric. A tiny overlay surface on every screen,
+    // shown while the pin in the media popup's lyric header is active.
+    Variants {
+        model: Quickshell.screens
+        LyricPinWindow {}
+    }
+
     // A reminder that has come due slides away from the bar edge, on every
     // screen, until it is dismissed or snoozed.
     Variants {
