@@ -2,7 +2,11 @@
 
 import Quickshell
 import Quickshell.Io
-import "widgets"
+import "bar"
+import "dock"
+import "popups/media"
+import "popups/reminders"
+import "popups/scheduler"
 
 ShellRoot {
     // Global media keys. Saved files played in the popup run in the shell's

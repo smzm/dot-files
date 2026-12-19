@@ -1,0 +1,463 @@
+pragma Singleton
+import Quickshell
+import Quickshell.Io
+import QtQuick
+
+// Live view of the Scheduler app's own state file. The card never copies or
+// owns the data: reads come straight from state.json and every edit goes
+// through scripts/scheduler-ctl.py, which keeps the app's backup/timestamp
+// contract intact. External edits by the Scheduler app appear here at once.
+Singleton {
+    id: root
+
+    readonly property string configRoot: {
+        const configHome = Quickshell.env("XDG_CONFIG_HOME")
+        if (configHome && configHome.length > 0)
+            return configHome
+        return Quickshell.env("HOME") + "/.config"
+    }
+    // Shell-only settings (custom data / backup folder). They live in the
+    // config folder and never move, so the shell can always find them.
+    readonly property string settingsPath: {
+        const override = Quickshell.env("SCHEDULER_SHELL_SETTINGS")
+        if (override && override.length > 0)
+            return override
+        return configRoot + "/Scheduler/shell-settings.json"
+    }
+    readonly property string defaultDataRoot: {
+        const override = Quickshell.env("SCHEDULER_DATA_DIR")
+        if (override && override.length > 0)
+            return override + "/data"
+        return configRoot + "/Scheduler/data"
+    }
+    // Chosen in Settings; empty means the default folder.
+    property string customDataDir: ""
+    readonly property string dataRoot: customDataDir !== "" ? customDataDir : defaultDataRoot
+    readonly property string statePath: dataRoot + "/state.json"
+    readonly property string script: Quickshell.shellPath("popups/scheduler/scripts/scheduler-ctl.py")
+
+    property var state: ({})
+    property var projects: []
+    property var sched: ({})
+    // Sleep hours as stored in state.json (shared with the Scheduler app):
+    // on, start and end hour, and `open` = the folded block is expanded.
+    property var sleep: ({ on: true, start: 0, end: 7, open: false })
+    property bool loaded: false
+    property string error: ""
+    property string actionError: ""
+    property bool busy: false
+    property int revision: 0
+    property string lastRaw: ""
+
+    function resetState() {
+        state = ({})
+        projects = []
+        sched = ({})
+        sleep = ({ on: true, start: 0, end: 7, open: false })
+        lastRaw = ""
+    }
+
+    function consumeSettings(raw) {
+        let dir = ""
+        try {
+            const parsed = JSON.parse(raw || "{}")
+            if (parsed && typeof parsed.dataDir === "string")
+                dir = parsed.dataDir
+        } catch (e) {
+            dir = ""
+        }
+        if (dir !== customDataDir)
+            customDataDir = dir
+    }
+
+    function consume(raw) {
+        if (!raw || raw.trim() === "") {
+            loaded = true
+            return
+        }
+        // reload() emits both loaded and textChanged for one change; parse
+        // the same snapshot only once.
+        if (raw === lastRaw && loaded)
+            return
+        let record
+        try {
+            record = JSON.parse(raw)
+        } catch (e) {
+            // A non-atomic edit can be caught mid-write. Keep the last good
+            // view rather than flashing an empty card.
+            console.warn("SchedulerData: could not parse state.json:", e)
+            lastRaw = raw
+            if (!loaded) {
+                loaded = true
+                error = "Scheduler data could not be read"
+            }
+            return
+        }
+        let st = null
+        if (record && typeof record === "object") {
+            if (record.state && typeof record.state === "object")
+                st = record.state
+            else if (Array.isArray(record.projects))
+                st = record
+        }
+        if (!st) {
+            loaded = true
+            error = "Scheduler data has an unexpected format"
+            return
+        }
+        state = st
+        projects = Array.isArray(st.projects) ? st.projects : []
+        sched = st.sched && typeof st.sched === "object" ? st.sched : ({})
+        const sl = st.sleep && typeof st.sleep === "object" ? st.sleep : ({})
+        const nextSleep = {
+            on: sl.on !== false,
+            start: typeof sl.start === "number" ? sl.start : 0,
+            end: typeof sl.end === "number" ? sl.end : 7,
+            open: sl.open === true
+        }
+        // Only replace the object when a value really changed. The timeline
+        // rebuilds its sleep rows from this object, so a reload that merely
+        // confirms what is already shown (the common case right after a fold
+        // toggle) must not disturb them mid-animation.
+        if (nextSleep.on !== sleep.on || nextSleep.start !== sleep.start
+                || nextSleep.end !== sleep.end || nextSleep.open !== sleep.open)
+            sleep = nextSleep
+        lastRaw = raw
+        loaded = true
+        error = ""
+        revision++
+    }
+
+    function refresh() {
+        file.reload()
+    }
+
+    // ---- actions: one serialized writer, then reload the live file ----
+
+    property var queue: []
+
+    function call(args, callback) {
+        queue = queue.concat([{ args: args, callback: callback || null }])
+        runNext()
+    }
+
+    function runNext() {
+        if (ctl.running || queue.length === 0)
+            return
+        const job = queue[0]
+        queue = queue.slice(1)
+        ctl.job = job
+        ctl.command = ["python3", script].concat(job.args)
+        busy = true
+        ctl.running = true
+    }
+
+    function finishAction(item) {
+        actionError = ""
+        if (!item || item.ok !== true) {
+            actionError = item && item.error ? String(item.error) : "Scheduler action failed"
+            console.warn("SchedulerData:", actionError)
+            return false
+        }
+        return true
+    }
+
+    function createProject(name, desc, color, callback) {
+        call(["create-project", name, desc || "", color || "#5e6ad2"], result => {
+            const ok = finishAction(result)
+            if (ok && result.project) {
+                // Make the new project visible at once; the watched file
+                // reload confirms it a beat later.
+                let exists = false
+                for (let i = 0; i < projects.length; i++)
+                    if (projects[i] && projects[i].id === result.id)
+                        exists = true
+                if (!exists)
+                    projects = projects.concat([result.project])
+            }
+            if (callback)
+                callback(ok ? result.id : "")
+        })
+    }
+
+    function cycleTask(taskId) {
+        call(["cycle-task", taskId], result => finishAction(result))
+    }
+
+    function addTask(projectId, moduleId, name, desc, duration, callback) {
+        call(["add-task", projectId, moduleId || "", name, desc || "", String(duration || 60)], result => {
+            const id = finishAction(result) ? result.id : ""
+            if (callback)
+                callback(id)
+        })
+    }
+
+    function addModule(projectId, parentId, name, desc, color, callback) {
+        call(["add-module", projectId, parentId || "", name, desc || "", color || ""], result => {
+            const id = finishAction(result) ? result.id : ""
+            if (callback)
+                callback(id)
+        })
+    }
+
+    // ---- item actions ----
+    // Targets are "kind:id" strings ("task:abc", "module:def", "project:ghi").
+    // Removal always goes through bulk-remove / remove-project, so one
+    // selection is one read and one atomic write. Callers are responsible
+    // for asking first: nothing here confirms anything.
+
+    function target(kind, id) { return kind + ":" + id }
+
+    function removeItems(targets, callback) {
+        actionError = ""
+        if (!targets || targets.length === 0) {
+            if (callback)
+                callback(false)
+            return
+        }
+        call(["bulk-remove"].concat(targets), result => {
+            const ok = finishAction(result)
+            if (ok && result.skipped && result.skipped.length > 0)
+                actionError = result.skipped.length + (result.skipped.length === 1
+                    ? " item was skipped (frozen or already gone)"
+                    : " items were skipped (frozen or already gone)")
+            if (callback)
+                callback(ok)
+        })
+    }
+
+    function removeProject(projectId, callback) {
+        actionError = ""
+        call(["remove-project", projectId], result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok)
+        })
+    }
+
+    function setStatus(kind, id, status, callback) {
+        actionError = ""
+        call(["set-status", kind, id, status], result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok)
+        })
+    }
+
+    function bulkSetStatus(status, targets, callback) {
+        actionError = ""
+        if (!targets || targets.length === 0) {
+            if (callback)
+                callback(false)
+            return
+        }
+        call(["bulk-set-status", status].concat(targets), result => {
+            const ok = finishAction(result)
+            if (ok && result.skipped && result.skipped.length > 0)
+                actionError = result.skipped.length + (result.skipped.length === 1
+                    ? " item was skipped (frozen or already gone)"
+                    : " items were skipped (frozen or already gone)")
+            if (callback)
+                callback(ok)
+        })
+    }
+
+    // Edit name and description (and, for a task, its duration in minutes).
+    function updateItem(kind, id, name, desc, duration, callback) {
+        actionError = ""
+        const args = ["update-item", kind, id, name, desc || ""]
+        if (kind === "task" && duration > 0)
+            args.push(String(duration))
+        call(args, result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok)
+        })
+    }
+
+    // ---- settings ----
+    // These return the script's JSON result to `callback` ({ ok, error, ... });
+    // errors are shown by the Settings page itself, not in actionError.
+
+    function request(args, callback) {
+        call(args, result => {
+            if (callback)
+                callback(result && typeof result === "object"
+                    ? result : { ok: false, error: "Scheduler helper did not answer" })
+        })
+    }
+
+    function getSettings(callback) { request(["get-settings"], callback) }
+    function setDataDir(path, mode, callback) { request(["set-data-dir", path || "", mode || "use"], callback) }
+
+    function setSleep(on, start, end, callback) {
+        // Show the change at once; the file watcher confirms it a beat later.
+        sleep = { on: on, start: start, end: end, open: sleep.open }
+        request(["set-sleep", on ? "1" : "0", String(start), String(end)], callback)
+    }
+
+    // Folds or unfolds the sleep rows on the timeline. `open` is the same flag
+    // the Scheduler app uses, so both always agree.
+    function setSleepOpen(open, callback) {
+        sleep = { on: sleep.on, start: sleep.start, end: sleep.end, open: open }
+        request(["set-sleep-open", open ? "1" : "0"], callback)
+    }
+
+    // ---- timeline ----
+
+    // Adds a block for a task, module or project to a day. `day` is
+    // YYYY-MM-DD, `start` minutes since midnight. The callback gets the
+    // helper's result ({ ok, id, start, dur, moved } or { ok: false, error }).
+    function scheduleItem(day, kind, ref, start, dur, callback) {
+        actionError = ""
+        call(["schedule-item", day, kind, ref, String(Math.round(start)), String(Math.round(dur))], result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok ? result : { ok: false, error: actionError })
+        })
+    }
+
+    // Re-times and/or moves one block of the timeline. `fromDay` and `toDay`
+    // are YYYY-MM-DD, `start` minutes since midnight. The callback gets the
+    // helper's result ({ ok, id, day, start, dur } or { ok: false, error }).
+    function moveBlock(fromDay, blockId, toDay, start, dur, callback) {
+        actionError = ""
+        call(["move-block", fromDay, blockId, toDay, String(Math.round(start)), String(Math.round(dur))], result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok ? result : { ok: false, error: actionError })
+        })
+    }
+
+    // Takes one block off the timeline. The task, module or project stays.
+    function removeBlock(day, blockId, callback) {
+        actionError = ""
+        call(["remove-block", day, blockId], result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok)
+        })
+    }
+
+    // Turns the start and finish notifications of one block on or off. The
+    // callback gets true when the helper accepted it.
+    function setBlockNotify(day, blockId, on, callback) {
+        actionError = ""
+        call(["set-block-notify", day, blockId, on ? "1" : "0"], result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok)
+        })
+    }
+
+    // Takes every block off one day. The tasks, modules and projects stay.
+    // The callback gets the helper's result ({ ok, removed } or
+    // { ok: false, error }).
+    function clearDay(day, callback) {
+        actionError = ""
+        call(["clear-day", day], result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok ? result : { ok: false, error: actionError })
+        })
+    }
+
+    // Native chooser (zenity/kdialog/yad via the helper). Kept off the action
+    // queue because it waits for the person.
+    property bool picking: false
+
+    function pick(kind, callback) {
+        if (picker.running)
+            return
+        picker.callback = callback || null
+        picker.command = ["python3", script, kind === "folder" ? "pick-folder" : "pick-file"]
+        picking = true
+        picker.running = true
+    }
+
+    Process {
+        id: picker
+        property var callback: null
+
+        stdout: StdioCollector {
+            id: pickOutput
+            onStreamFinished: {
+                let parsed = null
+                try {
+                    parsed = JSON.parse(text)
+                } catch (e) {
+                    parsed = { ok: false, error: "No answer from the file chooser" }
+                }
+                const cb = picker.callback
+                picker.callback = null
+                root.picking = false
+                if (cb)
+                    cb(parsed)
+            }
+        }
+        onExited: root.picking = false
+    }
+
+    FileView {
+        id: settingsFile
+        path: root.settingsPath
+        watchChanges: true
+        printErrors: false
+
+        onLoaded: root.consumeSettings(settingsFile.text())
+        onFileChanged: settingsFile.reload()
+        onLoadFailed: root.customDataDir = ""
+    }
+
+    FileView {
+        id: file
+        path: root.statePath
+        watchChanges: true
+        printErrors: false
+
+        onLoaded: root.consume(file.text())
+        onTextChanged: root.consume(file.text())
+        onFileChanged: file.reload()
+        onLoadFailed: error => {
+            if (error === FileViewError.FileNotFound) {
+                root.resetState()
+                root.loaded = true
+                root.error = ""
+            } else {
+                root.loaded = true
+                root.error = "Could not read Scheduler data"
+            }
+        }
+    }
+
+    Process {
+        id: ctl
+        property var job: null
+
+        stdout: StdioCollector {
+            id: output
+            onStreamFinished: {
+                const job = ctl.job
+                if (!job)
+                    return
+                let parsed = null
+                try {
+                    parsed = JSON.parse(text)
+                } catch (e) {
+                    parsed = null
+                }
+                if (job.callback)
+                    job.callback(parsed)
+            }
+        }
+
+        onExited: {
+            ctl.job = null
+            root.refresh()
+            Qt.callLater(() => {
+                root.runNext()
+                root.busy = ctl.running || root.queue.length > 0
+            })
+        }
+    }
+}
