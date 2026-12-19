@@ -138,7 +138,7 @@ Rectangle {
                             ? (root.dark && root.accent ? "#E4F1FF" : Theme.text)
                             : tap.containsMouse ? Theme.text : Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                         font.weight: seg.on ? Font.DemiBold : Font.Normal
                         Behavior on color { ColorAnimation { duration: 160 } }
                     }

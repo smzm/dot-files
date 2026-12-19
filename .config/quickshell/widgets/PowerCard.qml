@@ -98,7 +98,7 @@ Rectangle {
         leftPadding: 4
         color: Theme.textMuted
         font.family: Theme.font
-        font.pixelSize: 10
+        font.pixelSize: 10 * Theme.fontScale
         font.weight: Font.DemiBold
         font.letterSpacing: 0.9
     }
@@ -187,7 +187,7 @@ Rectangle {
             text: row.label
             color: Theme.text
             font.family: Theme.font
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
             font.weight: Font.Medium
             elide: Text.ElideRight
         }
@@ -245,7 +245,7 @@ Rectangle {
                 text: pill.text
                 color: pill.neutral ? Theme.text : pill.tone
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
                 font.weight: Font.Medium
             }
         }
@@ -346,7 +346,7 @@ Rectangle {
                     text: tile.label
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 12
+                    font.pixelSize: 12 * Theme.fontScale
                     font.weight: Font.DemiBold
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
@@ -359,7 +359,7 @@ Rectangle {
                     text: "Confirm"
                     color: tile.tint
                     font.family: Theme.font
-                    font.pixelSize: 12
+                    font.pixelSize: 12 * Theme.fontScale
                     font.weight: Font.DemiBold
                     horizontalAlignment: Text.AlignHCenter
                     opacity: tile.swap
@@ -586,7 +586,7 @@ Rectangle {
                     text: "Power"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 16
+                    font.pixelSize: 16 * Theme.fontScale
                     font.weight: Font.DemiBold
                     horizontalAlignment: Text.AlignHCenter
                 }
@@ -596,7 +596,7 @@ Rectangle {
                     text: PowerData.host || "This machine"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
                 }
@@ -756,7 +756,7 @@ Rectangle {
                     text: PowerData.error
                     color: Theme.holiday
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
                 }
@@ -780,7 +780,7 @@ Rectangle {
                         text: "Tap twice to confirm. Lock and Sleep run right away."
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
 
@@ -796,7 +796,7 @@ Rectangle {
                         text: card.hintText
                         color: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         lineHeight: 1.2
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
@@ -904,7 +904,7 @@ Rectangle {
                     text: PowerData.warning
                     color: Theme.warning
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     lineHeight: 1.25
                     wrapMode: Text.WordWrap
                 }
@@ -915,7 +915,7 @@ Rectangle {
                     text: PowerData.error
                     color: Theme.holiday
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                     wrapMode: Text.WordWrap
                 }
             }

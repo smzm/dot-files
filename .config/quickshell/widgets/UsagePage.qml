@@ -26,7 +26,7 @@ Item {
     component Label: Text {
         color: Theme.textMuted
         font.family: Theme.font
-        font.pixelSize: 11
+        font.pixelSize: 11 * Theme.fontScale
     }
 
     component Field: Item {
@@ -51,7 +51,7 @@ Item {
                 verticalAlignment: TextInput.AlignVCenter
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: 12 * Theme.fontScale
                 validator: RegularExpressionValidator { regularExpression: /\d{0,5}(\.\d{0,2})?/ }
                 onAccepted: {
                     if (text !== "")
@@ -182,7 +182,7 @@ Item {
                     value: ring.pct
                     duration: 0
                     format: v => page.ready ? Math.round(v) + "%" : "…"
-                    font.pixelSize: 26
+                    font.pixelSize: 26 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
                 Label {
@@ -207,7 +207,7 @@ Item {
                 width: parent.width
                 value: page.ready ? page.d.today[0] + page.d.today[1] : 0
                 format: v => page.ready ? UsageData.size(v) : "…"
-                font.pixelSize: 22
+                font.pixelSize: 22 * Theme.fontScale
                 font.weight: Font.DemiBold
             }
         }
@@ -244,7 +244,7 @@ Item {
                     value: page.ready ? page.d.speed[lane.index] : 0
                     format: UsageData.rate
                     duration: 500
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                     color: lane.b
                 }
                 Sparkline {
@@ -382,7 +382,7 @@ Item {
                             Label {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 anchors.bottom: parent.bottom
-                                font.pixelSize: 10
+                                font.pixelSize: 10 * Theme.fontScale
                                 text: day.v.label
                                 color: day.lit ? Theme.text : Theme.textMuted
                                 Behavior on color { ColorAnimation { duration: 160 } }
@@ -444,7 +444,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Limits"
                 color: Theme.text
-                font.pixelSize: 13
+                font.pixelSize: 13 * Theme.fontScale
                 font.weight: Font.DemiBold
             }
         }
@@ -582,7 +582,7 @@ Item {
             y: 72
             text: "Reset the package?"
             color: Theme.text
-            font.pixelSize: 13
+            font.pixelSize: 13 * Theme.fontScale
             font.weight: Font.DemiBold
         }
         Label {

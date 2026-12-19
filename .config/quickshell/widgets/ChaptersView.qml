@@ -88,7 +88,7 @@ Item {
                 text: MediaData.fmtTime(row.modelData.start)
                 color: row.current ? Theme.accent : Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
             }
 
             Text {
@@ -104,7 +104,7 @@ Item {
                 maximumLineCount: 2
                 elide: Text.ElideRight
                 font.family: MediaData.fontFor(text)
-                font.pixelSize: 13
+                font.pixelSize: 13 * Theme.fontScale
                 font.weight: row.current ? Font.DemiBold : Font.Normal
             }
 

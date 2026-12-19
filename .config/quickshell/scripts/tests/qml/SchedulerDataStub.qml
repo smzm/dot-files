@@ -38,10 +38,6 @@ QtObject {
     function clearDay(day, cb) { calls = calls.concat([{ name: "clearDay", args: [day] }]); if (cb) cb({ ok: nextOk, removed: 1 }) }
     function getSettings(cb) { if (cb) cb({ ok: true }) }
     function setDataDir() {}
-    function setBackupDir() {}
-    function backupNow() {}
-    function listBackups() {}
-    function restoreBackup() {}
     function pick() {}
     function reset(projects, sched) { calls = []; actionError = ""; nextOk = true; root.sched = sched || ({}); root.sleep = { on: false, start: 0, end: 7, open: false }; root.projects = projects }
 }

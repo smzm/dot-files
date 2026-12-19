@@ -227,7 +227,7 @@ Rectangle {
                     text: Math.round(gauge.shown) + "%"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 23
+                    font.pixelSize: 23 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
 
@@ -236,7 +236,7 @@ Rectangle {
                     text: gauge.caption
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 9
+                    font.pixelSize: 9 * Theme.fontScale
                     font.letterSpacing: 1
                 }
             }
@@ -262,7 +262,7 @@ Rectangle {
                 text: card.fmtTemp(gauge.temp)
                 color: card.tempColor(gauge.temp, gauge.level)
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
 
                 Behavior on color {
                     ColorAnimation { duration: 400; easing.type: Easing.OutCubic }
@@ -275,7 +275,7 @@ Rectangle {
                 text: "· " + gauge.detail
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
             }
         }
     }
@@ -304,7 +304,7 @@ Rectangle {
             text: section.label
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
         }
 
         Text {
@@ -312,7 +312,7 @@ Rectangle {
             text: section.value
             color: Theme.text
             font.family: Theme.font
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
         }
     }
 
@@ -422,7 +422,7 @@ Rectangle {
                         text: "LIVE"
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 9
+                        font.pixelSize: 9 * Theme.fontScale
                         font.letterSpacing: 1
                         font.weight: Font.DemiBold
                     }
@@ -444,7 +444,7 @@ Rectangle {
                     text: "System"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 14
+                    font.pixelSize: 14 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
 
@@ -455,7 +455,7 @@ Rectangle {
                             + (card.gpuName() !== "" ? " · " + card.gpuName() : "")
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                     elide: Text.ElideRight
                 }
             }
@@ -518,7 +518,7 @@ Rectangle {
                     text: "Swap"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                 }
 
                 Text {
@@ -526,7 +526,7 @@ Rectangle {
                     text: card.fmtBytes(card.mem.swapUsed) + " / " + card.fmtBytes(card.mem.swapTotal)
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                 }
             }
         }
@@ -562,7 +562,7 @@ Rectangle {
                         text: "R " + card.fmtRate(SystemData.diskIO.read)
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                     }
 
                     Text {
@@ -570,7 +570,7 @@ Rectangle {
                         text: "W " + card.fmtRate(SystemData.diskIO.write)
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                     }
                 }
 
@@ -580,7 +580,7 @@ Rectangle {
                     text: card.fmtTemp(SystemData.diskTemp)
                     color: card.tempColor(SystemData.diskTemp, SystemData.diskLevel)
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
 
                     Behavior on color {
                         ColorAnimation { duration: 400; easing.type: Easing.OutCubic }
@@ -609,7 +609,7 @@ Rectangle {
                         ? " · fan " + Math.round(SystemData.fan) + " rpm" : "")
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
             }
 
             Text {
@@ -619,7 +619,7 @@ Rectangle {
                     + SystemData.processes + " tasks"
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
             }
         }
     }

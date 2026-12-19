@@ -64,11 +64,24 @@ def main():
         theme = theme.replace("pragma Singleton\nimport Quickshell\nimport QtQuick\n\nSingleton {",
                               "pragma Singleton\nimport QtQuick\n\nQtObject {")
         (work / "Theme.qml").write_text(theme)
+        # Theme now reads the bar's persisted appearance preferences. Keep a
+        # tiny deterministic singleton in this isolated test harness so the
+        # real Theme.qml can still be exercised without Quickshell's FileView.
+        (work / "BarState.qml").write_text(
+            "pragma Singleton\nimport QtQuick\nQtObject {\n"
+            " property string fontFamily: \"JetBrainsMono Nerd Font\"\n"
+            " property int fontSize: 13\n"
+            " property string accentPreset: \"blue\"\n"
+            " property real backgroundOpacity: 0.0\n"
+            " property string barSize: \"standard\"\n"
+            "}\n"
+        )
         shutil.copy(HERE / "SchedulerDataStub.qml", work / "SchedulerData.qml")
         shutil.copy(HERE / "CityStoreStub.qml", work / "CityStore.qml")
         (work / "FeedData.qml").write_text(feed_data_stub((SHELL / "FeedData.qml").read_text()))
         (work / "qmldir").write_text(
             "singleton Theme 1.0 Theme.qml\n"
+            "singleton BarState 1.0 BarState.qml\n"
             "singleton SchedulerData 1.0 SchedulerData.qml\n"
             "singleton CityStore 1.0 CityStore.qml\n"
             "singleton FeedData 1.0 FeedData.qml\n"

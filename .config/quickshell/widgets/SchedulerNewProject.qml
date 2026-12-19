@@ -63,7 +63,7 @@ Item {
                 text: "Set up a workspace for modules and tasks. It is saved straight into Scheduler."
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 wrapMode: Text.WordWrap
                 lineHeight: 1.25
             }
@@ -109,7 +109,7 @@ Item {
                         text: nameInput.text.trim() !== "" ? nameInput.text.trim() : "Project name"
                         color: nameInput.text.trim() !== "" ? Theme.text : Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 13
+                        font.pixelSize: 13 * Theme.fontScale
                         font.weight: Font.DemiBold
                         elide: Text.ElideRight
                     }
@@ -120,7 +120,7 @@ Item {
                         text: descInput.text.trim() !== "" ? descInput.text.trim() : "Your project description"
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         elide: Text.ElideRight
                     }
                     Rectangle {
@@ -143,7 +143,7 @@ Item {
                     text: "NAME"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     font.weight: Font.DemiBold
                     font.letterSpacing: 1.0
                 }
@@ -167,7 +167,7 @@ Item {
                         selectionColor: Theme.accent
                         selectedTextColor: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                         maximumLength: 120
                         selectByMouse: true
                         clip: true
@@ -185,7 +185,7 @@ Item {
                         text: "e.g. Website relaunch"
                         color: Theme.alpha(Theme.textMuted, 0.7)
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                     }
                 }
             }
@@ -201,7 +201,7 @@ Item {
                     text: "DESCRIPTION"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     font.weight: Font.DemiBold
                     font.letterSpacing: 1.0
                 }
@@ -225,7 +225,7 @@ Item {
                         selectionColor: Theme.accent
                         selectedTextColor: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                         maximumLength: 400
                         selectByMouse: true
                         clip: true
@@ -243,7 +243,7 @@ Item {
                         text: "Optional — a short note about this project"
                         color: Theme.alpha(Theme.textMuted, 0.7)
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                     }
                 }
             }
@@ -259,7 +259,7 @@ Item {
                     text: "COLOR"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     font.weight: Font.DemiBold
                     font.letterSpacing: 1.0
                 }
@@ -325,7 +325,7 @@ Item {
                 visible: text !== ""
                 color: Theme.critical
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 elide: Text.ElideRight
                 verticalAlignment: Text.AlignVCenter
             }
@@ -355,7 +355,7 @@ Item {
                 text: "Cancel"
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: 12 * Theme.fontScale
                 font.weight: Font.DemiBold
             }
             MouseArea {
@@ -397,7 +397,7 @@ Item {
                     text: root.submitting ? "Creating…" : "Create project"
                     color: "#FFFFFF"
                     font.family: Theme.font
-                    font.pixelSize: 12
+                    font.pixelSize: 12 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
             }

@@ -98,7 +98,7 @@ Rectangle {
             color: root.arming ? Theme.critical
                 : (root.primary ? "white" : (root.danger ? Theme.critical : Theme.text))
             font.family: Theme.font
-            font.pixelSize: 10
+            font.pixelSize: 10 * Theme.fontScale
             font.weight: Font.DemiBold
         }
     }

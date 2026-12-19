@@ -53,8 +53,8 @@ Rectangle {
         anchors.fill: parent
         anchors.leftMargin: badge.shown ? -3 : 0
         anchors.rightMargin: badge.shown ? 3 : 0
-        anchors.topMargin: badge.shown ? -2 : 0
-        anchors.bottomMargin: badge.shown ? 2 : 0
+        anchors.topMargin: badge.shown ? (BarState.bottomDocked ? 2 : -2) : 0
+        anchors.bottomMargin: badge.shown ? (BarState.bottomDocked ? -2 : 2) : 0
         Behavior on anchors.leftMargin { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
         Behavior on anchors.rightMargin { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
         Behavior on anchors.topMargin { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
@@ -87,9 +87,8 @@ Rectangle {
         NumberAnimation { target: glyphs; property: "opacity"; to: 1; duration: 450; easing.type: Easing.InOutSine }
     }
 
-    // Flag of the exit country: a proper little flag, bottom right, on a ring
-    // of the bar colour so it stays distinct from the shield. The shield
-    // makes room for it by stepping up and to the left.
+    // Flag of the exit country: a proper little flag at the outer-right
+    // corner. It moves to the upper side when the bar is bottom-docked.
     Item {
         id: badge
         readonly property string cc: {
@@ -100,7 +99,7 @@ Rectangle {
         // Small on purpose: it is a hint of the country, not a second icon.
         width: 14; height: 10.5
         x: parent.width - width - 3
-        y: parent.height - height - 3
+        y: BarState.bottomDocked ? 3 : parent.height - height - 3
         opacity: shown ? 1 : 0
         scale: shown ? 1 : 0.2
         visible: opacity > 0.01
@@ -144,16 +143,16 @@ Rectangle {
             anchors.centerIn: parent
             visible: badgeImg.status === Image.Error && VpnData.emojiFont
             text: VpnData.flag(badge.cc)
-            font.pixelSize: 8
+            font.pixelSize: 8 * Theme.fontScale
             renderType: Text.NativeRendering
         }
     }
 
-    // A small pin, top right, while the card is pinned open.
+    // A small pin at the outer-right corner while the card is pinned open.
     Rectangle {
         id: pinBadge
         x: parent.width - width + 2
-        y: -2
+        y: BarState.bottomDocked ? parent.height - height + 2 : -2
         width: 14; height: 14; radius: 7
         antialiasing: true
         color: Theme.bg

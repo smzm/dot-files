@@ -90,7 +90,7 @@ Rectangle {
             text: "Download folder"
             color: Theme.text
             font.family: Theme.font
-            font.pixelSize: 15
+            font.pixelSize: 15 * Theme.fontScale
             font.weight: Font.DemiBold
         }
     }
@@ -127,7 +127,7 @@ Rectangle {
                 selectByMouse: true
                 clip: true
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: 12 * Theme.fontScale
                 onTextEdited: MediaData.dirError = ""
                 onAccepted: root.browse(text)
                 Keys.onEscapePressed: focus = false
@@ -143,7 +143,7 @@ Rectangle {
             : "Audio and Video folders are created inside."
         color: MediaData.dirError !== "" ? Theme.holiday : Theme.textMuted
         font.family: Theme.font
-        font.pixelSize: 10
+        font.pixelSize: 10 * Theme.fontScale
     }
 
     // ---- subfolders ----
@@ -171,7 +171,7 @@ Rectangle {
             text: root.missing ? "New folder, will be created" : "No subfolders"
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
         }
     }
 

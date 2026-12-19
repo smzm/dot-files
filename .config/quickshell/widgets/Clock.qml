@@ -10,6 +10,8 @@ import ".."
 Item {
     id: root
 
+    property bool enabledOnBar: true
+
     SystemClock { id: clock; precision: SystemClock.Minutes }
 
     readonly property alias dateHovered: dateHover.hovered
@@ -31,8 +33,9 @@ Item {
 
     readonly property int sidePadding: 8
 
-    width: row.implicitWidth
+    width: enabledOnBar ? row.implicitWidth : 0
     height: Theme.barHeight
+    visible: enabledOnBar
 
     Row {
         id: row

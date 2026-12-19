@@ -4,8 +4,8 @@ import QtQuick
 import ".."
 
 // Hosts the scheduler's notification card. One per screen, like the reminder
-// toast, but placed straight under this screen's scheduler icon: the card
-// grows out of the icon and goes back into it.
+// toast, placed against this screen's scheduler icon so the card grows away
+// from the bar and returns into the icon from either dock edge.
 //
 // The window never changes size or place while a card is open. Only the card
 // inside it animates; everything else in the window is excluded from input
@@ -18,9 +18,12 @@ PanelWindow {
     // The scheduler button of this screen's bar (see BarState).
     readonly property var button: BarState.schedulerFor(modelData.name)
     readonly property real windowWidth: 392
-    // Centre of the icon on the screen, and the line just under it.
+    // Centre of the icon and the bar-local edge from which the card grows.
     readonly property real iconX: button ? button.x + button.width / 2 : modelData.width / 2
-    readonly property real iconBottom: button ? button.y + button.height : 32
+    readonly property real iconTop: button ? button.y : 6
+    readonly property real iconBottom: button ? button.y + button.height : Theme.barHeight - 6
+    readonly property real edgeMargin: BarState.bottomDocked
+        ? Theme.barHeight - iconTop + 2 : iconBottom + 2
 
     // Keep the window on the screen; the card follows the icon inside it.
     readonly property real windowX: Math.max(0, Math.min(modelData.width - windowWidth,
@@ -28,21 +31,23 @@ PanelWindow {
 
     screen: modelData
     anchors {
-        top: true
+        top: !BarState.bottomDocked
+        bottom: BarState.bottomDocked
         left: true
     }
     margins {
-        top: Math.round(iconBottom) + 2
+        top: BarState.bottomDocked ? 0 : Math.round(edgeMargin)
+        bottom: BarState.bottomDocked ? Math.round(edgeMargin) : 0
         left: windowX
     }
     implicitWidth: windowWidth
-    // Tall enough for the longest card (two-line title) resting below its
-    // fall; fixed on purpose.
+    // Tall enough for the longest card (two-line title) resting beyond its
+    // small edge-relative fall; fixed on purpose.
     implicitHeight: 250
 
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
-    visible: SchedulerAlertData.current !== null || card.busy
+    visible: BarState.showScheduler && (SchedulerAlertData.current !== null || card.busy)
     mask: Region { item: card.bodyItem }
 
     WlrLayershell.layer: WlrLayer.Overlay
@@ -54,6 +59,7 @@ PanelWindow {
 
         anchors.fill: parent
         originX: root.iconX - root.windowX
+        bottomDocked: BarState.bottomDocked
         active: SchedulerAlertData.current !== null
         alert: SchedulerAlertData.current
         waiting: SchedulerAlertData.waiting

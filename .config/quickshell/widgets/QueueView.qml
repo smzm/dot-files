@@ -104,7 +104,7 @@ Item {
                     text: "Playback queue"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 15
+                    font.pixelSize: 15 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -115,7 +115,7 @@ Item {
                                 + " of " + MediaData.queue.length)
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                 }
             }
 
@@ -245,7 +245,7 @@ Item {
                                     text: root.queueNumber(queueRow.index + 1)
                                     color: queueRow.isCurrent ? Theme.accent : Theme.textMuted
                                     font.family: Theme.font
-                                    font.pixelSize: 10
+                                    font.pixelSize: 10 * Theme.fontScale
                                     font.weight: queueRow.isCurrent ? Font.DemiBold : Font.Normal
                                     verticalAlignment: Text.AlignVCenter
                                 }
@@ -256,7 +256,7 @@ Item {
                                     color: queueRow.isPast ? Theme.textMuted : Theme.text
                                     elide: Text.ElideRight
                                     font.family: MediaData.fontFor(text)
-                                    font.pixelSize: 11
+                                    font.pixelSize: 11 * Theme.fontScale
                                     font.weight: queueRow.isCurrent ? Font.DemiBold : Font.Medium
                                     verticalAlignment: Text.AlignVCenter
                                 }
@@ -271,7 +271,7 @@ Item {
                                 color: Theme.textMuted
                                 elide: Text.ElideRight
                                 font.family: MediaData.fontFor(text)
-                                font.pixelSize: 9
+                                font.pixelSize: 9 * Theme.fontScale
                             }
                         }
 
@@ -355,7 +355,7 @@ Item {
                     text: "No tracks in playlist"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 12
+                    font.pixelSize: 12 * Theme.fontScale
                 }
             }
         }
@@ -385,7 +385,7 @@ Item {
             color: Theme.text
             elide: Text.ElideRight
             font.family: MediaData.fontFor(text)
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
         }
     }
 }

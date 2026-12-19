@@ -189,7 +189,7 @@ Rectangle {
     component Label: Text {
         color: Theme.textMuted
         font.family: Theme.font
-        font.pixelSize: 11
+        font.pixelSize: 11 * Theme.fontScale
         textFormat: Text.PlainText
         elide: Text.ElideRight
     }
@@ -261,7 +261,7 @@ Rectangle {
             echoMode: field.secret ? TextInput.Password : TextInput.Normal
             color: Theme.text
             font.family: Theme.font
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
             clip: true
             selectByMouse: true
             onAccepted: field.accepted()
@@ -425,7 +425,7 @@ Rectangle {
             selectionColor: Theme.accent
             selectedTextColor: "#FFFFFF"
             font.family: Theme.font
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
             clip: true
             selectByMouse: true
             onAccepted: { if (bar.ready) bar.submit() }
@@ -470,7 +470,7 @@ Rectangle {
                 text: bar.chip
                 color: chipMouse.containsMouse ? Theme.text : Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 9
+                font.pixelSize: 9 * Theme.fontScale
                 font.weight: Font.DemiBold
                 font.letterSpacing: 0.4
                 Behavior on color { ColorAnimation { duration: 140 } }
@@ -596,7 +596,7 @@ Rectangle {
         Label {
             anchors.horizontalCenter: parent.horizontalCenter
             y: 50
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
             color: Theme.textMuted
             text: empty.title
         }
@@ -605,7 +605,7 @@ Rectangle {
             y: 68
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
-            font.pixelSize: 10
+            font.pixelSize: 10 * Theme.fontScale
             opacity: 0.8
             text: empty.hint
         }
@@ -627,7 +627,7 @@ Rectangle {
             anchors.centerIn: parent
             color: parent.ink
             font.family: Theme.font
-            font.pixelSize: 9
+            font.pixelSize: 9 * Theme.fontScale
             textFormat: Text.PlainText
         }
     }
@@ -815,7 +815,7 @@ Rectangle {
             height: 14
             text: errorPanel.title
             color: errorPanel.ink
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
             font.weight: Font.DemiBold
         }
         IconButton {
@@ -838,7 +838,7 @@ Rectangle {
             text: errorPanel.message
             color: Theme.text
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
             wrapMode: Text.Wrap
             maximumLineCount: 4
             elide: Text.ElideRight
@@ -852,7 +852,7 @@ Rectangle {
             text: errorPanel.detail
             color: Theme.textMuted
             font.family: "monospace"
-            font.pixelSize: 10
+            font.pixelSize: 10 * Theme.fontScale
             wrapMode: Text.WrapAnywhere
             maximumLineCount: 8
             elide: Text.ElideRight
@@ -875,7 +875,7 @@ Rectangle {
         text: "VPN"
         color: Theme.text
         font.family: Theme.font
-        font.pixelSize: 15
+        font.pixelSize: 15 * Theme.fontScale
         font.weight: Font.DemiBold
     }
     Label {
@@ -901,7 +901,7 @@ Rectangle {
                     value: VpnData.connected ? (index ? VpnData.txRate : VpnData.rxRate) : 0
                     format: UsageData.rate
                     duration: 500
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                     color: Theme.text
                 }
                 Icon {
@@ -1077,7 +1077,7 @@ Rectangle {
                     x: 98; y: 20
                     width: parent.width - 98 - 14 - hero.flagRoom
                     color: Theme.text
-                    font.pixelSize: 15
+                    font.pixelSize: 15 * Theme.fontScale
                     font.weight: Font.DemiBold
                     text: VpnData.connected ? (geo.country || (VpnData.activeProfile ? VpnData.activeProfile.name : "Connected"))
                         : VpnData.connecting ? "Connecting"
@@ -1152,7 +1152,7 @@ Rectangle {
                         width: 70
                         opacity: !VpnData.history.length || pingPanel.shownPing === null ? 0 : 1
                         value: pingPanel.shownPing || 0
-                        font.pixelSize: 24
+                        font.pixelSize: 24 * Theme.fontScale
                         font.weight: Font.DemiBold
                         Behavior on opacity { NumberAnimation { duration: 200 } }
                     }
@@ -1162,7 +1162,7 @@ Rectangle {
                         text: "ms"
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                         Behavior on opacity { NumberAnimation { duration: 200 } }
                     }
                     Text {
@@ -1171,7 +1171,7 @@ Rectangle {
                         text: "lost"
                         color: Theme.tint(2, 0.2)
                         font.family: Theme.font
-                        font.pixelSize: 24
+                        font.pixelSize: 24 * Theme.fontScale
                         font.weight: Font.DemiBold
                         Behavior on opacity { NumberAnimation { duration: 200 } }
                     }
@@ -1181,14 +1181,14 @@ Rectangle {
                         text: VpnData.connected ? "..." : "-"
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 24
+                        font.pixelSize: 24 * Theme.fontScale
                         Behavior on opacity { NumberAnimation { duration: 200 } }
                     }
                 }
                 Label {
                     x: 14; y: 40
                     width: 130
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     text: pingPanel.hovering ? ((VpnData.history.length - 1 - graph.hoverIndex) * 2) + " s ago" : "Tunnel latency"
                 }
 
@@ -1206,13 +1206,13 @@ Rectangle {
                             id: stat
                             required property var modelData
                             width: 52; height: 42
-                            Label { text: stat.modelData.title; font.pixelSize: 10 }
+                            Label { text: stat.modelData.title; font.pixelSize: 10 * Theme.fontScale }
                             CountText {
                                 y: 14
                                 width: parent.width
                                 value: stat.modelData.value
                                 format: v => Math.round(v) + stat.modelData.unit
-                                font.pixelSize: 12
+                                font.pixelSize: 12 * Theme.fontScale
                                 color: stat.modelData.level ? Theme.tint(stat.modelData.level, 0.3) : Theme.text
                                 Behavior on color { ColorAnimation { duration: 300 } }
                             }
@@ -1308,7 +1308,7 @@ Rectangle {
                                 Behavior on scale { NumberAnimation { duration: 260; easing.type: Easing.OutBack } }
                             }
                         }
-                        Label { x: 44; y: 9; font.pixelSize: 10; width: parent.width - 52; text: tile.copied ? "Copied" : tile.title }
+                        Label { x: 44; y: 9; font.pixelSize: 10 * Theme.fontScale; width: parent.width - 52; text: tile.copied ? "Copied" : tile.title }
                         Label { x: 44; y: 25; width: parent.width - 52; color: Theme.text; text: tile.value }
                         MouseArea {
                             id: tap
@@ -1464,7 +1464,7 @@ Rectangle {
                                 color: card.proxyKind === modelData.value ? Theme.alpha(Theme.accent, 0.22) : Theme.surface
                                 border.width: 1
                                 border.color: card.proxyKind === modelData.value ? Theme.alpha(Theme.accent, 0.5) : "transparent"
-                                Label { anchors.centerIn: parent; text: modelData.label; color: Theme.text; font.pixelSize: 10 }
+                                Label { anchors.centerIn: parent; text: modelData.label; color: Theme.text; font.pixelSize: 10 * Theme.fontScale }
                                 MouseArea { anchors.fill: parent; onClicked: card.proxyKind = modelData.value }
                             }
                         }
@@ -1494,7 +1494,7 @@ Rectangle {
                             ? "TLS certificate verification is on. CONNECT carries TCP only; UDP is blocked, never sent direct.\nSystem-wide by default; split and app bypass rules still apply."
                             : "SOCKS5 has no TLS (logins are plaintext). UDP needs server support and a relay on the same IP.\nSystem-wide by default; split and app bypass rules still apply."
                         color: Theme.subtext
-                        font.pixelSize: 9
+                        font.pixelSize: 9 * Theme.fontScale
                         wrapMode: Text.WordWrap
                     }
                     GradientButton {
@@ -1651,7 +1651,7 @@ Rectangle {
                         x: 56; y: 9
                         width: parent.width - 56 - 112
                         color: Theme.text
-                        font.pixelSize: 13
+                        font.pixelSize: 13 * Theme.fontScale
                         text: row.p.name
                     }
                     Row {
@@ -1661,7 +1661,7 @@ Rectangle {
                         Label {
                             anchors.verticalCenter: parent.verticalCenter
                             width: 120
-                            font.pixelSize: 10
+                            font.pixelSize: 10 * Theme.fontScale
                             color: row.isActive ? Theme.tint(0, 0.25) : Theme.textMuted
                             text: row.joining ? "Connecting..." : row.isActive ? "Connected"
                                 : row.p.country || row.p.endpoint
@@ -1822,7 +1822,7 @@ Rectangle {
                     x: 86; y: 25
                     width: parent.width - 86 - 14
                     color: Theme.text
-                    font.pixelSize: 14
+                    font.pixelSize: 14 * Theme.fontScale
                     font.weight: Font.DemiBold
                     text: "Kill switch"
                 }
@@ -1857,7 +1857,7 @@ Rectangle {
                         height: 34
                         wrapMode: Text.WordWrap
                         elide: Text.ElideNone
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         text: modelData.text
                         opacity: VpnData.settings.killswitch === modelData.id ? 1 : 0
                         Behavior on opacity { NumberAnimation { duration: 240 } }
@@ -1889,7 +1889,7 @@ Rectangle {
                             Icon { anchors.centerIn: parent; name: opt.modelData.glyph; size: 14; color: Theme.textMuted }
                         }
                         Label { x: 44; y: 8; width: parent.width - 44 - 64; color: Theme.text; text: opt.modelData.title }
-                        Label { x: 44; y: 25; width: parent.width - 44 - 64; font.pixelSize: 10; text: opt.modelData.sub }
+                        Label { x: 44; y: 25; width: parent.width - 44 - 64; font.pixelSize: 10 * Theme.fontScale; text: opt.modelData.sub }
                         Toggle {
                             anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
                             on: VpnData.settings[opt.modelData.key] === true
@@ -1956,7 +1956,7 @@ Rectangle {
                         height: 28
                         wrapMode: Text.WordWrap
                         elide: Text.ElideNone
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         text: modelData.text
                         opacity: card.splitTab === modelData.tab && card.splitMode === modelData.key ? 1 : 0
                         Behavior on opacity { NumberAnimation { duration: 240 } }
@@ -2032,7 +2032,7 @@ Rectangle {
                                 anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
                                 horizontalAlignment: Text.AlignRight
                                 width: 60
-                                font.pixelSize: 10
+                                font.pixelSize: 10 * Theme.fontScale
                                 visible: rule.site !== null
                                 opacity: ruleHover.hovered ? 0 : 1
                                 Behavior on opacity { NumberAnimation { duration: 160 } }
@@ -2153,13 +2153,13 @@ Rectangle {
                                 x: 46; y: 5
                                 width: parent.width - 46 - 118
                                 color: Theme.text
-                                font.pixelSize: 12
+                                font.pixelSize: 12 * Theme.fontScale
                                 text: card.listName(source.item.url)
                             }
                             Label {
                                 x: 46; y: 22
                                 width: parent.width - 46 - 118
-                                font.pixelSize: 10
+                                font.pixelSize: 10 * Theme.fontScale
                                 color: source.item.error ? Theme.tint(2, 0) : Theme.textMuted
                                 text: card.listSummary(source.item)
                             }
@@ -2253,8 +2253,8 @@ Rectangle {
                                     Behavior on color { ColorAnimation { duration: 160 } }
                                 }
                             }
-                            Label { x: 48; y: 5; width: parent.width - 48 - 76; color: Theme.text; font.pixelSize: 12; text: app.a.name }
-                            Label { x: 48; y: 22; width: parent.width - 48 - 76; font.pixelSize: 10; text: app.a.cmd }
+                            Label { x: 48; y: 5; width: parent.width - 48 - 76; color: Theme.text; font.pixelSize: 12 * Theme.fontScale; text: app.a.name }
+                            Label { x: 48; y: 22; width: parent.width - 48 - 76; font.pixelSize: 10 * Theme.fontScale; text: app.a.cmd }
                             IconButton {
                                 anchors { right: parent.right; rightMargin: 40; verticalCenter: parent.verticalCenter }
                                 size: 28; iconSize: 14
@@ -2338,7 +2338,7 @@ Rectangle {
         Label {
             x: 12; y: 23
             width: parent.width - 12 - 8 - installButton.width - 8
-            font.pixelSize: 10
+            font.pixelSize: 10 * Theme.fontScale
             text: note.installing ? "Waiting for administrator approval..."
                 : note.missing ? "Install it here to enable protection"
                 : note.outdated ? "Install the current version from the card"
@@ -2405,7 +2405,7 @@ Rectangle {
             width: parent.width - 40
             horizontalAlignment: Text.AlignHCenter
             color: Theme.text
-            font.pixelSize: 13
+            font.pixelSize: 13 * Theme.fontScale
             font.weight: Font.DemiBold
             text: "Remove " + sheet.shownName + "?"
         }

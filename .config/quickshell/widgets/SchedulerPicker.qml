@@ -158,7 +158,7 @@ Item {
                         text: "Add to timeline"
                         color: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 15
+                        font.pixelSize: 15 * Theme.fontScale
                         font.weight: Font.DemiBold
                     }
                     Text {
@@ -167,7 +167,7 @@ Item {
                         text: root.dayText
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                     }
                 }
 
@@ -209,7 +209,7 @@ Item {
                     text: "Starts at"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                 }
 
                 Row {
@@ -264,7 +264,7 @@ Item {
                             text: SchedulerUtils.timeLabel(root.startMinute)
                             color: Theme.text
                             font.family: Theme.font
-                            font.pixelSize: 12
+                            font.pixelSize: 12 * Theme.fontScale
                             font.weight: Font.DemiBold
                         }
                     }
@@ -310,7 +310,7 @@ Item {
                                 text: parent.modelData.label
                                 color: parent.on ? Theme.text : Theme.textMuted
                                 font.family: Theme.font
-                                font.pixelSize: 11
+                                font.pixelSize: 11 * Theme.fontScale
                                 font.weight: Font.DemiBold
                             }
                             MouseArea {
@@ -356,7 +356,7 @@ Item {
                     selectionColor: Theme.accent
                     selectedTextColor: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 12
+                    font.pixelSize: 12 * Theme.fontScale
                     maximumLength: 80
                     selectByMouse: true
                     clip: true
@@ -372,7 +372,7 @@ Item {
                         : (root.kind === "module" ? "Search modules…" : "Search projects…")
                     color: Theme.alpha(Theme.text, 0.38)
                     font.family: Theme.font
-                    font.pixelSize: 12
+                    font.pixelSize: 12 * Theme.fontScale
                 }
             }
 
@@ -388,7 +388,7 @@ Item {
                 color: Theme.critical
                 wrapMode: Text.WordWrap
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
             }
 
             // ---- entries ----
@@ -439,7 +439,7 @@ Item {
                             text: row.modelData.name
                             color: Theme.text
                             font.family: Theme.font
-                            font.pixelSize: 12
+                            font.pixelSize: 12 * Theme.fontScale
                             font.weight: Font.DemiBold
                             font.strikeout: row.modelData.done && row.modelData.kind === "task"
                             elide: Text.ElideRight
@@ -461,7 +461,7 @@ Item {
                             }
                             color: Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 10
+                            font.pixelSize: 10 * Theme.fontScale
                             elide: Text.ElideRight
                         }
                     }
@@ -475,7 +475,7 @@ Item {
                             + "\u2013" + SchedulerUtils.timeLabel(row.endMinute)
                         color: Theme.alpha(Theme.text, 0.55)
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                     }
 
                     MouseArea {
@@ -497,7 +497,7 @@ Item {
                             : (root.kind === "module" ? "No modules yet" : "No projects yet"))
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 12
+                    font.pixelSize: 12 * Theme.fontScale
                 }
             }
         }

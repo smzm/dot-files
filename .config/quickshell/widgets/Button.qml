@@ -44,7 +44,7 @@ Rectangle {
             text: root.label
             color: root.ink
             font.family: Theme.font
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
             font.weight: Font.DemiBold
         }
     }

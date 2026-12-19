@@ -145,7 +145,7 @@ Item {
                 text: "Update " + root.kindLabel
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }
@@ -187,7 +187,7 @@ Item {
                 selectionColor: Theme.accent
                 selectedTextColor: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: 12 * Theme.fontScale
                 maximumLength: 160
                 selectByMouse: true
                 clip: true
@@ -204,7 +204,7 @@ Item {
                 text: "Name…"
                 color: Theme.alpha(Theme.textMuted, 0.7)
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: 12 * Theme.fontScale
             }
         }
 
@@ -229,7 +229,7 @@ Item {
                 selectionColor: Theme.accent
                 selectedTextColor: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: 12 * Theme.fontScale
                 maximumLength: root.isTask ? 1000 : 400
                 selectByMouse: true
                 clip: true
@@ -246,7 +246,7 @@ Item {
                 text: "Description (optional)…"
                 color: Theme.alpha(Theme.textMuted, 0.7)
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: 12 * Theme.fontScale
             }
         }
 
@@ -263,7 +263,7 @@ Item {
                 text: "Duration"
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
             }
             Item { width: 3; height: 1 }
             Repeater {
@@ -286,7 +286,7 @@ Item {
                         text: modelData.label
                         color: selected ? Theme.text : Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 9
+                        font.pixelSize: 9 * Theme.fontScale
                         font.weight: selected ? Font.DemiBold : Font.Normal
                     }
                     MouseArea {
@@ -313,7 +313,7 @@ Item {
                 text: SchedulerData.actionError
                 color: Theme.critical
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 elide: Text.ElideRight
             }
 
@@ -336,7 +336,7 @@ Item {
                     text: root.submitting ? "Saving…" : "Save"
                     color: "#FFFFFF"
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
                 MouseArea {

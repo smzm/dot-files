@@ -26,7 +26,7 @@ Rectangle {
     component Label: Text {
         color: Theme.textMuted
         font.family: Theme.font
-        font.pixelSize: 11
+        font.pixelSize: 11 * Theme.fontScale
     }
 
     function options(list, name) {
@@ -64,7 +64,7 @@ Rectangle {
                 text: "Save offline"
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 15
+                font.pixelSize: 15 * Theme.fontScale
                 font.weight: Font.DemiBold
             }
             Label {
@@ -148,7 +148,7 @@ Rectangle {
             Label {
                 width: parent.width
                 wrapMode: Text.Wrap
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 text: MediaData.subsMode === "off" ? "The cover and supported metadata are embedded in the video"
                     : MediaData.subsMode === "manual" ? "Download manually uploaded subtitles in the selected languages"
                     : "Prefer manual subtitles; use matching automatic captions when none are available"
@@ -192,9 +192,9 @@ Rectangle {
                     text: "Use browser login"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 12
+                    font.pixelSize: 12 * Theme.fontScale
                 }
-                Label { text: "For private or age-limited media"; font.pixelSize: 10 }
+                Label { text: "For private or age-limited media"; font.pixelSize: 10 * Theme.fontScale }
             }
 
             Rectangle {
@@ -252,7 +252,7 @@ Rectangle {
                     text: "Create a playlist here or in Downloads."
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                 }
             }
 
@@ -276,7 +276,7 @@ Rectangle {
                         selectionColor: Theme.accent
                         selectedTextColor: "#FFFFFF"
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                         maximumLength: 32
                         clip: true
                         Keys.onReturnPressed: root.createAndAssignTag()
@@ -288,7 +288,7 @@ Rectangle {
                             text: "Create playlist tag"
                             color: Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                             visible: tagNameInput.text === "" && !tagNameInput.activeFocus
                         }
                     }
@@ -341,7 +341,7 @@ Rectangle {
                 text: MediaData.downloadStatusTitle(root.job)
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 13
+                font.pixelSize: 13 * Theme.fontScale
                 font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
             }
@@ -381,7 +381,7 @@ Rectangle {
                 text: MediaData.downloadStatusText(root.job)
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
                 wrapMode: TextEdit.Wrap
                 textFormat: TextEdit.PlainText
                 readOnly: true

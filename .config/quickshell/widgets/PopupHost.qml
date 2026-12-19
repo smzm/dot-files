@@ -22,6 +22,7 @@ PanelWindow {
     // or "" to close.
     property string target: ""
     property bool fullscreenActive: false
+    property bool bottomDocked: false
 
     // Last non-empty target, so the card keeps showing while fading out.
     property string shown: "weather"
@@ -294,10 +295,12 @@ PanelWindow {
     // The host keeps a stable, screen-wide layer-surface size. Only the
     // masked popup frame moves and resizes, so every trigger can have a
     // separate location without remapping/repositioning the native surface.
-    anchors.top: true
+    anchors.top: !bottomDocked
+    anchors.bottom: bottomDocked
     anchors.left: true
     anchors.right: true
-    margins.top: 6
+    margins.top: bottomDocked ? 0 : 6
+    margins.bottom: bottomDocked ? 6 : 0
     margins.left: 0
     margins.right: 0
     exclusionMode: ExclusionMode.Normal
@@ -374,6 +377,7 @@ PanelWindow {
         height: root.mediaResizeHold && root.shown === "media"
             ? root.mediaResizeHoldHeight : root.frameHeight
         x: root.frameX
+        y: root.bottomDocked ? parent.height - height : 0
         clip: true
 
         // Retarget from the exact in-flight geometry when the pointer moves

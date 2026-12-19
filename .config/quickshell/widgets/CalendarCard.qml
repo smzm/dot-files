@@ -180,7 +180,7 @@ Rectangle {
             text: nav.glyph
             color: navArea.containsMouse ? Theme.text : Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 18
+            font.pixelSize: 18 * Theme.fontScale
         }
 
         MouseArea {
@@ -218,7 +218,7 @@ Rectangle {
                 text: setting.title
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: 12 * Theme.fontScale
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }
@@ -228,7 +228,7 @@ Rectangle {
                 text: setting.description
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 elide: Text.ElideRight
             }
         }
@@ -296,7 +296,7 @@ Rectangle {
             verticalAlignment: Text.AlignVCenter
             color: Theme.text
             font.family: footerDate.persian ? Theme.persianFont : Theme.font
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
             font.weight: Font.DemiBold
         }
 
@@ -318,7 +318,7 @@ Rectangle {
             verticalAlignment: Text.AlignVCenter
             color: Theme.holiday
             font.family: footerDate.persian ? Theme.persianFont : Theme.font
-            font.pixelSize: 9
+            font.pixelSize: 9 * Theme.fontScale
         }
     }
 
@@ -395,7 +395,7 @@ Rectangle {
                     horizontalAlignment: Text.AlignLeft
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 20
+                    font.pixelSize: 20 * Theme.fontScale
                     font.weight: Font.Medium
                 }
 
@@ -408,7 +408,7 @@ Rectangle {
                         text: card.jalaliMonthTitle
                         color: Theme.textMuted
                         font.family: Theme.persianFont
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                     }
 
                     Rectangle {
@@ -425,7 +425,7 @@ Rectangle {
                             text: "Today"
                             color: Theme.accent
                             font.family: Theme.font
-                            font.pixelSize: 10
+                            font.pixelSize: 10 * Theme.fontScale
                         }
 
                         MouseArea {
@@ -473,7 +473,7 @@ Rectangle {
                         verticalAlignment: Text.AlignVCenter
                         color: index === 0 ? Theme.accent : Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         font.weight: index === 0 ? Font.DemiBold : Font.Normal
                     }
                 }
@@ -517,7 +517,7 @@ Rectangle {
                                 ? "#FFFFFF"
                                 : modelData.holiday ? Theme.holiday : Theme.text
                             font.family: Theme.font
-                            font.pixelSize: 14
+                            font.pixelSize: 14 * Theme.fontScale
                             font.weight: modelData.isToday ? Font.DemiBold : Font.Normal
                         }
 
@@ -534,7 +534,7 @@ Rectangle {
                                 ? Qt.alpha("#FFFFFF", 0.9)
                                 : modelData.holiday ? Theme.holiday : Theme.textMuted
                             font.family: Theme.persianFont
-                            font.pixelSize: 9
+                            font.pixelSize: 9 * Theme.fontScale
                         }
 
                         // A subtle marker distinguishes holiday dates without
@@ -735,7 +735,7 @@ Rectangle {
                     text: "Calendar settings"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 19
+                    font.pixelSize: 19 * Theme.fontScale
                     font.weight: Font.Medium
                 }
             }
@@ -814,7 +814,7 @@ Rectangle {
                         text: "Start day of the week"
                         color: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                         font.weight: Font.Medium
                         elide: Text.ElideRight
                         verticalAlignment: Text.AlignVCenter
@@ -839,7 +839,7 @@ Rectangle {
                             text: weekStartPicker.displayedName
                             color: Theme.accent
                             font.family: Theme.font
-                            font.pixelSize: 13
+                            font.pixelSize: 13 * Theme.fontScale
                             font.weight: Font.DemiBold
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
@@ -855,7 +855,7 @@ Rectangle {
                             text: weekStartPicker.incomingName
                             color: Theme.accent
                             font.family: Theme.font
-                            font.pixelSize: 13
+                            font.pixelSize: 13 * Theme.fontScale
                             font.weight: Font.DemiBold
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
@@ -929,7 +929,7 @@ Rectangle {
                         text: "↕"
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 18
+                        font.pixelSize: 18 * Theme.fontScale
                     }
                 }
             }
@@ -942,7 +942,7 @@ Rectangle {
                 text: "Date display"
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 font.weight: Font.DemiBold
                 verticalAlignment: Text.AlignVCenter
             }
@@ -963,7 +963,7 @@ Rectangle {
                 text: "Holiday calendars"
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 font.weight: Font.DemiBold
                 verticalAlignment: Text.AlignVCenter
             }
@@ -1020,7 +1020,7 @@ Rectangle {
                 text: "Changes are saved automatically."
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
             }
         }
         }

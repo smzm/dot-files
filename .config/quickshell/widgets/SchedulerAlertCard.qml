@@ -20,6 +20,8 @@ Item {
     property int waiting: 0
     // True while a card should be on screen.
     property bool active: false
+    // The card grows upward from the scheduler icon when the bar is bottom-docked.
+    property bool bottomDocked: false
     // Horizontal centre of the scheduler icon, in this item's coordinates.
     property real originX: width / 2
 
@@ -47,7 +49,8 @@ Item {
     readonly property real restTop: 8
     readonly property real targetHeight: Math.ceil(content.implicitHeight) + 32
 
-    // These six are what the animations drive. `cy` is the card's top edge.
+    // These six are what the animations drive. `cy` is the card's offset from
+    // the icon edge; bottom docking maps it to the card's lower edge instead.
     property real cw: dropSize
     property real ch: 0
     property real cy: 0
@@ -101,12 +104,12 @@ Item {
     Rectangle {
         id: body
 
-        // Centred under the icon; once it is wide it is held inside the
+        // Centred on the icon; once it is wide it is held inside the
         // window, so a bar button near a screen edge cannot push it out.
         width: root.cw
         height: root.ch
         x: Math.max(4, Math.min(root.width - 4 - width, root.originX - width / 2))
-        y: root.cy
+        y: root.bottomDocked ? root.height - root.cy - height : root.cy
         radius: Math.min(root.cr, Math.min(width, height) / 2)
         antialiasing: true
         clip: true
@@ -171,7 +174,7 @@ Item {
                             text: root.shown ? root.shown.label : ""
                             color: Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                             elide: Text.ElideRight
                         }
 
@@ -185,7 +188,7 @@ Item {
                             text: "+" + root.waiting + " more"
                             color: Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                         }
                     }
 
@@ -196,7 +199,7 @@ Item {
                         text: root.shown ? root.shown.name : ""
                         color: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 15
+                        font.pixelSize: 15 * Theme.fontScale
                         font.weight: Font.Medium
                         wrapMode: Text.Wrap
                         maximumLineCount: 2
@@ -222,7 +225,7 @@ Item {
                             text: root.shown ? root.shown.project : ""
                             color: Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                             elide: Text.ElideRight
                         }
                     }
@@ -267,7 +270,7 @@ Item {
                         text: root.shown ? SchedulerUtils.timeLabel(root.shown.start) : ""
                         color: root.isEnd ? Theme.textMuted : Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                     }
 
                     Text {
@@ -280,7 +283,7 @@ Item {
                             : ""
                         color: root.isEnd ? Theme.text : Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                     }
                 }
             }

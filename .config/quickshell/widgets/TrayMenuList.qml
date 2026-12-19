@@ -104,7 +104,7 @@ Column {
                         text: row.modelData.checkState === Qt.PartiallyChecked ? "–" : "✓"
                         color: Theme.accent
                         font.family: Theme.font
-                        font.pixelSize: 14
+                        font.pixelSize: 14 * Theme.fontScale
                         font.weight: Font.DemiBold
                     }
 
@@ -140,7 +140,7 @@ Column {
                     text: "›"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 16
+                    font.pixelSize: 16 * Theme.fontScale
                     rotation: row.expanded ? 90 : 0
 
                     Behavior on rotation {

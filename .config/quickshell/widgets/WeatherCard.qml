@@ -25,7 +25,7 @@ Rectangle {
     component Label: Text {
         color: Theme.text
         font.family: Theme.font
-        font.pixelSize: 12
+        font.pixelSize: 12 * Theme.fontScale
     }
 
     property bool active: false
@@ -92,7 +92,7 @@ Rectangle {
             text: String.fromCodePoint(0xF034E)
             color: "#E6FFFFFF"
             font.family: Theme.font
-            font.pixelSize: 13
+            font.pixelSize: 13 * Theme.fontScale
         }
 
         Text {
@@ -101,7 +101,7 @@ Rectangle {
             text: WeatherData.cityName
             color: "#F5F5F7"
             font.family: Theme.font
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
         }
     }
 
@@ -127,13 +127,13 @@ Rectangle {
                 id: bigTemp
                 y: 0
                 text: Math.round(card.now.temp || 0) + "°"
-                font.pixelSize: 50
+                font.pixelSize: 50 * Theme.fontScale
                 font.weight: Font.Light
             }
             Column {
                 anchors { left: bigTemp.right; leftMargin: 14; verticalCenter: bigTemp.verticalCenter }
                 spacing: 5
-                Label { text: WeatherData.describe(card.now.code); font.pixelSize: 16 }
+                Label { text: WeatherData.describe(card.now.code); font.pixelSize: 16 * Theme.fontScale }
                 Label {
                     color: "#D9FFFFFF"
                     text: "Feels like " + Math.round(card.now.feels || 0) + "°"
@@ -156,7 +156,7 @@ Rectangle {
                     required property var modelData
                     width: body.width / 4
                     spacing: 3
-                    Label { text: modelData[0]; color: Theme.textMuted; font.pixelSize: 11 }
+                    Label { text: modelData[0]; color: Theme.textMuted; font.pixelSize: 11 * Theme.fontScale }
                     Label { text: modelData[1] }
                 }
             }
@@ -225,18 +225,18 @@ Rectangle {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: hour.modelData.label
                             color: Theme.textMuted
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                         }
                         Label {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: WeatherData.glyph(hour.modelData.code, hour.modelData.isDay)
-                            font.pixelSize: 18
+                            font.pixelSize: 18 * Theme.fontScale
                         }
                         Label {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: hour.modelData.rain >= 10 ? hour.modelData.rain + "%" : " "
                             color: card.rainColor
-                            font.pixelSize: 10
+                            font.pixelSize: 10 * Theme.fontScale
                         }
                     }
                 }
@@ -271,13 +271,13 @@ Rectangle {
                     Cell {
                         x: 62
                         text: WeatherData.glyph(day.modelData.code, true)
-                        font.pixelSize: 17
+                        font.pixelSize: 17 * Theme.fontScale
                     }
                     Cell {
                         x: 90
                         text: day.modelData.rain >= 10 ? day.modelData.rain + "%" : ""
                         color: card.rainColor
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                     }
                     Cell {
                         x: 130; width: 34
@@ -327,7 +327,7 @@ Rectangle {
         Label {
             visible: WeatherData.ready
             color: Theme.textMuted
-            font.pixelSize: 10
+            font.pixelSize: 10 * Theme.fontScale
             text: (WeatherData.error ? WeatherData.error + ". Showing data from " : "Updated ")
                 + WeatherData.updated
         }

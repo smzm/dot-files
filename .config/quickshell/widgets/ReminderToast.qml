@@ -3,8 +3,8 @@ import Quickshell.Wayland
 import QtQuick
 import ".."
 
-// The message of a reminder that has come due. It slides down from the top
-// of the screen, under the bar, and stays until dismissed or snoozed. It is
+// The message of a reminder that has come due. It slides away from whichever
+// edge the bar occupies and stays until dismissed or snoozed. It is
 // the shell's own window, so it shows even when notifications are silent.
 PanelWindow {
     id: root
@@ -21,8 +21,10 @@ PanelWindow {
     }
 
     screen: modelData
-    anchors.top: true
-    margins.top: 6
+    anchors.top: !BarState.bottomDocked
+    anchors.bottom: BarState.bottomDocked
+    margins.top: BarState.bottomDocked ? 0 : 6
+    margins.bottom: BarState.bottomDocked ? 6 : 0
     exclusionMode: ExclusionMode.Normal
 
     implicitWidth: 380
@@ -51,7 +53,9 @@ PanelWindow {
         border.width: 1
         border.color: Theme.border
         opacity: root.current ? 1 : 0
-        y: root.current ? 0 : -(implicitHeight + 8)
+        y: root.current
+            ? (BarState.bottomDocked ? root.height - height : 0)
+            : (BarState.bottomDocked ? root.height + 8 : -(implicitHeight + 8))
 
         Behavior on opacity { NumberAnimation { duration: 180 } }
 
@@ -110,7 +114,7 @@ PanelWindow {
                             : "Reminder"
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                         elide: Text.ElideRight
                     }
 
@@ -119,7 +123,7 @@ PanelWindow {
                         text: root.last ? root.last.text : ""
                         color: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 14
+                        font.pixelSize: 14 * Theme.fontScale
                         font.weight: Font.Medium
                         wrapMode: Text.Wrap
                         maximumLineCount: 5

@@ -114,7 +114,7 @@ Rectangle {
     component Label: Text {
         color: Theme.textMuted
         font.family: Theme.font
-        font.pixelSize: 11
+        font.pixelSize: 11 * Theme.fontScale
         textFormat: Text.PlainText
         elide: Text.ElideRight
     }
@@ -156,7 +156,7 @@ Rectangle {
             verticalAlignment: TextInput.AlignVCenter
             color: Theme.text
             font.family: Theme.font
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
             clip: true
             KeyNavigation.tab: field.KeyNavigation.tab
         }
@@ -191,7 +191,7 @@ Rectangle {
             anchors.centerIn: parent
             color: parent.ink
             font.family: Theme.font
-            font.pixelSize: 9
+            font.pixelSize: 9 * Theme.fontScale
             textFormat: Text.PlainText
         }
     }
@@ -332,7 +332,7 @@ Rectangle {
         text: "Network"
         color: Theme.text
         font.family: Theme.font
-        font.pixelSize: 15
+        font.pixelSize: 15 * Theme.fontScale
         font.weight: Font.DemiBold
     }
     Label {
@@ -360,7 +360,7 @@ Rectangle {
                     value: UsageData.ready ? UsageData.data.speed[index] : 0
                     format: UsageData.rate
                     duration: 500
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                     color: Theme.text
                 }
                 Icon {
@@ -483,11 +483,11 @@ Rectangle {
                             width: parent.width
                             text: row.wifi ? "Wi-Fi" : "Ethernet"
                             color: Theme.text
-                            font.pixelSize: 13
+                            font.pixelSize: 13 * Theme.fontScale
                         }
                         Label {
                             width: parent.width
-                            font.pixelSize: 10
+                            font.pixelSize: 10 * Theme.fontScale
                             text: (row.d.connected ? row.d.connection
                                 : row.d.state === "unavailable" ? (row.wifi ? "Radio off" : "No cable")
                                 : row.d.state || "") + "  " + (row.d.name || "")
@@ -509,7 +509,7 @@ Rectangle {
                             anchors.verticalCenter: parent.verticalCenter
                             visible: !row.wifi
                             color: Theme.text
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                             text: row.d.speed >= 1000 ? (row.d.speed / 1000) + " Gb/s" : row.d.speed + " Mb/s"
                         }
                     }
@@ -578,7 +578,7 @@ Rectangle {
                         width: 70
                         opacity: !NetworkData.history.length || pingPanel.shownPing === null ? 0 : 1
                         value: pingPanel.shownPing || 0
-                        font.pixelSize: 26
+                        font.pixelSize: 26 * Theme.fontScale
                         font.weight: Font.DemiBold
                         Behavior on opacity { NumberAnimation { duration: 200 } }
                     }
@@ -588,7 +588,7 @@ Rectangle {
                         text: "ms"
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                         Behavior on opacity { NumberAnimation { duration: 200 } }
                     }
                     Text {
@@ -597,7 +597,7 @@ Rectangle {
                         text: "lost"
                         color: Theme.tint(2, 0.2)
                         font.family: Theme.font
-                        font.pixelSize: 26
+                        font.pixelSize: 26 * Theme.fontScale
                         font.weight: Font.DemiBold
                         Behavior on opacity { NumberAnimation { duration: 200 } }
                     }
@@ -607,14 +607,14 @@ Rectangle {
                         text: "…"
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 26
+                        font.pixelSize: 26 * Theme.fontScale
                         Behavior on opacity { NumberAnimation { duration: 200 } }
                     }
                 }
                 Label {
                     x: 14; y: 44
                     width: 130
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     text: pingPanel.hovering ? ((NetworkData.history.length - 1 - graph.hoverIndex) * 2) + " s ago" : "Internet latency"
                 }
 
@@ -633,13 +633,13 @@ Rectangle {
                             id: stat
                             required property var modelData
                             width: 52; height: 42
-                            Label { text: stat.modelData.title; font.pixelSize: 10 }
+                            Label { text: stat.modelData.title; font.pixelSize: 10 * Theme.fontScale }
                             CountText {
                                 y: 14
                                 width: parent.width
                                 value: stat.modelData.value
                                 format: v => Math.round(v) + stat.modelData.unit
-                                font.pixelSize: 12
+                                font.pixelSize: 12 * Theme.fontScale
                                 color: stat.modelData.level ? Theme.tint(stat.modelData.level, 0.3) : Theme.text
                                 Behavior on color { ColorAnimation { duration: 300 } }
                             }
@@ -747,7 +747,7 @@ Rectangle {
                                 Behavior on scale { NumberAnimation { duration: 260; easing.type: Easing.OutBack } }
                             }
                         }
-                        Label { x: 44; y: 6; font.pixelSize: 10; width: parent.width - 52; text: tile.copied ? "Copied" : tile.title }
+                        Label { x: 44; y: 6; font.pixelSize: 10 * Theme.fontScale; width: parent.width - 52; text: tile.copied ? "Copied" : tile.title }
                         Label {
                             x: 44; y: 22
                             width: parent.width - 52
@@ -937,14 +937,14 @@ Rectangle {
                         strength: item.net.signal
                         lit: item.net.active
                     }
-                    Label { x: 52; y: 9; width: parent.width - 52 - 56; color: Theme.text; font.pixelSize: 13; text: item.net.ssid }
+                    Label { x: 52; y: 9; width: parent.width - 52 - 56; color: Theme.text; font.pixelSize: 13 * Theme.fontScale; text: item.net.ssid }
                     Row {
                         x: 52; y: 29
                         spacing: 6
                         Label {
                             anchors.verticalCenter: parent.verticalCenter
                             width: 68   // fixed, so the band tag never slides
-                            font.pixelSize: 10
+                            font.pixelSize: 10 * Theme.fontScale
                             color: item.net.active ? Theme.tint(0, 0.25) : Theme.textMuted
                             text: item.joining ? "Connecting…" : item.net.active ? "Connected" : item.net.uuid ? "Saved" : item.net.security || "Open"
                         }
@@ -1000,7 +1000,7 @@ Rectangle {
                             echoMode: TextInput.Password
                             color: Theme.text
                             font.family: Theme.font
-                            font.pixelSize: 12
+                            font.pixelSize: 12 * Theme.fontScale
                             clip: true
                             onActiveFocusChanged: card.passwordFocused = activeFocus
                             Component.onDestruction: if (activeFocus) card.passwordFocused = false
@@ -1112,8 +1112,8 @@ Rectangle {
                                 Behavior on scale { NumberAnimation { duration: 320; easing.type: Easing.OutBack } }
                             }
                         }
-                        Label { x: 58; y: 17; width: parent.width - 58 - 30; color: Theme.text; font.pixelSize: 13; text: choice.modelData.label }
-                        Label { x: 58; y: 37; width: parent.width - 58 - 10; font.pixelSize: 10; text: choice.modelData.sub }
+                        Label { x: 58; y: 17; width: parent.width - 58 - 30; color: Theme.text; font.pixelSize: 13 * Theme.fontScale; text: choice.modelData.label }
+                        Label { x: 58; y: 37; width: parent.width - 58 - 10; font.pixelSize: 10 * Theme.fontScale; text: choice.modelData.sub }
 
                         // Applied marker: a soft dot, so you can tell what is
                         // in use from what is merely selected.
@@ -1197,7 +1197,7 @@ Rectangle {
                             text: server.modelData
                             color: Theme.text
                             font.family: Theme.font
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                         }
                     }
                 }

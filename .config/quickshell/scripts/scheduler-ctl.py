@@ -1417,7 +1417,7 @@ def run_picker(folder):
         if folder:
             cmd.insert(2, "--directory")
         else:
-            cmd += ["--file-filter=Scheduler backups | *.json"]
+            cmd += ["--file-filter=Backups | *.json"]
     elif shutil.which("kdialog"):
         cmd = ["kdialog", "--title", title]
         cmd += ["--getexistingdirectory", start] if folder else ["--getopenfilename", start, "*.json"]

@@ -67,7 +67,7 @@ Rectangle {
             text: root.label
             color: "#FFFFFF"
             font.family: Theme.font
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
             font.weight: Font.DemiBold
         }
     }

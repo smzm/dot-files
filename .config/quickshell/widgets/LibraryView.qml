@@ -153,7 +153,7 @@ Item {
                 text: root.queueSelectMode ? "Add to queue" : "Downloads"
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 15
+                font.pixelSize: 15 * Theme.fontScale
                 font.weight: Font.DemiBold
             }
             Text {
@@ -165,7 +165,7 @@ Item {
                     + (root.totalSize > 0 ? "  \u00b7  " + MediaData.fmtSize(root.totalSize) : "")
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
             }
         }
 
@@ -268,7 +268,7 @@ Item {
                     selectionColor: Theme.accent
                     clip: true
                     font.family: MediaData.fontFor(text)
-                    font.pixelSize: 12
+                    font.pixelSize: 12 * Theme.fontScale
                     text: MediaData.libQuery
                     onTextChanged: MediaData.libQuery = text
                     Keys.onEscapePressed: {
@@ -281,7 +281,7 @@ Item {
                         text: root.queueSelectMode ? "Search media to add" : "Search downloads"
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                     }
                 }
 
@@ -327,7 +327,7 @@ Item {
                 text: "Playlists"
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 font.weight: Font.DemiBold
             }
 
@@ -376,7 +376,7 @@ Item {
                 text: "Group by"
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
             }
             Flow {
                 width: parent.width
@@ -398,7 +398,7 @@ Item {
                 text: "Each tag above is a playlist. Create and assign tags here or from the download popup."
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 wrapMode: Text.Wrap
             }
 
@@ -420,7 +420,7 @@ Item {
                         selectionColor: Theme.accent
                         selectedTextColor: "#FFFFFF"
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                         maximumLength: 32
                         clip: true
                         Keys.onReturnPressed: root.createTag()
@@ -432,7 +432,7 @@ Item {
                             text: "Create a playlist tag"
                             color: Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 12
+                            font.pixelSize: 12 * Theme.fontScale
                             visible: tagInput.text === "" && !tagInput.activeFocus
                         }
                     }
@@ -452,7 +452,7 @@ Item {
                 text: "Sort by"
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
             }
             Row {
                 spacing: 6
@@ -566,7 +566,7 @@ Item {
                     text: row.isHeader ? row.modelData.label : ""
                     color: Theme.textMuted
                     font.family: MediaData.fontFor(text)
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
                 Text {
@@ -575,7 +575,7 @@ Item {
                     color: Theme.textMuted
                     opacity: 0.7
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                 }
             }
 
@@ -656,7 +656,7 @@ Item {
                         color: Theme.text
                         elide: Text.ElideRight
                         font.family: MediaData.fontFor(text)
-                        font.pixelSize: 13
+                        font.pixelSize: 13 * Theme.fontScale
                     }
                     Text {
                         width: parent.width
@@ -670,7 +670,7 @@ Item {
                         color: Theme.textMuted
                         elide: Text.ElideRight
                         font.family: MediaData.fontFor(text)
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                     }
                 }
 
@@ -693,7 +693,7 @@ Item {
                         color: Theme.text
                         opacity: 0.8
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                     }
                     Text {
                         width: parent.width
@@ -701,7 +701,7 @@ Item {
                         text: row.it.ext ? row.it.ext + "  \u00b7  " + MediaData.fmtSize(row.it.size) : ""
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                     }
                 }
 
@@ -761,7 +761,7 @@ Item {
                         horizontalAlignment: Text.AlignRight
                         verticalAlignment: Text.AlignVCenter
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                     }
 
                     Text {
@@ -772,7 +772,7 @@ Item {
                         horizontalAlignment: Text.AlignRight
                         verticalAlignment: Text.AlignVCenter
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                     }
 
                     Text {
@@ -783,7 +783,7 @@ Item {
                         horizontalAlignment: Text.AlignRight
                         verticalAlignment: Text.AlignVCenter
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                     }
                 }
 
@@ -815,7 +815,7 @@ Item {
                             text: "Remove"
                             color: "#FFFFFF"
                             font.family: Theme.font
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                         }
                     }
 
@@ -874,7 +874,7 @@ Item {
                             text: row.chapters.length
                             color: row.open ? Theme.text : Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                         }
                     }
 
@@ -903,7 +903,7 @@ Item {
                     text: "Tags for this download"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                 }
 
                 Flow {
@@ -926,7 +926,7 @@ Item {
                     text: "Create tags in Filters to assign them here."
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                 }
             }
 
@@ -968,7 +968,7 @@ Item {
                             text: MediaData.fmtTime(ch.modelData.start)
                             color: ch.now ? Theme.accent : Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                         }
                         Text {
                             anchors {
@@ -980,7 +980,7 @@ Item {
                             color: ch.now || chTap.containsMouse ? Theme.text : "#D9FFFFFF"
                             elide: Text.ElideRight
                             font.family: MediaData.fontFor(text)
-                            font.pixelSize: 12
+                            font.pixelSize: 12 * Theme.fontScale
                         }
 
                         MouseArea {
@@ -1020,7 +1020,7 @@ Item {
             text: MediaData.libraryTotal === 0 ? "No downloads yet" : "Nothing matches"
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
         }
     }
 

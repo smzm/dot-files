@@ -287,7 +287,7 @@ Rectangle {
             text: dg.value
             color: dg.accent
             font.family: Theme.font
-            font.pixelSize: 22
+            font.pixelSize: 22 * Theme.fontScale
             font.weight: Font.Bold
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
@@ -304,7 +304,7 @@ Rectangle {
             selectionColor: dg.accent
             selectedTextColor: dg.tile
             font.family: Theme.font
-            font.pixelSize: 22
+            font.pixelSize: 22 * Theme.fontScale
             font.weight: Font.Bold
             maximumLength: 2
             inputMethodHints: Qt.ImhDigitsOnly
@@ -374,7 +374,7 @@ Rectangle {
         Text {
             anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 2 }
             text: "▲"
-            font.pixelSize: 6
+            font.pixelSize: 6 * Theme.fontScale
             color: dg.accent
             opacity: dg.hovered ? 0.9 : 0
             Behavior on opacity { NumberAnimation { duration: 100 } }
@@ -383,7 +383,7 @@ Rectangle {
         Text {
             anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 2 }
             text: "▼"
-            font.pixelSize: 6
+            font.pixelSize: 6 * Theme.fontScale
             color: dg.accent
             opacity: dg.hovered ? 0.9 : 0
             Behavior on opacity { NumberAnimation { duration: 100 } }
@@ -601,7 +601,7 @@ Rectangle {
                 text: "New reminder"
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 14
+                font.pixelSize: 14 * Theme.fontScale
                 font.weight: Font.DemiBold
             }
 
@@ -629,7 +629,7 @@ Rectangle {
                 selectionColor: Theme.accent
                 selectedTextColor: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 13
+                font.pixelSize: 13 * Theme.fontScale
                 maximumLength: 200
                 selectByMouse: true
                 clip: true
@@ -646,7 +646,7 @@ Rectangle {
                 text: "Remind me to…"
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 13
+                font.pixelSize: 13 * Theme.fontScale
             }
         }
 
@@ -694,7 +694,7 @@ Rectangle {
                         text: "TIMER"
                         color: "#8CC4FF"
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                         font.weight: Font.Bold
                         font.letterSpacing: 1.4
                     }
@@ -703,7 +703,7 @@ Rectangle {
                         text: "Remind me in"
                         color: "#7F96B2"
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                     }
                 }
 
@@ -732,7 +732,7 @@ Rectangle {
                         text: "h"
                         color: "#6CB4FF"
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                         font.weight: Font.DemiBold
                     }
 
@@ -759,7 +759,7 @@ Rectangle {
                         text: "m"
                         color: "#6CB4FF"
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                         font.weight: Font.DemiBold
                     }
                 }
@@ -830,7 +830,7 @@ Rectangle {
                         text: "CLOCK"
                         color: "#FFC56B"
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                         font.weight: Font.Bold
                         font.letterSpacing: 1.4
                     }
@@ -839,7 +839,7 @@ Rectangle {
                         text: "Remind me at"
                         color: "#A58E6C"
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                     }
                 }
 
@@ -869,7 +869,7 @@ Rectangle {
                         text: ":"
                         color: "#FFB547"
                         font.family: Theme.font
-                        font.pixelSize: 22
+                        font.pixelSize: 22 * Theme.fontScale
                         font.weight: Font.Bold
 
                         SequentialAnimation on opacity {
@@ -914,7 +914,7 @@ Rectangle {
             }
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
         }
 
         Item { width: 1; height: 14 }
@@ -971,7 +971,7 @@ Rectangle {
                         text: "Add reminder"
                         color: "#FFFFFF"
                         font.family: Theme.font
-                        font.pixelSize: 13
+                        font.pixelSize: 13 * Theme.fontScale
                         font.weight: Font.Medium
                     }
                 }
@@ -998,7 +998,7 @@ Rectangle {
                         text: "Added"
                         color: "#FFFFFF"
                         font.family: Theme.font
-                        font.pixelSize: 13
+                        font.pixelSize: 13 * Theme.fontScale
                         font.weight: Font.Medium
                     }
                 }
@@ -1053,7 +1053,7 @@ Rectangle {
                     text: "UPCOMING"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.8
                 }
@@ -1075,7 +1075,7 @@ Rectangle {
                             text: row.modelData.text
                             color: Theme.text
                             font.family: Theme.font
-                            font.pixelSize: 12
+                            font.pixelSize: 12 * Theme.fontScale
                             elide: Text.ElideRight
                         }
 
@@ -1086,7 +1086,7 @@ Rectangle {
                             text: ReminderData.whenLabel(row.modelData.due)
                             color: Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                         }
 
                         IconButton {

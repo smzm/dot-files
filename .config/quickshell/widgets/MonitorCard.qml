@@ -87,7 +87,7 @@ Rectangle {
             text: section.label
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
         }
 
         Text {
@@ -95,7 +95,7 @@ Rectangle {
             text: section.value
             color: Theme.text
             font.family: Theme.font
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
         }
 
         MouseArea {
@@ -130,7 +130,7 @@ Rectangle {
         text: "Loading monitor…"
         color: Theme.textMuted
         font.family: Theme.font
-        font.pixelSize: 12
+        font.pixelSize: 12 * Theme.fontScale
     }
 
     Column {
@@ -165,7 +165,7 @@ Rectangle {
                     text: card.mon ? (card.mon.model || card.mon.name) : ""
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 14
+                    font.pixelSize: 14 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
 
@@ -176,7 +176,7 @@ Rectangle {
                         : ""
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                 }
             }
         }
@@ -218,7 +218,7 @@ Rectangle {
                     : "No DDC/CI display found for this monitor."
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
                 wrapMode: Text.WordWrap
             }
         }
@@ -246,7 +246,7 @@ Rectangle {
                     text: "Night light"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                 }
 
                 Text {
@@ -256,7 +256,7 @@ Rectangle {
                         : card.nl.enabled ? card.nl.temp + " K" : "Off")
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 12
+                    font.pixelSize: 12 * Theme.fontScale
                 }
 
                 Toggle {
@@ -324,7 +324,7 @@ Rectangle {
                                 : "Using " + card.nl.backend + " · synchronized with its live state."
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
                 wrapMode: Text.WordWrap
             }
         }
@@ -447,7 +447,7 @@ Rectangle {
                         text: MonitorData.notice
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                         wrapMode: Text.WordWrap
 
                         Behavior on y {
@@ -464,7 +464,7 @@ Rectangle {
             text: MonitorData.error
             color: Theme.holiday
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
             wrapMode: Text.WordWrap
         }
     }

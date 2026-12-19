@@ -83,7 +83,7 @@ Rectangle {
                         text: row.modelData.label || ""
                         color: row.modelData.danger ? Theme.critical : Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                         font.weight: Font.Medium
                     }
                 }
@@ -96,7 +96,7 @@ Rectangle {
                     text: row.modelData.shortcut || ""
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 9
+                    font.pixelSize: 9 * Theme.fontScale
                 }
 
                 // Submenu chevron.

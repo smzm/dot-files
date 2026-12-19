@@ -58,7 +58,7 @@ Item {
                 elide: Text.ElideRight
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 20
+                font.pixelSize: 20 * Theme.fontScale
                 font.weight: Font.Medium
             }
 
@@ -68,7 +68,7 @@ Item {
                 elide: Text.ElideRight
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: 12 * Theme.fontScale
             }
         }
 
@@ -89,7 +89,7 @@ Item {
                 text: "Cancel"
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: 12 * Theme.fontScale
             }
 
             MouseArea {
@@ -121,7 +121,7 @@ Item {
             text: String.fromCodePoint(0xF0349)
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 16
+            font.pixelSize: 16 * Theme.fontScale
         }
 
         TextInput {
@@ -138,7 +138,7 @@ Item {
             selectionColor: Theme.accent
             selectedTextColor: "#FFFFFF"
             font.family: Theme.font
-            font.pixelSize: 13
+            font.pixelSize: 13 * Theme.fontScale
             clip: true
             selectByMouse: true
 
@@ -199,7 +199,7 @@ Item {
                 elide: Text.ElideRight
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 13
+                font.pixelSize: 13 * Theme.fontScale
             }
 
             Text {
@@ -212,7 +212,7 @@ Item {
                 text: item.current ? "✓" : item.taken ? "In use" : item.modelData.country
                 color: item.current ? Theme.accent : Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: item.current ? 14 : 11
+                font.pixelSize: (item.current ? 14 : 11) * Theme.fontScale
             }
 
             MouseArea {

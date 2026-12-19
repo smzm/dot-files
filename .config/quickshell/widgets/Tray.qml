@@ -165,6 +165,15 @@ Item {
         trayState.hidden = hiddenIds().filter(entry => entry !== id)
     }
 
+    // Called when the user hides the tray module in Bar settings. The tray
+    // owns a separate menu window and tooltip surface, so close those too.
+    function closeMenu() {
+        trayMenu.close()
+        expanded = false
+        hoveredItem = null
+        hoveredText = ""
+    }
+
     function itemContains(item, pos) {
         if (!item) return false
 
@@ -497,8 +506,10 @@ Item {
             entry, entry.width / 2, 0)
 
         root.hoveredItem = null
-        trayMenu.show(entry.modelData.menu, entry, win.screen,
-            center.x, entry.QsWindow.contentItem.height + 6)
+        const edgeY = BarState.bottomDocked
+            ? win.screen.height - Theme.barHeight - 6
+            : entry.QsWindow.contentItem.height + 6
+        trayMenu.show(entry.modelData.menu, entry, win.screen, center.x, edgeY)
     }
 
     // A single tray icon, used both on the bar and in the drawer.

@@ -40,7 +40,7 @@ Rectangle {
             text: root.label
             color: root.selected ? Theme.text : Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
         }
     }
 

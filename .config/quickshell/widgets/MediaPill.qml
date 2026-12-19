@@ -91,7 +91,7 @@ Rectangle {
         text: root.volumePercent + "%"
         color: Theme.text
         font.family: Theme.font
-        font.pixelSize: 11
+        font.pixelSize: 11 * Theme.fontScale
         font.weight: Font.DemiBold
         opacity: root.showVolume ? 1 : 0
         scale: root.showVolume ? 1 : 0.72

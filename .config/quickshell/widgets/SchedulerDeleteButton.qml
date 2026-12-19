@@ -67,7 +67,7 @@ Item {
         id: labelMetrics
         text: root.label
         font.family: Theme.font
-        font.pixelSize: 10
+        font.pixelSize: 10 * Theme.fontScale
         font.weight: Font.DemiBold
     }
 
@@ -144,7 +144,7 @@ Item {
             text: root.label
             color: Theme.critical
             font.family: Theme.font
-            font.pixelSize: 10
+            font.pixelSize: 10 * Theme.fontScale
             font.weight: Font.DemiBold
             opacity: root.armed ? 1 : 0
             visible: opacity > 0.01

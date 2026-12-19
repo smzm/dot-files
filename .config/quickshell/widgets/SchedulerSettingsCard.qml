@@ -51,7 +51,7 @@ Rectangle {
                 text: root.title
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: 12 * Theme.fontScale
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }
@@ -63,7 +63,7 @@ Rectangle {
                 text: root.subtitle
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 wrapMode: Text.WordWrap
             }
         }
@@ -84,7 +84,7 @@ Rectangle {
                 text: root.chip
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 9
+                font.pixelSize: 9 * Theme.fontScale
                 font.weight: Font.DemiBold
             }
         }

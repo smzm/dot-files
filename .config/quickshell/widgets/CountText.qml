@@ -17,6 +17,6 @@ Text {
     text: format(shown)
     color: Theme.text
     font.family: Theme.font
-    font.pixelSize: 12
+    font.pixelSize: 12 * Theme.fontScale
     textFormat: Text.PlainText
 }

@@ -206,7 +206,7 @@ Rectangle {
             selectionColor: Theme.accent
             selectedTextColor: Theme.text
             font.family: Feeds.needsPersianFont(text) ? Theme.persianFont : Theme.font
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
             maximumLength: fld.maxLength
             selectByMouse: true
             clip: true
@@ -224,7 +224,7 @@ Rectangle {
             color: Theme.textMuted
             opacity: 0.7
             font.family: Theme.font
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
         }
     }
 
@@ -302,7 +302,7 @@ Rectangle {
                 elide: Text.ElideRight
                 color: option.selected ? Theme.text : Theme.textMuted
                 font.family: Feeds.needsPersianFont(option.label) ? Theme.persianFont : Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
                 font.weight: option.selected ? Font.DemiBold : Font.Normal
             }
         }
@@ -345,7 +345,7 @@ Rectangle {
                 text: pill.label
                 color: pill.selected ? Theme.text : Theme.textMuted
                 font.family: Feeds.needsPersianFont(pill.label) ? Theme.persianFont : Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
             }
 
             Text {
@@ -354,7 +354,7 @@ Rectangle {
                 text: pill.count > 99 ? "99+" : pill.count
                 color: pill.selected ? Theme.accent : Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 font.weight: Font.Bold
             }
         }
@@ -371,7 +371,7 @@ Rectangle {
     component SectionLabel: Text {
         color: Theme.textMuted
         font.family: Theme.font
-        font.pixelSize: 10
+        font.pixelSize: 10 * Theme.fontScale
         font.weight: Font.Bold
         font.letterSpacing: 1.2
         opacity: 0.8
@@ -444,7 +444,7 @@ Rectangle {
                 text: card.managing ? "Manage feeds" : "Feeds"
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 14
+                font.pixelSize: 14 * Theme.fontScale
                 font.weight: Font.DemiBold
             }
 
@@ -454,7 +454,7 @@ Rectangle {
                 elide: Text.ElideRight
                 color: card.hint !== "" ? Theme.accent : Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
 
                 Behavior on color { ColorAnimation { duration: 120 } }
             }
@@ -574,7 +574,7 @@ Rectangle {
                             elide: Text.ElideRight
                             color: Theme.text
                             font.family: Feeds.needsPersianFont(text) ? Theme.persianFont : Theme.font
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                             font.weight: Font.DemiBold
                         }
 
@@ -583,7 +583,7 @@ Rectangle {
                             text: FeedData.postsInGroup > 99 ? "99+" : FeedData.postsInGroup
                             color: Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 9
+                            font.pixelSize: 9 * Theme.fontScale
                             font.weight: Font.Bold
                         }
 
@@ -630,7 +630,7 @@ Rectangle {
                             text: "Unread only"
                             color: FeedData.unreadOnly ? Theme.text : Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 10
+                            font.pixelSize: 10 * Theme.fontScale
                             font.weight: FeedData.unreadOnly ? Font.DemiBold : Font.Normal
                         }
 
@@ -639,7 +639,7 @@ Rectangle {
                             text: FeedData.unreadIn(FeedData.group) > 99 ? "99+" : FeedData.unreadIn(FeedData.group)
                             color: FeedData.unreadOnly ? Theme.accent : Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 9
+                            font.pixelSize: 9 * Theme.fontScale
                             font.weight: Font.Bold
                         }
                     }
@@ -800,7 +800,7 @@ Rectangle {
                         horizontalAlignment: row.rtl ? Text.AlignRight : Text.AlignLeft
                         color: row.unread ? Theme.text : Theme.textMuted
                         font.family: Feeds.needsPersianFont(row.post.title) ? Theme.persianFont : Theme.font
-                        font.pixelSize: 13
+                        font.pixelSize: 13 * Theme.fontScale
                         font.weight: row.unread ? Font.DemiBold : Font.Normal
 
                         Behavior on color { ColorAnimation { duration: 140 } }
@@ -825,7 +825,7 @@ Rectangle {
                             elide: Text.ElideRight
                             color: Theme.textMuted
                             font.family: Feeds.needsPersianFont(text) ? Theme.persianFont : Theme.font
-                            font.pixelSize: 10
+                            font.pixelSize: 10 * Theme.fontScale
                         }
 
                         Text {
@@ -833,7 +833,7 @@ Rectangle {
                             text: "\u00B7"
                             color: Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 10
+                            font.pixelSize: 10 * Theme.fontScale
                         }
 
                         Text {
@@ -841,7 +841,7 @@ Rectangle {
                             text: Feeds.ago(row.post.date, card.now)
                             color: Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 10
+                            font.pixelSize: 10 * Theme.fontScale
                         }
                     }
 
@@ -937,7 +937,7 @@ Rectangle {
                         : "No posts here yet"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 14
+                    font.pixelSize: 14 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
 
@@ -950,7 +950,7 @@ Rectangle {
                         : "Refresh to fetch the latest posts."
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                 }
 
                 Button {
@@ -1057,7 +1057,7 @@ Rectangle {
                         text: FeedData.error
                         color: Theme.critical
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                     }
 
                     Item { width: 1; height: 22 }
@@ -1116,7 +1116,7 @@ Rectangle {
                         color: Theme.textMuted
                         opacity: 0.8
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                         bottomPadding: 8
                     }
 
@@ -1157,7 +1157,7 @@ Rectangle {
                         color: Theme.textMuted
                         opacity: 0.8
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                     }
 
                     Repeater {
@@ -1203,7 +1203,7 @@ Rectangle {
                                 horizontalAlignment: Text.AlignLeft
                                 color: Theme.text
                                 font.family: Feeds.needsPersianFont(text) ? Theme.persianFont : Theme.font
-                                font.pixelSize: 12
+                                font.pixelSize: 12 * Theme.fontScale
                             }
 
                             Text {
@@ -1217,7 +1217,7 @@ Rectangle {
                                 text: FeedData.groupName(feedRow.modelData.group)
                                 color: Theme.textMuted
                                 font.family: Feeds.needsPersianFont(text) ? Theme.persianFont : Theme.font
-                                font.pixelSize: 10
+                                font.pixelSize: 10 * Theme.fontScale
                             }
 
                             Icon {
@@ -1284,7 +1284,7 @@ Rectangle {
                                         color: Theme.textMuted
                                         opacity: 0.8
                                         font.family: Theme.font
-                                        font.pixelSize: 10
+                                        font.pixelSize: 10 * Theme.fontScale
                                     }
 
                                     Text {
@@ -1294,7 +1294,7 @@ Rectangle {
                                         text: "Last refresh failed: " + feedRow.modelData.error
                                         color: Theme.critical
                                         font.family: Theme.font
-                                        font.pixelSize: 10
+                                        font.pixelSize: 10 * Theme.fontScale
                                     }
 
                                     Flow {
@@ -1336,7 +1336,7 @@ Rectangle {
                                             text: detailCol.confirm ? "Click again to remove" : "Remove feed"
                                             color: Theme.critical
                                             font.family: Theme.font
-                                            font.pixelSize: 11
+                                            font.pixelSize: 11 * Theme.fontScale
                                             font.weight: Font.DemiBold
                                         }
 
@@ -1370,7 +1370,7 @@ Rectangle {
                         text: "Mark as read after"
                         color: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                     }
 
                     Item { width: 1; height: 8 }
@@ -1405,7 +1405,7 @@ Rectangle {
                         color: Theme.textMuted
                         opacity: 0.8
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                     }
 
                     Item { width: 1; height: 16 }
@@ -1414,7 +1414,7 @@ Rectangle {
                         text: "Refresh every"
                         color: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                     }
 
                     Item { width: 1; height: 8 }
@@ -1450,7 +1450,7 @@ Rectangle {
                                 text: "Icon follows text direction"
                                 color: Theme.text
                                 font.family: Theme.font
-                                font.pixelSize: 12
+                                font.pixelSize: 12 * Theme.fontScale
                             }
 
                             Text {
@@ -1460,7 +1460,7 @@ Rectangle {
                                 color: Theme.textMuted
                                 opacity: 0.8
                                 font.family: Theme.font
-                                font.pixelSize: 10
+                                font.pixelSize: 10 * Theme.fontScale
                             }
                         }
 
@@ -1534,7 +1534,7 @@ Rectangle {
                             elide: Text.ElideRight
                             color: Theme.text
                             font.family: Feeds.needsPersianFont(text) ? Theme.persianFont : Theme.font
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                             font.weight: Font.DemiBold
                         }
 
@@ -1544,7 +1544,7 @@ Rectangle {
                             elide: Text.ElideRight
                             color: Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 9
+                            font.pixelSize: 9 * Theme.fontScale
                         }
                     }
 
@@ -1577,7 +1577,7 @@ Rectangle {
                     elide: Text.ElideNone
                     color: Theme.text
                     font.family: Feeds.needsPersianFont(text) ? Theme.persianFont : Theme.font
-                    font.pixelSize: 15
+                    font.pixelSize: 15 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
 
@@ -1606,7 +1606,7 @@ Rectangle {
                             wrapMode: Text.WordWrap
                             color: Theme.text
                             font.family: Theme.font
-                            font.pixelSize: 12
+                            font.pixelSize: 12 * Theme.fontScale
                             lineHeight: 1.38
                             lineHeightMode: Text.ProportionalHeight
                         }
@@ -1638,7 +1638,7 @@ Rectangle {
                             text: "Loading article\nExtracting readable text from the source"
                             color: Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                         }
                     }
 
@@ -1662,7 +1662,7 @@ Rectangle {
                             text: FeedData.articleError
                             color: Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                         }
 
                         Button {

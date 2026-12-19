@@ -97,7 +97,7 @@ Item {
             text: t ? String(t.text) : ""
             color: t ? t.color : "transparent"
             font.family: Theme.font
-            font.pixelSize: t ? t.px : 12
+            font.pixelSize: (t ? t.px : 12) * Theme.fontScale
             font.weight: t && t.weight !== undefined ? t.weight : Font.Normal
             font.strikeout: t ? t.strike === true : false
             elide: Text.ElideRight
@@ -116,7 +116,7 @@ Item {
                 text: String(modelData.text)
                 color: modelData.color
                 font.family: Theme.font
-                font.pixelSize: modelData.px
+                font.pixelSize: modelData.px * Theme.fontScale
                 font.weight: modelData.weight !== undefined ? modelData.weight : Font.Normal
                 font.strikeout: modelData.strike === true
                 elide: Text.ElideRight

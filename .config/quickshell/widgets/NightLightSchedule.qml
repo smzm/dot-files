@@ -74,7 +74,7 @@ Rectangle {
                 text: "Schedule"
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
             }
 
             // The saved times. Press to open or fold the pickers.
@@ -96,7 +96,7 @@ Rectangle {
                     text: panel.open ? panel.sched.start + " – " + panel.sched.end : "Off"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 12
+                    font.pixelSize: 12 * Theme.fontScale
                 }
 
                 MouseArea {
@@ -165,7 +165,7 @@ Rectangle {
                         text: "Every day. Scroll the numbers or hold an arrow."
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                         elide: Text.ElideRight
                     }
 
@@ -190,7 +190,7 @@ Rectangle {
                 : "A schedule needs a Night Light provider the widget can switch."
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
             wrapMode: Text.WordWrap
         }
     }

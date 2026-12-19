@@ -275,7 +275,7 @@ Singleton {
         })
     }
 
-    // ---- settings, backup and restore ----
+    // ---- settings ----
     // These return the script's JSON result to `callback` ({ ok, error, ... });
     // errors are shown by the Settings page itself, not in actionError.
 
@@ -289,10 +289,6 @@ Singleton {
 
     function getSettings(callback) { request(["get-settings"], callback) }
     function setDataDir(path, mode, callback) { request(["set-data-dir", path || "", mode || "use"], callback) }
-    function setBackupDir(path, callback) { request(["set-backup-dir", path || ""], callback) }
-    function backupNow(callback) { request(["backup"], callback) }
-    function listBackups(callback) { request(["list-backups"], callback) }
-    function restoreBackup(path, callback) { request(["restore", path], callback) }
 
     function setSleep(on, start, end, callback) {
         // Show the change at once; the file watcher confirms it a beat later.

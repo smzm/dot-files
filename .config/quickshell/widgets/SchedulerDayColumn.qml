@@ -682,7 +682,7 @@ Item {
                         color: Theme.textMuted
                         opacity: quarter === 2 ? 0.62 : 0.42
                         font.family: Theme.font
-                        font.pixelSize: 9
+                        font.pixelSize: 9 * Theme.fontScale
                     }
                 }
             }
@@ -698,7 +698,7 @@ Item {
                 color: current ? Theme.accent : Theme.textMuted
                 opacity: current ? 1 : 0.72
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 font.weight: current ? Font.DemiBold : Font.Normal
             }
         }
@@ -998,7 +998,7 @@ Item {
                         text: SchedulerUtils.timeLabel(block.bStart)
                         color: block.past ? Theme.textMuted : SchedulerUtils.lighten(block.baseColor, 0.55)
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         font.weight: Font.DemiBold
                     }
                     Text {
@@ -1010,7 +1010,7 @@ Item {
                         text: block.label
                         color: block.past ? Theme.textMuted : Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         font.weight: block.past ? Font.Normal : Font.DemiBold
                         elide: Text.ElideRight
                         font.strikeout: block.done
@@ -1040,7 +1040,7 @@ Item {
                             text: block.label
                             color: block.past ? Theme.textMuted : Theme.text
                             font.family: Theme.font
-                            font.pixelSize: 12
+                            font.pixelSize: 12 * Theme.fontScale
                             font.weight: block.past ? Font.Normal : Font.DemiBold
                             elide: Text.ElideRight
                             maximumLineCount: 1
@@ -1068,7 +1068,7 @@ Item {
                             + "  \u00b7  " + SchedulerUtils.durationLabel(block.bDur)
                         color: Theme.alpha(Theme.text, block.past ? 0.4 : 0.66)
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         elide: Text.ElideRight
                     }
 
@@ -1082,7 +1082,7 @@ Item {
                         text: block.projectName
                         color: Theme.alpha(Theme.text, block.past ? 0.3 : 0.46)
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         elide: Text.ElideRight
                     }
                 }
@@ -1185,7 +1185,7 @@ Item {
                 + "  \u00b7  " + SchedulerUtils.durationLabel(col.dragCur.dur)
             color: Theme.text
             font.family: Theme.font
-            font.pixelSize: 10
+            font.pixelSize: 10 * Theme.fontScale
             font.weight: Font.DemiBold
         }
     }
@@ -1362,7 +1362,7 @@ Item {
                         color: Theme.text
                         opacity: 0.88
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                         font.weight: Font.DemiBold
                     }
                     Row {
@@ -1390,7 +1390,7 @@ Item {
                             text: zone.inside.length + (zone.inside.length === 1 ? " item" : " items")
                             color: "#C9BEFF"
                             font.family: Theme.font
-                            font.pixelSize: 10
+                            font.pixelSize: 10 * Theme.fontScale
                             font.weight: Font.DemiBold
                         }
                     }
@@ -1434,7 +1434,7 @@ Item {
                             text: "Fold sleep"
                             color: pillMouse.containsMouse ? Theme.text : Theme.alpha(Theme.text, 0.75)
                             font.family: Theme.font
-                            font.pixelSize: 10
+                            font.pixelSize: 10 * Theme.fontScale
                             font.weight: Font.DemiBold
                         }
                     }
@@ -1497,7 +1497,7 @@ Item {
                 text: SchedulerUtils.timeLabel(col.nowMin)
                 color: "#FFFFFF"
                 font.family: Theme.font
-                font.pixelSize: 9
+                font.pixelSize: 9 * Theme.fontScale
                 font.weight: Font.DemiBold
             }
         }

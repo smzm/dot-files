@@ -2,8 +2,9 @@ import QtQuick
 import ".."
 import "SchedulerUtils.js" as SchedulerUtils
 
-// Scheduler settings: where the data lives, backup and restore, and the
-// sleep hours that the timeline folds.
+// Scheduler settings: where the data lives and the sleep hours that the
+// timeline folds. Backup and restore live in Bar settings > Backup, where
+// they cover the whole bar and the Scheduler's data together.
 Item {
     id: root
 
@@ -13,15 +14,12 @@ Item {
 
     readonly property color okColor: "#4cb782"
 
-    // From get-settings / list-backups.
+    // From get-settings.
     property var info: ({})
-    property var backups: []
-    // Which inline editor is open: "", "data", "backup" or "restore".
+    // Which inline editor is open: "" or "data".
     property string editing: ""
     property bool working: false
     property string dataMessage: ""
-    property string backupMessage: ""
-    property bool backupMessageOk: true
 
     readonly property bool typing: editing !== "" || SchedulerData.picking
     readonly property var sleep: SchedulerData.sleep
@@ -40,17 +38,12 @@ Item {
         flick.contentY = 0
         editing = ""
         dataMessage = ""
-        backupMessage = ""
     }
 
     function reload() {
         SchedulerData.getSettings(result => {
             if (result && result.ok)
                 info = result
-        })
-        SchedulerData.listBackups(result => {
-            if (result && result.ok)
-                backups = result.backups
         })
     }
 
@@ -60,19 +53,6 @@ Item {
     Connections {
         target: SchedulerData
         function onDataRootChanged() { root.reload() }
-    }
-
-    function whenText(ms) {
-        return Qt.formatDateTime(new Date(ms), "ddd d MMM, HH:mm")
-    }
-
-    function describe(summary) {
-        if (!summary)
-            return ""
-        const n = (v, one, many) => v + " " + (v === 1 ? one : many)
-        return n(summary.projects, "project", "projects") + "  ·  "
-            + n(summary.tasks, "task", "tasks") + "  ·  "
-            + summary.scheduled + " scheduled"
     }
 
     // ---- actions ----
@@ -98,56 +78,6 @@ Item {
         SchedulerData.setDataDir("", "use", result => {
             working = false
             dataMessage = result.ok ? "Back to the default folder." : String(result.error || "")
-            reload()
-        })
-    }
-
-    function applyBackupDir(path) {
-        working = true
-        SchedulerData.setBackupDir(path, result => {
-            working = false
-            if (result.ok) {
-                editing = ""
-                reload()
-            } else {
-                backupEditor.error = String(result.error || "Could not use that folder")
-            }
-        })
-    }
-
-    function resetBackupDir() {
-        SchedulerData.setBackupDir("", () => reload())
-    }
-
-    function backupNow() {
-        working = true
-        backupMessage = ""
-        SchedulerData.backupNow(result => {
-            working = false
-            backupMessageOk = result.ok === true
-            backupMessage = result.ok
-                ? "Saved " + String(result.path).split("/").pop() + "  ·  " + describe(result.summary)
-                : String(result.error || "Backup failed")
-            reload()
-        })
-    }
-
-    function restoreFrom(path) {
-        working = true
-        backupMessage = ""
-        SchedulerData.restoreBackup(path, result => {
-            working = false
-            backupMessageOk = result.ok === true
-            if (result.ok) {
-                editing = ""
-                backupMessage = "Restored  ·  " + describe(result.summary)
-                    + (result.safetyBackup ? "\nPrevious data kept as " + String(result.safetyBackup).split("/").pop() : "")
-            } else {
-                if (editing === "restore")
-                    restoreEditor.error = String(result.error || "Restore failed")
-                else
-                    backupMessage = String(result.error || "Restore failed")
-            }
             reload()
         })
     }
@@ -188,7 +118,7 @@ Item {
                         text: root.info.dataDir || SchedulerData.dataRoot
                         color: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         elide: Text.ElideMiddle
                     }
                 }
@@ -242,7 +172,7 @@ Item {
                     text: root.dataMessage
                     color: root.okColor
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     wrapMode: Text.WordWrap
                 }
                 Text {
@@ -252,197 +182,8 @@ Item {
                     text: "The Scheduler desktop app keeps its own folder unless it is started with SCHEDULER_DATA_DIR."
                     color: Theme.alpha(Theme.textMuted, 0.8)
                     font.family: Theme.font
-                    font.pixelSize: 9
+                    font.pixelSize: 9 * Theme.fontScale
                     wrapMode: Text.WordWrap
-                }
-            }
-
-            // ================= Backup and restore =================
-            SchedulerSettingsCard {
-                icon: "download"
-                title: "Backup and restore"
-                subtitle: "Everything: projects, modules, tasks, the schedule and sleep hours."
-
-                Row {
-                    spacing: 6
-                    SchedulerPill {
-                        text: "Back up now"
-                        icon: "download"
-                        primary: true
-                        enabled: !root.working
-                        onClicked: root.backupNow()
-                    }
-                    SchedulerPill {
-                        text: "Restore from file…"
-                        icon: "folder"
-                        enabled: !root.working && root.editing !== "restore"
-                        onClicked: {
-                            root.editing = "restore"
-                            root.backupMessage = ""
-                            restoreEditor.open("")
-                        }
-                    }
-                }
-
-                SchedulerPathEditor {
-                    id: restoreEditor
-                    visible: root.editing === "restore"
-                    applyLabel: "Restore"
-                    browseKind: "file"
-                    placeholder: "/path/to/scheduler-backup.json"
-                    confirmApply: true
-                    busy: root.working
-                    onApplied: path => root.restoreFrom(path)
-                    onCancelled: root.editing = ""
-                }
-
-                Text {
-                    font.hintingPreference: Font.PreferDefaultHinting
-                    renderType: Text.NativeRendering
-                    visible: root.backupMessage !== ""
-                    width: parent.width
-                    text: root.backupMessage
-                    color: root.backupMessageOk ? root.okColor : Theme.critical
-                    font.family: Theme.font
-                    font.pixelSize: 10
-                    wrapMode: Text.WordWrap
-                }
-
-                // Backup folder
-                Item {
-                    width: parent.width
-                    height: 30
-                    Text {
-                        font.hintingPreference: Font.PreferDefaultHinting
-                        renderType: Text.NativeRendering
-                        id: folderLabel
-                        anchors { left: parent.left; verticalCenter: parent.verticalCenter }
-                        text: "Folder"
-                        color: Theme.textMuted
-                        font.family: Theme.font
-                        font.pixelSize: 10
-                    }
-                    Text {
-                        font.hintingPreference: Font.PreferDefaultHinting
-                        renderType: Text.NativeRendering
-                        anchors { left: folderLabel.right; leftMargin: 10; right: folderButtons.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
-                        text: root.info.backupDir || ""
-                        color: Theme.text
-                        font.family: Theme.font
-                        font.pixelSize: 10
-                        elide: Text.ElideMiddle
-                    }
-                    Row {
-                        id: folderButtons
-                        anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-                        spacing: 6
-                        SchedulerPill {
-                            visible: !!root.info.customBackupDir
-                            height: 24
-                            text: "Reset"
-                            onClicked: root.resetBackupDir()
-                        }
-                        SchedulerPill {
-                            height: 24
-                            text: "Change…"
-                            enabled: !root.working && root.editing !== "backup"
-                            onClicked: {
-                                root.editing = "backup"
-                                backupEditor.open(root.info.backupDir || "")
-                            }
-                        }
-                    }
-                }
-
-                SchedulerPathEditor {
-                    id: backupEditor
-                    visible: root.editing === "backup"
-                    applyLabel: "Use this folder"
-                    busy: root.working
-                    onApplied: path => root.applyBackupDir(path)
-                    onCancelled: root.editing = ""
-                }
-
-                // Recent backups
-                Text {
-                    font.hintingPreference: Font.PreferDefaultHinting
-                    renderType: Text.NativeRendering
-                    text: root.backups.length > 0 ? "RECENT BACKUPS" : "No backups in this folder yet."
-                    color: Theme.textMuted
-                    font.family: Theme.font
-                    font.pixelSize: 9
-                    font.weight: Font.DemiBold
-                    font.letterSpacing: root.backups.length > 0 ? 0.8 : 0
-                }
-
-                Repeater {
-                    model: root.backups.slice(0, 5)
-                    delegate: Rectangle {
-                        id: backupRow
-                        required property var modelData
-                        width: parent.width
-                        height: 46
-                        radius: 10
-                        color: Theme.alpha(Theme.text, 0.045)
-
-                        Column {
-                            anchors { left: parent.left; leftMargin: 11; right: restorePill.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
-                            spacing: 3
-                            Row {
-                                spacing: 6
-                                Text {
-                                    font.hintingPreference: Font.PreferDefaultHinting
-                                    renderType: Text.NativeRendering
-                                    text: root.whenText(backupRow.modelData.createdAtMs)
-                                    color: Theme.text
-                                    font.family: Theme.font
-                                    font.pixelSize: 11
-                                    font.weight: Font.Medium
-                                }
-                                Rectangle {
-                                    visible: backupRow.modelData.auto
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: autoText.implicitWidth + 10
-                                    height: 15
-                                    radius: 7.5
-                                    color: Theme.alpha(Theme.warning, 0.18)
-                                    Text {
-                                        font.hintingPreference: Font.PreferDefaultHinting
-                                        renderType: Text.NativeRendering
-                                        id: autoText
-                                        anchors.centerIn: parent
-                                        text: "before restore"
-                                        color: Theme.warning
-                                        font.family: Theme.font
-                                        font.pixelSize: 8
-                                        font.weight: Font.DemiBold
-                                    }
-                                }
-                            }
-                            Text {
-                                font.hintingPreference: Font.PreferDefaultHinting
-                                renderType: Text.NativeRendering
-                                width: parent.width
-                                text: root.describe(backupRow.modelData.summary)
-                                color: Theme.textMuted
-                                font.family: Theme.font
-                                font.pixelSize: 9
-                                elide: Text.ElideRight
-                            }
-                        }
-
-                        SchedulerPill {
-                            id: restorePill
-                            anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
-                            height: 26
-                            text: "Restore"
-                            confirm: true
-                            confirmLabel: "Restore now?"
-                            danger: false
-                            enabled: !root.working
-                            onClicked: root.restoreFrom(backupRow.modelData.path)
-                        }
-                    }
                 }
             }
 
@@ -462,7 +203,7 @@ Item {
                         text: "Fold sleep hours"
                         color: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                     }
                     Toggle {
                         anchors { right: parent.right; verticalCenter: parent.verticalCenter }
@@ -484,7 +225,7 @@ Item {
                         text: "From"
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                     }
                     SchedulerStepper {
                         x: 42
@@ -502,7 +243,7 @@ Item {
                         text: "To"
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                     }
                     SchedulerStepper {
                         anchors { right: parent.right; verticalCenter: parent.verticalCenter }
@@ -524,7 +265,7 @@ Item {
                         : "Off: every hour shows on the timeline."
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     wrapMode: Text.WordWrap
                 }
             }

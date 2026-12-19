@@ -64,7 +64,7 @@ Rectangle {
                 text: "Notifications"
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 14
+                font.pixelSize: 14 * Theme.fontScale
                 font.weight: Font.DemiBold
             }
 
@@ -74,7 +74,7 @@ Rectangle {
                 text: NotifyData.daemon
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
             }
         }
 
@@ -97,7 +97,7 @@ Rectangle {
                     text: "Do not disturb"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 13
+                    font.pixelSize: 13 * Theme.fontScale
                     font.weight: Font.Medium
                 }
 
@@ -107,7 +107,7 @@ Rectangle {
                                             : "Notifications appear as usual"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                     elide: Text.ElideRight
                 }
             }
@@ -134,7 +134,7 @@ Rectangle {
             color: NotifyData.error !== "" || (NotifyData.checked && !NotifyData.available)
                 ? Theme.warning : Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
             text: NotifyData.error !== "" ? NotifyData.error
                 : !NotifyData.checked ? "Checking the notification daemon…"
                 : !NotifyData.available ? NotifyData.reason

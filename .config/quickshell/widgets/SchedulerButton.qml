@@ -49,9 +49,8 @@ Rectangle {
     // A tiny beacon when today has scheduled items.
     Rectangle {
         anchors.right: parent.right
-        anchors.top: parent.top
         anchors.rightMargin: 4
-        anchors.topMargin: 3
+        y: BarState.bottomDocked ? parent.height - height - 3 : 3
         width: 5
         height: 5
         radius: 2.5

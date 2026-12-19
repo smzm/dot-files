@@ -46,14 +46,14 @@ ShellRoot {
         EqualizerOverlay {}
     }
 
-    // A reminder that has come due slides down under the bar, on every
+    // A reminder that has come due slides away from the bar edge, on every
     // screen, until it is dismissed or snoozed.
     Variants {
         model: Quickshell.screens
         ReminderToast {}
     }
 
-    // A scheduled task or module whose bell is on grows out of the scheduler
+    // A scheduled task or module whose bell is on grows away from the scheduler
     // icon as a small card, on every screen. The shell shows it itself; the
     // desktop's notification daemon is not involved.
     //   qs ipc call scheduleralert test [start|end]
@@ -69,6 +69,40 @@ ShellRoot {
         }
         function clear(): void {
             SchedulerAlertData.dismissAll()
+        }
+    }
+
+    // The app dock. It only shows on a workspace that has no windows, at the
+    // top or bottom edge (Bar settings > Dock). The picker is the overlay
+    // where installed apps are pinned to it.
+    Variants {
+        model: Quickshell.screens
+        Dock {}
+    }
+
+    Variants {
+        model: Quickshell.screens
+        DockPicker {}
+    }
+
+    //   qs ipc call dock pin firefox          (desktop entry id)
+    //   qs ipc call dock unpin firefox
+    //   qs ipc call dock position top|bottom
+    //   qs ipc call dock toggle               (turn the dock on / off)
+    IpcHandler {
+        target: "dock"
+        function pin(id: string): void {
+            DockData.pin(id)
+        }
+        function unpin(id: string): void {
+            DockData.unpin(id)
+        }
+        function position(edge: string): void {
+            if (edge === "top" || edge === "bottom")
+                DockData.position = edge
+        }
+        function toggle(): void {
+            DockData.enabled = !DockData.enabled
         }
     }
 

@@ -408,7 +408,7 @@ Rectangle {
         color: Theme.textMuted
         opacity: 0.75
         font.family: Theme.font
-        font.pixelSize: 14
+        font.pixelSize: 14 * Theme.fontScale
         font.weight: Font.DemiBold
         font.letterSpacing: 1.1
     }
@@ -571,7 +571,7 @@ Rectangle {
                         selectionColor: Theme.accent
                         selectedTextColor: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 18
+                        font.pixelSize: 18 * Theme.fontScale
                         wrapMode: TextEdit.Wrap
                         selectByMouse: true
                         persistentSelection: false
@@ -690,7 +690,7 @@ Rectangle {
                         opacity: blockItem.markdownSource.length === 0 ? 0.55 : 1
                         linkColor: Theme.accent
                         font.family: Theme.font
-                        font.pixelSize: 18
+                        font.pixelSize: 18 * Theme.fontScale
                         wrapMode: Text.Wrap
                         textFormat: blockItem.markdownSource.length === 0 ? Text.PlainText
                             : (card.richOk ? Text.RichText : Text.MarkdownText)
@@ -800,7 +800,7 @@ Rectangle {
             text: NoteData.dirty ? "Saving…" : "Saved"
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 13
+            font.pixelSize: 13 * Theme.fontScale
             opacity: card.markdownValue.length === 0 ? 0 : 0.5
             Behavior on opacity { NumberAnimation { duration: 240 } }
         }
@@ -816,7 +816,7 @@ Rectangle {
             text: words === 1 ? "1 word" : words + " words"
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 13
+            font.pixelSize: 13 * Theme.fontScale
             opacity: words === 0 ? 0 : 0.5
             Behavior on opacity { NumberAnimation { duration: 240 } }
         }

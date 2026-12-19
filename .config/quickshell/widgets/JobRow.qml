@@ -34,7 +34,7 @@ Rectangle {
             color: Theme.text
             elide: Text.ElideRight
             font.family: MediaData.fontFor(text)
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
             font.weight: Font.DemiBold
         }
 
@@ -64,7 +64,7 @@ Rectangle {
             maximumLineCount: 2
             elide: Text.ElideRight
             font.family: Theme.font
-            font.pixelSize: 10
+            font.pixelSize: 10 * Theme.fontScale
         }
     }
 

@@ -212,7 +212,7 @@ Item {
                                 text: SchedulerUtils.initial(cardItem.proj.name)
                                 color: cardItem.readableTint
                                 font.family: Theme.font
-                                font.pixelSize: 20
+                                font.pixelSize: 20 * Theme.fontScale
                                 font.weight: Font.Bold
                             }
                             Icon {
@@ -245,7 +245,7 @@ Item {
                                     text: cardItem.proj.name || "Untitled project"
                                     color: Theme.text
                                     font.family: Theme.font
-                                    font.pixelSize: 15
+                                    font.pixelSize: 15 * Theme.fontScale
                                     font.weight: Font.Bold
                                     elide: Text.ElideRight
                                 }
@@ -266,7 +266,7 @@ Item {
                                         text: "FROZEN"
                                         color: Theme.textMuted
                                         font.family: Theme.font
-                                        font.pixelSize: 8
+                                        font.pixelSize: 8 * Theme.fontScale
                                         font.weight: Font.DemiBold
                                         font.letterSpacing: 0.4
                                     }
@@ -285,7 +285,7 @@ Item {
                                     : cardItem.summary.modules + (cardItem.summary.modules === 1 ? " module" : " modules")
                                 color: Theme.textMuted
                                 font.family: Theme.font
-                                font.pixelSize: 10
+                                font.pixelSize: 10 * Theme.fontScale
                                 elide: Text.ElideRight
                             }
 
@@ -325,7 +325,7 @@ Item {
                                     color: cardItem.summary.pct === 100 && cardItem.summary.total > 0
                                         ? cardItem.readableTint : Theme.textMuted
                                     font.family: Theme.font
-                                    font.pixelSize: 10
+                                    font.pixelSize: 10 * Theme.fontScale
                                     font.weight: cardItem.summary.pct === 100 && cardItem.summary.total > 0 ? Font.DemiBold : Font.Normal
                                 }
                             }
@@ -406,7 +406,7 @@ Item {
                             text: "New project"
                             color: newMouse.containsMouse ? Theme.text : Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                             font.weight: Font.DemiBold
                         }
                     }
@@ -452,7 +452,7 @@ Item {
             text: SchedulerData.error !== "" ? "Scheduler data unavailable" : "No projects yet"
             color: Theme.text
             font.family: Theme.font
-            font.pixelSize: 13
+            font.pixelSize: 13 * Theme.fontScale
             font.weight: Font.DemiBold
         }
         Text {
@@ -465,7 +465,7 @@ Item {
                 : "Create a project to organize modules, tasks and daily plans."
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 10
+            font.pixelSize: 10 * Theme.fontScale
             wrapMode: Text.WordWrap
         }
         Rectangle {
@@ -486,7 +486,7 @@ Item {
                     text: "New project"
                     color: "#FFFFFF"
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
             }
@@ -533,7 +533,7 @@ Item {
                 text: SchedulerData.actionError
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }

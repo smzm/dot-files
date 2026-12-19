@@ -20,11 +20,14 @@ PanelWindow {
 
     screen: modelData
     anchors {
-        top: true
+        top: !BarState.bottomDocked
+        bottom: BarState.bottomDocked
         left: true
     }
     margins {
-        top: pill ? Math.round(pill.y) : 0
+        top: BarState.bottomDocked ? 0 : (pill ? Math.round(pill.y) : 0)
+        bottom: BarState.bottomDocked && pill
+            ? Math.round(Theme.barHeight - pill.y - pill.height) : 0
         left: pill ? Math.round(pill.x) : 0
     }
     implicitWidth: pill ? pill.width : 48
@@ -89,7 +92,7 @@ PanelWindow {
         text: root.pill ? root.pill.volumePercent + "%" : ""
         color: Theme.text
         font.family: Theme.font
-        font.pixelSize: 11
+        font.pixelSize: 11 * Theme.fontScale
         font.weight: Font.DemiBold
         renderType: Text.QtRendering
         visible: root.pinnedFullscreen && root.pill !== null && root.pill.showVolume

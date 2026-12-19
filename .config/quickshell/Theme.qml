@@ -5,7 +5,8 @@ import QtQuick
 Singleton {
     // Main colors
     readonly property color bg: "#1C1C1E"
-    readonly property color barBackground: "#00141416"
+    readonly property color barBackground: Qt.rgba(20 / 255, 20 / 255, 22 / 255,
+        Math.max(0, Math.min(0.82, BarState.backgroundOpacity)))
 
     // Surfaces
     readonly property color surface: "#12FFFFFF"
@@ -17,7 +18,10 @@ Singleton {
     readonly property color textMuted: "#A1A1A6"
 
     // Accent
-    readonly property color accent: "#0A84FF"
+    readonly property color accent: BarState.accentPreset === "violet" ? "#A78BFA"
+        : BarState.accentPreset === "mint" ? "#62DDBB"
+        : BarState.accentPreset === "rose" ? "#FB7185"
+        : "#0A84FF"
 
     // Thermal states: normal stays white, high is warm yellow, critical red.
     readonly property color warning: "#FFD60A"
@@ -43,14 +47,16 @@ Singleton {
     readonly property color holiday: "#FF6B6B"
 
     // Typography
-    readonly property string font: "JetBrainsMono Nerd Font"
+    readonly property string font: BarState.fontFamily
     readonly property string persianFont: "Vazirmatn"
-    readonly property int fontSize: 13
+    readonly property int fontSize: BarState.fontSize
+    readonly property real fontScale: Math.max(0.77, Math.min(1.38, fontSize / 13))
 
     // Dimensions
     // Even on purpose: the 26 px pills and 24 px workspace cells then sit on
     // whole pixels, so nothing is blurred half a pixel off-centre.
-    readonly property int barHeight: 38
+    readonly property int barHeight: BarState.barSize === "compact" ? 34
+        : BarState.barSize === "large" ? 46 : 38
 }
 
 

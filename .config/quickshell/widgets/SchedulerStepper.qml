@@ -71,7 +71,7 @@ Item {
         text: (root.value < 10 ? "0" : "") + root.value + ":00"
         color: Theme.text
         font.family: Theme.font
-        font.pixelSize: 12
+        font.pixelSize: 12 * Theme.fontScale
         font.weight: Font.DemiBold
     }
 

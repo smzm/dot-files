@@ -58,7 +58,7 @@ Item {
                 selectionColor: Theme.accent
                 selectedTextColor: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 selectByMouse: true
                 clip: true
                 onTextChanged: { root.path = text; if (root.error !== "") root.error = "" }
@@ -74,7 +74,7 @@ Item {
                 text: root.placeholder
                 color: Theme.alpha(Theme.textMuted, 0.7)
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
             }
 
             SchedulerPill {
@@ -124,7 +124,7 @@ Item {
                             text: modelData.label
                             color: picked ? Theme.text : Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 10
+                            font.pixelSize: 10 * Theme.fontScale
                             font.weight: picked ? Font.DemiBold : Font.Normal
                         }
                         MouseArea {
@@ -148,7 +148,7 @@ Item {
                 }
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 9
+                font.pixelSize: 9 * Theme.fontScale
                 wrapMode: Text.WordWrap
             }
         }
@@ -161,7 +161,7 @@ Item {
             text: root.error
             color: Theme.critical
             font.family: Theme.font
-            font.pixelSize: 10
+            font.pixelSize: 10 * Theme.fontScale
             wrapMode: Text.WordWrap
         }
 

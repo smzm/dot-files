@@ -67,7 +67,7 @@ Rectangle {
     // A small dot when the link is up but the internet is not.
     Rectangle {
         x: parent.width - 10
-        y: 3
+        y: BarState.bottomDocked ? parent.height - height - 3 : 3
         width: 6; height: 6; radius: 3
         color: Theme.tint(NetworkData.connectivity === "limited" ? 2 : 1, 0.3)
         opacity: root.trouble ? 1 : 0
@@ -80,8 +80,7 @@ Rectangle {
     // Package meter under the icon once the warning level is reached.
     Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 1
+        y: BarState.bottomDocked ? 1 : parent.height - height - 1
         width: 16 * Math.min(1, UsageData.percent / 100)
         Behavior on width { NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }
         height: 2

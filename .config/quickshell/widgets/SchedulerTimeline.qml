@@ -760,7 +760,7 @@ Item {
                 color: dayTitleMouse.containsMouse ? root.headerAccent : Theme.text
                 Behavior on color { ColorAnimation { duration: 160 } }
                 font.family: Theme.font
-                font.pixelSize: 17
+                font.pixelSize: 17 * Theme.fontScale
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }
@@ -805,7 +805,7 @@ Item {
                 color: root.dayComplete ? "#D6F5E4" : Theme.textMuted
                 Behavior on color { ColorAnimation { duration: 300 } }
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 elide: Text.ElideRight
             }
         }
@@ -842,7 +842,7 @@ Item {
                     text: "Today"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
                 MouseArea {
@@ -970,7 +970,7 @@ Item {
                 text: root.toastText
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }

@@ -273,7 +273,7 @@ Rectangle {
                 text: row.dev.name || row.dev.address
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 13
+                font.pixelSize: 13 * Theme.fontScale
                 elide: Text.ElideRight
             }
 
@@ -282,7 +282,7 @@ Rectangle {
                 text: card.statusOf(row.dev)
                 color: row.dev.connected ? Theme.accent : Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
                 elide: Text.ElideRight
             }
         }
@@ -325,7 +325,7 @@ Rectangle {
                 text: "Pair"
                 color: Theme.accent
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
                 font.weight: Font.DemiBold
             }
         }
@@ -352,7 +352,7 @@ Rectangle {
         bottomPadding: 2
         color: Theme.textMuted
         font.family: Theme.font
-        font.pixelSize: 11
+        font.pixelSize: 11 * Theme.fontScale
     }
 
     // Audio profile changes are delegated to PipeWire/PulseAudio via pactl.
@@ -415,7 +415,7 @@ Rectangle {
                     : "Device"
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: 12 * Theme.fontScale
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
                 leftPadding: 8
@@ -451,7 +451,7 @@ Rectangle {
                         text: parent.parent.label
                         color: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                     }
                 }
                 MouseArea {
@@ -495,7 +495,7 @@ Rectangle {
                 text: "Audio profile"
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 leftPadding: 8
                 topPadding: 5
                 bottomPadding: 2
@@ -571,7 +571,7 @@ Rectangle {
                     text: "Bluetooth"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 14
+                    font.pixelSize: 14 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
 
@@ -584,7 +584,7 @@ Rectangle {
                         : card.scanning ? "Scanning…" : "On"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                 }
             }
 
@@ -605,7 +605,7 @@ Rectangle {
                 : "Switch Bluetooth on to see and manage your devices."
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
             wrapMode: Text.WordWrap
         }
 
@@ -634,7 +634,7 @@ Rectangle {
                     text: "Devices"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                 }
 
                 Chip {
@@ -712,7 +712,7 @@ Rectangle {
                     : "No devices yet. Put a device in pairing mode and press Scan."
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
                 wrapMode: Text.WordWrap
             }
         }

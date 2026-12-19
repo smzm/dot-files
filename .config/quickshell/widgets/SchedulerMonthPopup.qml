@@ -328,7 +328,7 @@ Item {
                         elide: Text.ElideRight
                         color: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 18
+                        font.pixelSize: 18 * Theme.fontScale
                         font.weight: Font.Medium
                     }
 
@@ -343,7 +343,7 @@ Item {
                             text: root.jalaliTitle
                             color: Theme.textMuted
                             font.family: Theme.persianFont
-                            font.pixelSize: 11
+                            font.pixelSize: 11 * Theme.fontScale
                         }
 
                         Rectangle {
@@ -362,7 +362,7 @@ Item {
                                 text: "Today"
                                 color: Theme.accent
                                 font.family: Theme.font
-                                font.pixelSize: 10
+                                font.pixelSize: 10 * Theme.fontScale
                             }
 
                             MouseArea {
@@ -399,7 +399,7 @@ Item {
                         verticalAlignment: Text.AlignVCenter
                         color: index === 0 ? Theme.accent : Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         font.weight: index === 0 ? Font.DemiBold : Font.Normal
                     }
                 }
@@ -626,7 +626,7 @@ Item {
                         text: cell.modelData.valid ? String(cell.modelData.day) : ""
                         color: cell.isToday ? "#FFFFFF" : Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 14
+                        font.pixelSize: 14 * Theme.fontScale
                         font.weight: cell.isToday || cell.isSelected ? Font.DemiBold : Font.Normal
                     }
 
@@ -641,7 +641,7 @@ Item {
                             : ""
                         color: cell.isToday ? Qt.alpha("#FFFFFF", 0.9) : Theme.textMuted
                         font.family: Theme.persianFont
-                        font.pixelSize: 9
+                        font.pixelSize: 9 * Theme.fontScale
                     }
 
                     // Scheduled-day dot: accent while something is open,

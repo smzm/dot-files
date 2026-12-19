@@ -48,7 +48,7 @@ Column {
             text: arrow.glyph
             color: arrowMouse.containsMouse ? Theme.text : Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
         }
 
         Timer {
@@ -101,7 +101,7 @@ Column {
                 text: spin.value
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 17
+                font.pixelSize: 17 * Theme.fontScale
                 font.weight: Font.Medium
             }
 
@@ -122,7 +122,7 @@ Column {
         text: field.label
         color: Theme.textMuted
         font.family: Theme.font
-        font.pixelSize: 11
+        font.pixelSize: 11 * Theme.fontScale
     }
 
     Rectangle {
@@ -145,7 +145,7 @@ Column {
                 text: ":"
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 17
+                font.pixelSize: 17 * Theme.fontScale
             }
 
             Spinner {

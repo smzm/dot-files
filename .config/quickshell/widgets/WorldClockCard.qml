@@ -395,7 +395,7 @@ Rectangle {
             text: "↑"
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 10
+            font.pixelSize: 10 * Theme.fontScale
         }
 
         Text {
@@ -405,7 +405,7 @@ Rectangle {
             text: "↓"
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 10
+            font.pixelSize: 10 * Theme.fontScale
         }
 
         // the time now: yellow in daylight, pale at night
@@ -501,7 +501,7 @@ Rectangle {
                     horizontalAlignment: Text.AlignHCenter
                     color: row.info.isDay ? "#F2D12E" : "#AEB5CC"
                     font.family: Theme.font
-                    font.pixelSize: 14
+                    font.pixelSize: 14 * Theme.fontScale
                 }
 
                 Text {
@@ -510,7 +510,7 @@ Rectangle {
                     elide: Text.ElideRight
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 14
+                    font.pixelSize: 14 * Theme.fontScale
                     font.weight: Font.Medium
                 }
             }
@@ -521,7 +521,7 @@ Rectangle {
                 elide: Text.ElideRight
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
             }
         }
 
@@ -543,7 +543,7 @@ Rectangle {
                 text: row.info.time
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 22
+                font.pixelSize: 22 * Theme.fontScale
                 font.weight: Font.Medium
             }
 
@@ -552,7 +552,7 @@ Rectangle {
                 text: row.info.zoneText
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
             }
         }
 
@@ -697,7 +697,7 @@ Rectangle {
                         elide: Text.ElideRight
                         color: Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 20
+                        font.pixelSize: 20 * Theme.fontScale
                         font.weight: Font.Medium
                     }
 
@@ -709,7 +709,7 @@ Rectangle {
                         elide: Text.ElideRight
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                     }
 
                     Text {
@@ -720,7 +720,7 @@ Rectangle {
                         elide: Text.ElideRight
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                     }
                 }
             }

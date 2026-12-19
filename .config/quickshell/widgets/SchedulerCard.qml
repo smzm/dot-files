@@ -137,7 +137,7 @@ Item {
         if (pageKind === "newProject")
             return "Set up a new workspace"
         if (pageKind === "settings")
-            return "Data, backup and timeline"
+            return "Data location and timeline"
         if (pageKind === "project") {
             if (!currentProject)
                 return "Project"
@@ -856,7 +856,7 @@ Item {
                         text: "Projects"
                         color: "white"
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         font.weight: Font.DemiBold
                     }
                 }
@@ -942,7 +942,7 @@ Item {
                         text: "New"
                         color: "white"
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         font.weight: Font.DemiBold
                     }
                 }
@@ -994,7 +994,7 @@ Item {
                 alpha: root.titlePrevAlpha
                 restY: 1
                 color: Theme.text
-                font.pixelSize: 16
+                font.pixelSize: 16 * Theme.fontScale
                 font.weight: Font.DemiBold
             }
 
@@ -1004,7 +1004,7 @@ Item {
                 alpha: root.titleCurAlpha
                 restY: 1
                 color: Theme.text
-                font.pixelSize: 16
+                font.pixelSize: 16 * Theme.fontScale
                 font.weight: Font.DemiBold
             }
 
@@ -1014,7 +1014,7 @@ Item {
                 alpha: root.subPrevAlpha
                 restY: 21
                 color: Theme.textMuted
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 maximumLineCount: 1
             }
 
@@ -1024,7 +1024,7 @@ Item {
                 alpha: root.subCurAlpha
                 restY: 21
                 color: Theme.textMuted
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 maximumLineCount: 1
             }
         }

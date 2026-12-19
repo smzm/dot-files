@@ -103,7 +103,7 @@ Item {
             text: sky.demo ? "Preview: " + sky.demo[0] : ""
             color: Theme.text
             font.family: Theme.font
-            font.pixelSize: 10
+            font.pixelSize: 10 * Theme.fontScale
         }
     }
 }

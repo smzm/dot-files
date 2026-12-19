@@ -158,7 +158,7 @@ Item {
                         text: chapterMark.modelData.title
                         color: "#FFFFFF"
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         elide: Text.ElideRight
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.NoWrap

@@ -82,7 +82,7 @@ Item {
                 text: MediaData.chapter ? MediaData.chapter.title : ""
                 color: "#FFFFFF"
                 font.family: Theme.font
-                font.pixelSize: 13
+                font.pixelSize: 13 * Theme.fontScale
                 elide: Text.ElideRight
                 wrapMode: Text.NoWrap
             }
@@ -172,7 +172,7 @@ Item {
                 text: MediaData.cueText
                 color: "#FFFFFF"
                 font.family: MediaData.fontFor(text)
-                font.pixelSize: 14
+                font.pixelSize: 14 * Theme.fontScale
             }
         }
 
@@ -211,7 +211,7 @@ Item {
                 text: MediaData.fmtTime(seekBar.shown)
                 color: "#FFFFFF"
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
             }
             SeekBar {
                 id: seekBar
@@ -236,7 +236,7 @@ Item {
                     : MediaData.fmtTime(MediaData.length)
                 color: "#FFFFFF"
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
 
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                 TapHandler {

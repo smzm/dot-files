@@ -18,6 +18,14 @@ Item {
     id: root
 
     property bool open: false
+    property bool showReminder: true
+    property bool showNotes: true
+    property bool showFeeds: true
+    property bool showNotifications: true
+    readonly property int visibleToolCount: (showReminder ? 1 : 0)
+        + (showNotes ? 1 : 0) + (showFeeds ? 1 : 0)
+        + (showNotifications ? 1 : 0)
+    readonly property bool anyToolEnabled: visibleToolCount > 0
     // True while the reminder popup is showing, so its button stays lit.
     property bool reminderActive: false
 
@@ -89,7 +97,9 @@ Item {
     // previous one, nearest the "<" first, at the original overall speed.
     readonly property real stagger: 0.3
     function toolProgress(order) {
-        const total = 1 + stagger * (toolRow.children.length - 1)
+        if (visibleToolCount <= 0)
+            return 0
+        const total = 1 + stagger * (visibleToolCount - 1)
         return ease(Math.max(0, Math.min(1, progress * total - stagger * order)))
     }
 
@@ -142,7 +152,9 @@ Item {
             color: Theme.accent
             border.width: 1.5
             border.color: Theme.bg
-            anchors { right: parent.right; top: parent.top; rightMargin: 1; topMargin: 1 }
+            anchors.right: parent.right
+            anchors.rightMargin: 1
+            y: BarState.bottomDocked ? parent.height - height - 1 : 1
         }
 
         MouseArea {
@@ -210,8 +222,10 @@ Item {
 
             Slot {
                 id: feedsSlot
-                // Left-most tool, so it leaves last.
-                order: 3
+                // Left-most visible tool, so it leaves last.
+                visible: root.showFeeds
+                order: (root.showNotifications ? 1 : 0)
+                    + (root.showNotes ? 1 : 0) + (root.showReminder ? 1 : 0)
 
                 ToolButton {
                     id: feedsBtn
@@ -228,7 +242,8 @@ Item {
 
             Slot {
                 id: reminderSlot
-                order: 2
+                visible: root.showReminder
+                order: (root.showNotifications ? 1 : 0) + (root.showNotes ? 1 : 0)
 
                 ToolButton {
                     id: reminderBtn
@@ -245,7 +260,8 @@ Item {
 
             Slot {
                 id: notesSlot
-                order: 1
+                visible: root.showNotes
+                order: root.showNotifications ? 1 : 0
 
                 ToolButton {
                     id: notesBtn
@@ -261,6 +277,7 @@ Item {
 
             Slot {
                 id: notifySlot
+                visible: root.showNotifications
                 order: 0
 
                 ToolButton {

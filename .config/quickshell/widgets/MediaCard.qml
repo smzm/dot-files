@@ -331,7 +331,7 @@ Rectangle {
             text: "Nothing is playing"
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 13
+            font.pixelSize: 13 * Theme.fontScale
         }
         Chip {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -422,7 +422,7 @@ Rectangle {
                         text: MediaData.source
                         color: Theme.textMuted
                         font.family: Theme.font
-                        font.pixelSize: 11
+                        font.pixelSize: 11 * Theme.fontScale
                     }
                 }
 
@@ -434,7 +434,7 @@ Rectangle {
                     wrapMode: Text.Wrap
                     maximumLineCount: 2
                     font.family: MediaData.fontFor(text)
-                    font.pixelSize: 17
+                    font.pixelSize: 17 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
 
@@ -445,7 +445,7 @@ Rectangle {
                     color: "#D9FFFFFF"
                     elide: Text.ElideRight
                     font.family: MediaData.fontFor(text)
-                    font.pixelSize: 13
+                    font.pixelSize: 13 * Theme.fontScale
                 }
             }
         }
@@ -485,7 +485,7 @@ Rectangle {
                     text: MediaData.chapter ? MediaData.chapter.title : ""
                     color: chapterHover.hovered ? Theme.text : Theme.textMuted
                     font.family: MediaData.fontFor(text)
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
 
                     HoverHandler { id: chapterHover; cursorShape: Qt.PointingHandCursor }
                     TapHandler { onTapped: card.pane = card.pane === "chapters" ? "main" : "chapters" }
@@ -496,7 +496,7 @@ Rectangle {
                     text: card.fmt(MediaData.position)
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                 }
                 Text {
                     anchors.right: parent.right
@@ -506,7 +506,7 @@ Rectangle {
                         : card.fmt(MediaData.length)
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
 
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                     TapHandler {
@@ -921,7 +921,7 @@ Rectangle {
                     horizontalAlignment: Text.AlignRight
                     elide: Text.ElideRight
                     font.family: Theme.font
-                    font.pixelSize: 11
+                    font.pixelSize: 11 * Theme.fontScale
                     color: save.phase === "error" ? Theme.holiday
                         : save.busy || save.phase === "ask" ? Theme.accent
                         : Theme.textMuted
@@ -1061,7 +1061,7 @@ Rectangle {
                 text: String(MediaData.upcomingQueue.length)
                 color: "#1C1C1E"
                 font.family: Theme.font
-                font.pixelSize: 8
+                font.pixelSize: 8 * Theme.fontScale
                 font.weight: Font.Bold
             }
         }

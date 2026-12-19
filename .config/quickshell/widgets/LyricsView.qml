@@ -111,7 +111,7 @@ Item {
                 text: line.modelData.text
                 color: line.current || tap.containsMouse ? Theme.text : Theme.textMuted
                 font.family: MediaData.fontFor(line.modelData.text)
-                font.pixelSize: line.current ? 16 : 14
+                font.pixelSize: (line.current ? 16 : 14) * Theme.fontScale
                 font.weight: line.current ? Font.DemiBold : Font.Normal
 
                 Behavior on color { ColorAnimation { duration: 160 } }
@@ -173,7 +173,7 @@ Item {
             color: Theme.text
             opacity: 0.85
             font.family: MediaData.fontFor(MediaData.plainLyrics)
-            font.pixelSize: 14
+            font.pixelSize: 14 * Theme.fontScale
         }
 
         Connections {

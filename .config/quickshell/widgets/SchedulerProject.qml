@@ -601,7 +601,7 @@ Item {
                 text: section.label
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 font.weight: Font.DemiBold
                 font.letterSpacing: 1.0
             }
@@ -620,7 +620,7 @@ Item {
                     text: section.count
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 9
+                    font.pixelSize: 9 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
             }
@@ -668,7 +668,7 @@ Item {
             id: labelMetrics
             font.family: Theme.font
             font.hintingPreference: Font.PreferDefaultHinting
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
             font.weight: row.current ? Font.DemiBold : Font.Normal
             text: row.node.name
         }
@@ -790,7 +790,7 @@ Item {
                 elide: Text.ElideRight
                 maximumLineCount: 1
                 font.family: Theme.font
-                font.pixelSize: 11
+                font.pixelSize: 11 * Theme.fontScale
                 font.weight: row.current ? Font.DemiBold : Font.Normal
                 font.strikeout: row.node.kind === "task" && row.node.done
                 opacity: row.textShown
@@ -921,7 +921,7 @@ Item {
                     text: modCard.moduleData.name || "Untitled module"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 12
+                    font.pixelSize: 12 * Theme.fontScale
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                 }
@@ -944,7 +944,7 @@ Item {
                         + "  ·  " + modCard.stats.total + (modCard.stats.total === 1 ? " task" : " tasks")
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 elide: Text.ElideRight
             }
 
@@ -973,7 +973,7 @@ Item {
                 text: modCard.stats.done + "/" + modCard.stats.total
                 color: Theme.textMuted
                 font.family: Theme.font
-                font.pixelSize: 9
+                font.pixelSize: 9 * Theme.fontScale
             }
         }
 
@@ -1298,7 +1298,7 @@ Item {
                         text: taskCard.taskData ? (taskCard.taskData.name || "Untitled task") : ""
                         color: st ? root.mixColor(st.color, Theme.text, k) : Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 12
+                        font.pixelSize: 12 * Theme.fontScale
                         font.weight: st && k < 0.5 ? st.weight : Font.DemiBold
                         elide: Text.ElideRight
                         font.strikeout: taskCard.done
@@ -1323,7 +1323,7 @@ Item {
                             text: taskCard.due.label
                             color: taskCard.due.overdue ? Theme.critical : Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 9
+                            font.pixelSize: 9 * Theme.fontScale
                             font.weight: Font.DemiBold
                         }
                     }
@@ -1355,7 +1355,7 @@ Item {
                     }
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     elide: Text.ElideRight
                 }
             }
@@ -1460,7 +1460,7 @@ Item {
                             : ""
                         color: Theme.alpha(Theme.text, 0.9)
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         wrapMode: Text.WordWrap
                         elide: Text.ElideRight
                         maximumLineCount: 2
@@ -1481,7 +1481,7 @@ Item {
                         }
                         color: Theme.alpha(Theme.text, 0.7)
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         elide: Text.ElideRight
                     }
 
@@ -1498,7 +1498,7 @@ Item {
                             text: root.ready ? root.summary.pct + "%" : "—"
                             color: SchedulerUtils.lighten(root.tint, 0.38)
                             font.family: Theme.font
-                            font.pixelSize: 22
+                            font.pixelSize: 22 * Theme.fontScale
                             font.weight: Font.DemiBold
                         }
                         Text {
@@ -1508,7 +1508,7 @@ Item {
                             text: "complete"
                             color: Theme.alpha(Theme.text, 0.62)
                             font.family: Theme.font
-                            font.pixelSize: 9
+                            font.pixelSize: 9 * Theme.fontScale
                         }
                     }
 
@@ -1576,7 +1576,7 @@ Item {
                         text: "Add task"
                         color: root.composerMode === "task" ? Theme.text : Theme.alpha(Theme.text, 0.86)
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         font.weight: Font.DemiBold
                     }
                 }
@@ -1622,7 +1622,7 @@ Item {
                         text: root.isModule ? "Add submodule" : "Add module"
                         color: root.composerMode === "module" ? Theme.text : Theme.alpha(Theme.text, 0.86)
                         font.family: Theme.font
-                        font.pixelSize: 10
+                        font.pixelSize: 10 * Theme.fontScale
                         font.weight: Font.DemiBold
                     }
                 }
@@ -1645,7 +1645,7 @@ Item {
                 text: "Right-click for actions"
                 color: Theme.alpha(Theme.textMuted, 0.78)
                 font.family: Theme.font
-                font.pixelSize: 9
+                font.pixelSize: 9 * Theme.fontScale
                 elide: Text.ElideRight
             }
 
@@ -1661,7 +1661,7 @@ Item {
                     text: "Frozen project  ·  read-only"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                 }
             }
         }
@@ -1770,7 +1770,7 @@ Item {
             text: root.isModule ? "This module is empty" : "This project is empty"
             color: Theme.text
             font.family: Theme.font
-            font.pixelSize: 12
+            font.pixelSize: 12 * Theme.fontScale
             font.weight: Font.DemiBold
         }
         Text {
@@ -1783,7 +1783,7 @@ Item {
                 : root.isModule ? "Add a task or a submodule inside it." : "Add a task or a module to get started."
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 10
+            font.pixelSize: 10 * Theme.fontScale
             wrapMode: Text.WordWrap
         }
         Rectangle {
@@ -1805,7 +1805,7 @@ Item {
                     text: "Add task"
                     color: "#FFFFFF"
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
             }
@@ -1851,7 +1851,7 @@ Item {
             text: SchedulerData.loaded && !root.project ? "Project not found" : "Opening project…"
             color: Theme.textMuted
             font.family: Theme.font
-            font.pixelSize: 11
+            font.pixelSize: 11 * Theme.fontScale
         }
     }
 
@@ -1891,7 +1891,7 @@ Item {
                 text: SchedulerData.actionError
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }
@@ -1957,7 +1957,7 @@ Item {
                     : "New task in  ") + root.targetName
                 color: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }
@@ -2005,7 +2005,7 @@ Item {
                 selectionColor: Theme.accent
                 selectedTextColor: Theme.text
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: 12 * Theme.fontScale
                 maximumLength: 160
                 selectByMouse: true
                 clip: true
@@ -2023,7 +2023,7 @@ Item {
                 text: root.composerMode === "module" ? "Module name…" : "Task name…"
                 color: Theme.alpha(Theme.textMuted, 0.7)
                 font.family: Theme.font
-                font.pixelSize: 12
+                font.pixelSize: 12 * Theme.fontScale
             }
         }
 
@@ -2044,7 +2044,7 @@ Item {
                     text: "Duration"
                     color: Theme.textMuted
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                 }
                 Item { width: 3; height: 1 }
                 Repeater {
@@ -2066,7 +2066,7 @@ Item {
                             text: modelData.label
                             color: selected ? Theme.text : Theme.textMuted
                             font.family: Theme.font
-                            font.pixelSize: 9
+                            font.pixelSize: 9 * Theme.fontScale
                             font.weight: selected ? Font.DemiBold : Font.Normal
                         }
                         MouseArea {
@@ -2090,7 +2090,7 @@ Item {
                 text: SchedulerData.actionError
                 color: Theme.critical
                 font.family: Theme.font
-                font.pixelSize: 10
+                font.pixelSize: 10 * Theme.fontScale
                 elide: Text.ElideRight
             }
 
@@ -2114,7 +2114,7 @@ Item {
                         : root.composerMode === "module" ? "Add" : "Add task"
                     color: "#FFFFFF"
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
                 MouseArea {
@@ -2169,7 +2169,7 @@ Item {
                     text: "Cancel"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
                 MouseArea {
@@ -2195,7 +2195,7 @@ Item {
                     text: root.allSelected ? "None" : "All"
                     color: Theme.text
                     font.family: Theme.font
-                    font.pixelSize: 10
+                    font.pixelSize: 10 * Theme.fontScale
                     font.weight: Font.DemiBold
                 }
                 MouseArea {
@@ -2255,7 +2255,7 @@ Item {
                             text: modelData.label
                             color: Theme.text
                             font.family: Theme.font
-                            font.pixelSize: 10
+                            font.pixelSize: 10 * Theme.fontScale
                             font.weight: Font.DemiBold
                         }
                     }

@@ -10,6 +10,16 @@ PanelWindow {
     required property var modelData
     screen: modelData
 
+    // The settings shortcut is transient, but its position is fixed at the
+    // far-right end of the bar so it never follows the double-click location.
+    property bool settingsShortcutShown: false
+    property bool settingsWindowOpen: false
+
+    // While the settings button is showing, this screen's dock shows its "+"
+    // tile too. Both go away together.
+    onSettingsShortcutShownChanged: BarState.setEditing(modelData.name, settingsShortcutShown)
+    Component.onDestruction: BarState.setEditing(modelData.name, false)
+
     // Track fullscreen on this monitor so the media trigger and popup can
     // yield to the fullscreen client unless the player has been pinned.
     readonly property bool fullscreenOnThisScreen: {
@@ -37,10 +47,54 @@ PanelWindow {
     anchors {
         left: true
         right: true
-        top: true
+        top: !BarState.bottomDocked
+        bottom: BarState.bottomDocked
     }
 
     implicitHeight: Theme.barHeight
+
+    // A vertical drag anywhere on the bar switches its dock edge. Pointer
+    // handlers stay passive for ordinary clicks, so every button keeps its
+    // existing behavior; only a deliberate drag takes over the gesture.
+    DragHandler {
+        id: dockDrag
+        parent: bar.contentItem
+        target: null
+        acceptedButtons: Qt.LeftButton
+        enabled: !bar.settingsWindowOpen
+        dragThreshold: 10
+        grabPermissions: PointerHandler.CanTakeOverFromItems
+        xAxis.enabled: false
+        yAxis.enabled: true
+        cursorShape: active ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+        property bool changedThisDrag: false
+
+        onActiveChanged: {
+            if (active)
+                changedThisDrag = false
+        }
+
+        onCentroidChanged: {
+            if (!active || changedThisDrag)
+                return
+
+            // Use the pointer's screen-space position, not just drag distance:
+            // the dock changes only when the user actually drags to the other
+            // screen edge, rather than after a short accidental movement.
+            const screenY = BarState.bottomDocked
+                ? modelData.height - Theme.barHeight + centroid.position.y
+                : centroid.position.y
+            // Switch while the pointer is still over the bar after it snaps.
+            const edgeZone = Theme.barHeight / 2
+            if (!BarState.bottomDocked && screenY >= modelData.height - edgeZone) {
+                BarState.setBottomDocked(true)
+                changedThisDrag = true
+            } else if (BarState.bottomDocked && screenY <= edgeZone) {
+                BarState.setBottomDocked(false)
+                changedThisDrag = true
+            }
+        }
+    }
 
     // Make the actual window transparent
     color: "transparent"
@@ -51,8 +105,74 @@ PanelWindow {
         color: Theme.barBackground
     }
 
+    // Only the empty background responds to the double-click shortcut. The
+    // module items are stacked above this catcher and keep their own gestures.
+    MouseArea {
+        id: barBackgroundMouse
+        anchors.fill: parent
+        acceptedButtons: Qt.LeftButton
+        enabled: !bar.settingsWindowOpen
+        onDoubleClicked: mouse => {
+            if (!BarState.doubleClickSettingsEnabled)
+                return
+            bar.settingsShortcutShown = !bar.settingsShortcutShown
+        }
+    }
+
+    // The gear occupies a dedicated fixed slot at the right edge. The power
+    // module yields this slot while the shortcut is visible, keeping a clear
+    // gap and allowing the rest of the right-side modules to flow left.
+    Rectangle {
+        id: settingsShortcut
+        z: 100
+        width: 34
+        height: 34
+        radius: 12
+        anchors.right: parent.right
+        anchors.rightMargin: 12
+        anchors.verticalCenter: parent.verticalCenter
+        visible: true
+        enabled: bar.settingsShortcutShown
+        opacity: bar.settingsShortcutShown ? 1 : 0
+        scale: bar.settingsShortcutShown ? 1 : 0.82
+        color: settingsShortcutMouse.containsMouse ? Theme.alpha(Theme.accent, 0.27)
+            : Theme.alpha(Theme.accent, 0.16)
+        border.width: 1
+        border.color: Theme.alpha(Theme.accent, 0.5)
+        Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: 190; easing.type: Easing.OutBack } }
+        Icon {
+            anchors.centerIn: parent
+            name: "gear"
+            size: 18
+            color: Theme.text
+        }
+        MouseArea {
+            id: settingsShortcutMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: bar.settingsShortcutShown
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+                popup.dismiss()
+                tray.closeMenu()
+                foldTools.open = false
+                bar.settingsWindowOpen = true
+                bar.settingsShortcutShown = false
+            }
+        }
+    }
+
+    BarSettingsWindow {
+        id: barSettings
+        targetScreen: modelData
+        open: bar.settingsWindowOpen
+        onCloseRequested: bar.settingsWindowOpen = false
+    }
+
     // Left side
     Workspaces {
+        visible: BarState.showWorkspaces
         anchors {
             left: parent.left
             leftMargin: 12
@@ -63,6 +183,7 @@ PanelWindow {
     // Center
     Clock {
         id: clock
+        enabledOnBar: BarState.showClock
         anchors.centerIn: parent
         onDateClicked: popup.openClick("calendar")
         onDateRightClicked: popup.pinClick("calendar")
@@ -73,20 +194,28 @@ PanelWindow {
     // Weather pill, left of the clock
     Weather {
         id: weather
+        visible: BarState.showWeather
+        width: BarState.showWeather ? implicitWidth : 0
         onClicked: popup.openClick("weather")
         onRightClicked: popup.pinClick("weather")
         anchors {
             right: clock.left
-            rightMargin: 18
+            rightMargin: BarState.showWeather ? 18 : 0
             verticalCenter: parent.verticalCenter
         }
     }
 
     // Fold-out tools, left of the weather pill: the "<" button slides out
     // the reminder button and the notification switch. Hovering either shows
-    // its card in the shared popup below.
+    // its card in the shared popup, on the side away from the bar edge.
     FoldTools {
         id: foldTools
+        visible: BarState.showTools && anyToolEnabled
+        width: BarState.showTools && anyToolEnabled ? implicitWidth : 0
+        showReminder: BarState.showReminder
+        showNotes: BarState.showNotes
+        showFeeds: BarState.showFeeds
+        showNotifications: BarState.showNotifications
         reminderActive: popup.target === "reminder"
         notesActive: popup.target === "notes"
         feedsActive: popup.target === "feeds"
@@ -100,7 +229,7 @@ PanelWindow {
         onNotifyRightClicked: popup.pinClick("notification")
         anchors {
             right: weather.left
-            rightMargin: 14
+            rightMargin: BarState.showTools && foldTools.anyToolEnabled ? 14 : 0
             verticalCenter: parent.verticalCenter
         }
     }
@@ -108,12 +237,14 @@ PanelWindow {
     // Media pill, right of the clock: playing or not, hover for the player
     MediaPill {
         id: media
+        visible: BarState.showMedia
+        width: BarState.showMedia ? implicitWidth : 0
         screenName: modelData.name
         fullscreenActive: bar.fullscreenOnThisScreen
         onRightClicked: popup.pinClick("media")
         anchors {
             left: clock.right
-            leftMargin: 18
+            leftMargin: BarState.showMedia ? 18 : 0
             verticalCenter: parent.verticalCenter
         }
     }
@@ -122,6 +253,8 @@ PanelWindow {
     // timeline and slides into its projects board.
     SchedulerButton {
         id: schedulerBtn
+        visible: BarState.showScheduler
+        width: BarState.showScheduler ? implicitWidth : 0
         Component.onCompleted: BarState.registerScheduler(modelData.name, schedulerBtn)
         Component.onDestruction: BarState.unregisterScheduler(modelData.name, schedulerBtn)
         // The icon glows while an alert hangs from it.
@@ -133,7 +266,7 @@ PanelWindow {
         onRightClicked: popup.pinClick("scheduler")
         anchors {
             left: media.right
-            leftMargin: 8
+            leftMargin: BarState.showScheduler ? 8 : 0
             verticalCenter: parent.verticalCenter
         }
     }
@@ -145,6 +278,7 @@ PanelWindow {
         id: popup
         screen: modelData
         fullscreenActive: bar.fullscreenOnThisScreen
+        bottomDocked: BarState.bottomDocked
 
         // Every popup is centered under its own trigger. These are absolute
         // X positions inside the screen-wide PopupHost surface.
@@ -214,17 +348,17 @@ PanelWindow {
             // similar-search flow keeps its longer, dedicated hold.
             const holdForSimilarSearch = MediaData.similarSearchPopupHoldPending
             MediaData.similarSearchPopupHoldPending = false
-            hideTimer.interval = holdForSimilarSearch ? 5000 : 500
+            hideTimer.interval = holdForSimilarSearch ? 5000 : BarState.popupCloseDelay
             hideTimer.restart()
         }
     }
 
     Timer {
         id: hideTimer
-        interval: 500
+        interval: BarState.popupCloseDelay
         onTriggered: {
             popup.target = popup.pinned
-            interval = 500
+            interval = BarState.popupCloseDelay
         }
     }
 
@@ -236,23 +370,27 @@ PanelWindow {
     // Internet group: network manager and VPN, set apart from the system group.
     NetworkButton {
         id: networkBtn
+        visible: BarState.showNetwork
+        width: BarState.showNetwork ? implicitWidth : 0
         onClicked: popup.openClick("network")
         onRightClicked: popup.pinClick("network")
         anchors {
             right: vpnBtn.left
-            rightMargin: 8
+            rightMargin: BarState.showNetwork ? 8 : 0
             verticalCenter: parent.verticalCenter
         }
     }
 
     VpnButton {
         id: vpnBtn
+        visible: BarState.showVpn
+        width: BarState.showVpn ? implicitWidth : 0
         pinned: popup.isPinned("vpn")
         onClicked: popup.openClick("vpn")
         onRightClicked: popup.pinClick("vpn")
         anchors {
             right: systemBtn.left
-            rightMargin: 26
+            rightMargin: BarState.showVpn ? 26 : 0
             verticalCenter: parent.verticalCenter
         }
     }
@@ -261,43 +399,51 @@ PanelWindow {
     // then the power menu at the far edge.
     SystemButton {
         id: systemBtn
+        visible: BarState.showSystem
+        width: BarState.showSystem ? implicitWidth : 0
         onClicked: popup.openClick("system")
         onRightClicked: popup.pinClick("system")
         anchors {
             right: bluetoothBtn.left
-            rightMargin: 8
+            rightMargin: BarState.showSystem ? 8 : 0
             verticalCenter: parent.verticalCenter
         }
     }
 
     BluetoothButton {
         id: bluetoothBtn
+        visible: BarState.showBluetooth
+        width: BarState.showBluetooth ? implicitWidth : 0
         onClicked: popup.openClick("bluetooth")
         onRightClicked: popup.pinClick("bluetooth")
         anchors {
             right: monitorBtn.left
-            rightMargin: 8
+            rightMargin: BarState.showBluetooth ? 8 : 0
             verticalCenter: parent.verticalCenter
         }
     }
 
     MonitorButton {
         id: monitorBtn
+        visible: BarState.showMonitor
+        width: BarState.showMonitor ? implicitWidth : 0
         onClicked: popup.openClick("monitor")
         onRightClicked: popup.pinClick("monitor")
         screenName: modelData.name
         anchors {
             right: tray.left
-            rightMargin: 26
+            rightMargin: BarState.showMonitor ? 26 : 0
             verticalCenter: parent.verticalCenter
         }
     }
 
     Tray {
         id: tray
+        visible: BarState.showTray
+        width: BarState.showTray ? implicitWidth : 0
         anchors {
             right: powerBtn.left
-            rightMargin: 12
+            rightMargin: BarState.showTray ? 12 : 0
             verticalCenter: parent.verticalCenter
             verticalCenterOffset: tray.pixelAlignedCenterOffset
         }
@@ -305,13 +451,88 @@ PanelWindow {
 
     PowerButton {
         id: powerBtn
+        visible: BarState.showPower
+        width: BarState.showPower ? implicitWidth : 0
         onClicked: popup.openClick("power")
         onRightClicked: popup.pinClick("power")
         anchors {
             right: parent.right
-            rightMargin: 12
+            // Reserve the fixed settings-gear slot even when the power module
+            // is hidden, so the gear never overlaps the tray or another icon.
+            rightMargin: bar.settingsShortcutShown ? 54 : (BarState.showPower ? 12 : 0)
             verticalCenter: parent.verticalCenter
         }
+    }
+
+    function closePopupIfHidden(name, enabled) {
+        if (enabled)
+            return
+        if (popup.isPinned(name))
+            popup.unpinAll()
+        if (popup.target === name)
+            popup.dismiss()
+    }
+
+    function closeToolPopupsIfHidden() {
+        if (!BarState.showTools) {
+            foldTools.open = false
+            closePopupIfHidden("reminder", false)
+            closePopupIfHidden("notes", false)
+            closePopupIfHidden("feeds", false)
+            closePopupIfHidden("notification", false)
+        } else if (!foldTools.anyToolEnabled) {
+            foldTools.open = false
+        }
+    }
+
+    Connections {
+        target: BarState
+        function onShowWeatherChanged() { bar.closePopupIfHidden("weather", BarState.showWeather) }
+        function onShowClockChanged() {
+            bar.closePopupIfHidden("clock", BarState.showClock)
+            bar.closePopupIfHidden("calendar", BarState.showClock)
+        }
+        function onShowToolsChanged() { bar.closeToolPopupsIfHidden() }
+        function onShowReminderChanged() {
+            bar.closePopupIfHidden("reminder", BarState.showTools && BarState.showReminder)
+            if (!foldTools.anyToolEnabled) foldTools.open = false
+        }
+        function onShowNotesChanged() {
+            bar.closePopupIfHidden("notes", BarState.showTools && BarState.showNotes)
+            if (!foldTools.anyToolEnabled) foldTools.open = false
+        }
+        function onShowFeedsChanged() {
+            bar.closePopupIfHidden("feeds", BarState.showTools && BarState.showFeeds)
+            if (!foldTools.anyToolEnabled) foldTools.open = false
+        }
+        function onShowNotificationsChanged() {
+            bar.closePopupIfHidden("notification", BarState.showTools && BarState.showNotifications)
+            if (!foldTools.anyToolEnabled) foldTools.open = false
+        }
+        function onShowMediaChanged() { bar.closePopupIfHidden("media", BarState.showMedia) }
+        function onShowSchedulerChanged() { bar.closePopupIfHidden("scheduler", BarState.showScheduler) }
+        function onShowNetworkChanged() { bar.closePopupIfHidden("network", BarState.showNetwork) }
+        function onShowVpnChanged() { bar.closePopupIfHidden("vpn", BarState.showVpn) }
+        function onShowSystemChanged() { bar.closePopupIfHidden("system", BarState.showSystem) }
+        function onShowBluetoothChanged() { bar.closePopupIfHidden("bluetooth", BarState.showBluetooth) }
+        function onShowMonitorChanged() { bar.closePopupIfHidden("monitor", BarState.showMonitor) }
+        function onShowTrayChanged() { if (!BarState.showTray) tray.closeMenu() }
+        function onShowPowerChanged() { bar.closePopupIfHidden("power", BarState.showPower) }
+    }
+
+    function moduleEnabled(name) {
+        if (name === "weather") return BarState.showWeather
+        if (name === "media") return BarState.showMedia
+        if (name === "network") return BarState.showNetwork
+        if (name === "system") return BarState.showSystem
+        if (name === "bluetooth") return BarState.showBluetooth
+        if (name === "monitor") return BarState.showMonitor
+        if (name === "power") return BarState.showPower
+        if (name === "reminder") return BarState.showReminder
+        if (name === "notes") return BarState.showNotes
+        if (name === "feeds") return BarState.showFeeds
+        if (name === "notification") return BarState.showNotifications
+        return true
     }
 
     // ---- pin badges ----------------------------------------------------------
@@ -322,14 +543,11 @@ PanelWindow {
         required property string name
         required property Item trigger
 
-        shown: popup.isPinned(name)
+        shown: bar.moduleEnabled(name) && popup.isPinned(name)
         onClicked: popup.togglePin(name)
-        anchors {
-            right: trigger.right
-            top: trigger.top
-            rightMargin: -2
-            topMargin: -2
-        }
+        x: trigger.x + trigger.width - width + 2
+        y: BarState.bottomDocked
+            ? trigger.y + trigger.height - height + 2 : trigger.y - 2
     }
 
     TriggerPin { name: "weather"; trigger: weather }
@@ -343,44 +561,69 @@ PanelWindow {
     // The two halves of the clock and the two fold-out tools have no box of
     // their own, so their pins sit at the corner of what they show.
     PinBadge {
-        shown: popup.isPinned("calendar")
+        shown: BarState.showClock && popup.isPinned("calendar")
         onClicked: popup.togglePin("calendar")
         x: clock.x + clock.dateTextRight - 4
-        y: clock.y + 5
+        y: BarState.bottomDocked ? clock.y + clock.height - height - 5 : clock.y + 5
     }
 
     PinBadge {
-        shown: popup.isPinned("clock")
+        shown: BarState.showClock && popup.isPinned("clock")
         onClicked: popup.togglePin("clock")
         x: clock.x + clock.timeTextRight - 4
-        y: clock.y + 5
+        y: BarState.bottomDocked ? clock.y + clock.height - height - 5 : clock.y + 5
     }
 
     PinBadge {
-        shown: popup.isPinned("reminder") && foldTools.progress > 0.6
+        shown: BarState.showTools && BarState.showReminder && popup.isPinned("reminder") && foldTools.progress > 0.6
         onClicked: popup.togglePin("reminder")
         x: foldTools.reminderCenterX + 13 - width + 2
-        y: foldTools.y - 2
+        y: BarState.bottomDocked
+            ? foldTools.y + foldTools.height - height + 2 : foldTools.y - 2
     }
 
     PinBadge {
-        shown: popup.isPinned("notes") && foldTools.progress > 0.6
+        shown: BarState.showTools && BarState.showNotes && popup.isPinned("notes") && foldTools.progress > 0.6
         onClicked: popup.togglePin("notes")
         x: foldTools.notesCenterX + 13 - width + 2
-        y: foldTools.y - 2
+        y: BarState.bottomDocked
+            ? foldTools.y + foldTools.height - height + 2 : foldTools.y - 2
     }
 
     PinBadge {
-        shown: popup.isPinned("feeds") && foldTools.progress > 0.6
+        shown: BarState.showTools && BarState.showFeeds && popup.isPinned("feeds") && foldTools.progress > 0.6
         onClicked: popup.togglePin("feeds")
         x: foldTools.feedsCenterX + 13 - width + 2
-        y: foldTools.y - 2
+        y: BarState.bottomDocked
+            ? foldTools.y + foldTools.height - height + 2 : foldTools.y - 2
     }
 
     PinBadge {
-        shown: popup.isPinned("notification") && foldTools.progress > 0.6
+        shown: BarState.showTools && BarState.showNotifications && popup.isPinned("notification") && foldTools.progress > 0.6
         onClicked: popup.togglePin("notification")
         x: foldTools.notifyCenterX + 13 - width + 2
-        y: foldTools.y - 2
+        y: BarState.bottomDocked
+            ? foldTools.y + foldTools.height - height + 2 : foldTools.y - 2
+    }
+
+    // While the standalone settings workspace is open, keep the bar visible
+    // as a live preview but temporarily disable every bar interaction. The
+    // settings window is a separate Overlay-layer surface above this shield.
+    Rectangle {
+        id: settingsModeShield
+        anchors.fill: parent
+        z: 90
+        visible: bar.settingsWindowOpen
+        color: "#26000000"
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            hoverEnabled: true
+            preventStealing: true
+            onPressed: mouse => mouse.accepted = true
+            onReleased: mouse => mouse.accepted = true
+            onWheel: wheel => wheel.accepted = true
+        }
     }
 }
