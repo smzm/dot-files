@@ -123,8 +123,6 @@ PanelWindow {
         acceptedButtons: Qt.LeftButton
         enabled: !bar.settingsWindowOpen
         onDoubleClicked: mouse => {
-            if (!BarState.doubleClickSettingsEnabled)
-                return
             bar.settingsShortcutShown = !bar.settingsShortcutShown
         }
     }

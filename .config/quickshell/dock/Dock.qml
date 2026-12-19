@@ -13,9 +13,11 @@ import "../common"
 //
 //   - Left click starts the app (the icon bounces until its window appears).
 //   - Right click opens a small menu: open, the app's own actions, move, unpin.
+//   - Drag an app sideways to put it somewhere else; the others make room.
 //   - The "+" tile opens the app picker where installed apps are pinned. It is
 //     only there while the bar is in edit mode: double-click the bar so its
-//     settings button shows, and the "+" appears; it goes when that goes.
+//     settings button shows, and the dock appears with the "+" (even over open
+//     windows); double-click again and both go.
 //
 // It sits at the top or bottom edge (DockData.position), next to the bar if
 // they share an edge, never over it.
@@ -41,8 +43,10 @@ PanelWindow {
         workspace !== null && workspace.toplevels.values.length === 0
     // The "+" tile only exists while this screen's bar is in edit mode.
     readonly property bool editing: BarState.isEditing(modelData.name)
-    readonly property bool wanted: DockData.enabled && workspaceEmpty
-        && (DockData.slots.length > 0 || editing)
+    // Edit mode brings the dock up even over open windows, so it can be
+    // arranged and added to from any workspace.
+    readonly property bool wanted: DockData.enabled
+        && (editing || (workspaceEmpty && DockData.slots.length > 0))
 
     // `shown` follows `wanted` with a short delay on the way in, so flicking
     // through workspaces does not make the dock flash on every empty one. It
@@ -57,6 +61,7 @@ PanelWindow {
             showTimer.stop()
             shown = false
             closeMenu()
+            dragId = ""
             if (launchedHere) {
                 launchedHere = false
                 DockData.stopLaunching()
@@ -135,6 +140,51 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Top
     WlrLayershell.namespace: "quickshell-dock"
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+
+    // ---- Drag and drop -----------------------------------------------------
+    // While an app is dragged, `dragIds` is the order at the start, `dragTo`
+    // the place the app would take if dropped now, and `previewSlots` where
+    // every tile belongs in that case (id -> place), so the others slide aside.
+    property string dragId: ""
+    property var dragIds: []
+    property int dragTo: -1
+    readonly property var previewSlots: {
+        const map = {}
+        if (dragId === "")
+            return map
+        const order = dragIds.filter(id => id !== dragId)
+        order.splice(Math.max(0, Math.min(order.length, dragTo)), 0, dragId)
+        for (let i = 0; i < order.length; i++)
+            map[order[i]] = i
+        return map
+    }
+
+    function beginDrag(cell) {
+        cell.dragX = cell.x
+        dragIds = DockData.slots.map(s => s.id)
+        dragTo = cell.index
+        dragId = cell.modelData.id
+    }
+
+    function endDrag(id) {
+        DockData.moveTo(id, dragTo)
+        // Clear a moment later so the tiles do not jump while the model
+        // catches up with the new order.
+        Qt.callLater(() => {
+            dragId = ""
+            dragIds = []
+        })
+    }
+
+    // ---- Name label --------------------------------------------------------
+    // One bubble for the whole dock (drawn above everything, not inside a
+    // tile): it follows the app tile under the pointer.
+    property var tipCell: null
+    property var tipLast: null
+    onTipCellChanged: {
+        if (tipCell)
+            tipLast = tipCell
+    }
 
     // ---- Context menu state ------------------------------------------------
     property bool menuVisible: false
@@ -362,6 +412,17 @@ PanelWindow {
                 }
             }
 
+            // Tracks the pointer over the card and the strip just above it
+            // where magnified icons reach (the margin). It lives on the card
+            // itself, NOT on an item stacked over the tiles: an overlay with a
+            // HoverHandler stops the tiles' MouseAreas from getting plain hover,
+            // so the name label never appeared. Passive: it takes no clicks.
+            HoverHandler {
+                id: dockHover
+                blocking: false
+                margin: root.zoomRoom
+            }
+
             Repeater {
                 model: ScriptModel {
                     values: root.editing
@@ -385,16 +446,27 @@ PanelWindow {
                     width: root.base
                     height: root.base
                     y: root.pad
-                    x: root.pad + index * root.pitch
+                    x: dragging ? dragX : root.pad + slot * root.pitch
                     // The hovered tile (and its name label) paints above its
                     // neighbours.
-                    z: hovered ? 10 : 0
+                    z: dragging ? 30 : (hovered ? 10 : 0)
+
+                    // Drag and drop: the tile follows the pointer (dragX)
+                    // while the others take the places in `previewSlots`.
+                    readonly property bool dragging: !isAdd && root.dragId === modelData.id
+                    property real dragX: 0
+                    readonly property int slot: {
+                        if (isAdd || root.dragId === "")
+                            return index
+                        const place = root.previewSlots[modelData.id]
+                        return place === undefined ? index : place
+                    }
 
                     // Tiles slide into place when the order changes, but a new
                     // tile does not slide in from the left edge.
                     property bool placed: false
                     Behavior on x {
-                        enabled: cell.placed
+                        enabled: cell.placed && !cell.dragging
                         NumberAnimation { duration: 300; easing.type: Easing.OutCubic }
                     }
 
@@ -421,6 +493,13 @@ PanelWindow {
                         }
                     }
 
+                    Component.onDestruction: {
+                        if (root.tipCell === cell)
+                            root.tipCell = null
+                        if (root.tipLast === cell)
+                            root.tipLast = null
+                    }
+
                     Component.onCompleted: {
                         placed = true
                         if (!isAdd)
@@ -435,6 +514,8 @@ PanelWindow {
                     property real zoom: {
                         if (!root.shown)
                             return 1
+                        if (root.dragId !== "")
+                            return cell.dragging ? 1.12 : 1
                         if (cell.isAdd)
                             return tileMouse.containsMouse ? 1.06 : 1
                         let z = tileMouse.containsMouse ? 1.1 : 1
@@ -475,7 +556,7 @@ PanelWindow {
                         height: cell.height
                         transformOrigin: root.atBottom ? Item.Bottom : Item.Top
 
-                        property real pressScale: tileMouse.pressed ? 0.9 : 1
+                        property real pressScale: tileMouse.pressed && !cell.dragging ? 0.9 : 1
                         Behavior on pressScale {
                             NumberAnimation { duration: 90; easing.type: Easing.OutCubic }
                         }
@@ -678,8 +759,8 @@ PanelWindow {
                         id: tip
 
                         readonly property bool wanted:
-                            root.shown && !root.menuVisible
-                            && (cell.hovered || (cell.isAdd && root.count === 0))
+                            cell.isAdd && root.shown && !root.menuVisible && root.dragId === ""
+                            && (cell.hovered || root.count === 0)
                         readonly property real lift:
                             root.base * (cell.zoom - 1) + cell.bounce * root.base * 0.34
 
@@ -719,9 +800,68 @@ PanelWindow {
                         anchors.margins: -root.gap / 2
                         hoverEnabled: true
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        cursorShape: Qt.PointingHandCursor
+                        cursorShape: cell.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+
+                        // Drag and drop (apps only): press, move sideways
+                        // past a small threshold, release where it should go.
+                        property real pressX: 0
+                        property real grab: 0
+                        property bool moved: false
+
+                        onEntered: {
+                            if (cell.isAdd)
+                                return
+                            root.tipCell = cell
+                        }
+                        onExited: {
+                            if (root.tipCell === cell)
+                                root.tipCell = null
+                        }
+
+                        onPressed: mouse => {
+                            moved = false
+                            if (cell.isAdd || mouse.button !== Qt.LeftButton)
+                                return
+                            const p = tileMouse.mapToItem(dock, mouse.x, mouse.y).x
+                            pressX = p
+                            grab = p - cell.x
+                        }
+
+                        onPositionChanged: mouse => {
+                            if (cell.isAdd || !pressed || !(pressedButtons & Qt.LeftButton))
+                                return
+                            const p = tileMouse.mapToItem(dock, mouse.x, mouse.y).x
+                            if (!cell.dragging) {
+                                if (Math.abs(p - pressX) < 8)
+                                    return
+                                root.closeMenu()
+                                root.beginDrag(cell)
+                            }
+                            moved = true
+                            const last = Math.max(0, root.count - 1)
+                            cell.dragX = Math.max(root.pad,
+                                Math.min(root.pad + last * root.pitch, p - grab))
+                            root.dragTo = Math.max(0, Math.min(last,
+                                Math.round((cell.dragX - root.pad) / root.pitch)))
+                        }
+
+                        onReleased: {
+                            if (cell.dragging)
+                                root.endDrag(cell.modelData.id)
+                        }
+
+                        onCanceled: {
+                            if (cell.dragging) {
+                                root.dragId = ""
+                                root.dragIds = []
+                            }
+                        }
 
                         onClicked: mouse => {
+                            if (moved) {
+                                moved = false
+                                return
+                            }
                             if (cell.isAdd) {
                                 root.closeMenu()
                                 DockData.openPicker(root.modelData.name)
@@ -740,21 +880,41 @@ PanelWindow {
             }
         }
 
-        // Tracks the pointer over the dock and the strip just above it where
-        // magnified icons reach. A passive handler: it does not take clicks
-        // or hover away from the tiles underneath. Its x matches the card's,
-        // so positions are the same in both.
-        Item {
-            id: hoverZone
-            z: 5
-            x: dock.x
-            width: dock.width
-            height: dock.height + root.zoomRoom
-            y: root.atBottom ? dock.y - root.zoomRoom : dock.y
+        // App name label: follows the tile under the pointer.
+        Rectangle {
+            id: nameTip
 
-            HoverHandler {
-                id: dockHover
-                blocking: false
+            readonly property var cell: root.tipLast
+            readonly property bool wanted: root.tipCell !== null && root.shown
+                && !root.menuVisible && root.dragId === "" && DockData.showLabels
+            readonly property real lift: cell
+                ? root.base * (cell.zoom - 1) + cell.bounce * root.base * 0.34 : 0
+
+            z: 40
+            height: 28
+            width: nameText.implicitWidth + 22
+            radius: 10
+            color: "#EE232329"
+            border.width: 1
+            border.color: "#2CFFFFFF"
+            antialiasing: true
+            x: cell ? dock.x + cell.x + (cell.width - width) / 2 : 0
+            y: !cell ? 0 : (root.atBottom
+                ? dock.y + cell.y - (height + 12 + lift)
+                : dock.y + cell.y + cell.height + 12 + lift)
+            opacity: wanted ? 1 : 0
+            visible: opacity > 0.01
+            Behavior on opacity { NumberAnimation { duration: 130 } }
+
+            Text {
+                id: nameText
+                anchors.centerIn: parent
+                text: nameTip.cell && nameTip.cell.entry ? nameTip.cell.entry.name : ""
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: 11 * Theme.fontScale
+                font.weight: Font.Medium
+                renderType: Text.NativeRendering
             }
         }
 

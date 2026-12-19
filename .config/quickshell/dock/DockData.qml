@@ -128,6 +128,36 @@ Singleton {
         pinned = list
     }
 
+    // Put an app at a given place (0 = first) among the apps that are shown,
+    // used by drag and drop. Pinned apps that are not installed keep their
+    // own place in the saved order.
+    function moveTo(id, target) {
+        const shown = slots
+        let at = -1
+        for (let i = 0; i < shown.length; i++) {
+            if (shown[i].id === id) {
+                at = i
+                break
+            }
+        }
+        if (at === -1)
+            return
+        target = Math.max(0, Math.min(shown.length - 1, target))
+        if (target === at)
+            return
+
+        const others = shown.filter(s => s.id !== id)
+        const list = pinned.filter(entry => entry !== id)
+        if (target >= others.length) {
+            const last = list.indexOf(others[others.length - 1].id)
+            list.splice(last + 1, 0, id)
+        } else {
+            const before = list.indexOf(others[target].id)
+            list.splice(before, 0, id)
+        }
+        pinned = list
+    }
+
     function clearPinned() {
         pinned = []
     }

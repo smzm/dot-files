@@ -1014,11 +1014,17 @@ PanelWindow {
                     checked: DockData.magnify
                     onToggled: value => DockData.magnify = value
                 }
+                SwitchRow {
+                    label: "Show app names on hover"
+                    description: "A small label with the app's name appears next to the icon under the pointer."
+                    checked: DockData.showLabels
+                    onToggled: value => DockData.showLabels = value
+                }
             }
 
             SectionCard {
                 title: "Pinned apps  ·  " + DockData.slots.length
-                subtitle: "Right-click an icon on the dock to move or unpin it. The + tile on the dock only shows after you double-click the bar."
+                subtitle: "Right-click an icon on the dock to move or unpin it. Double-click an empty part of the bar to show the dock\u2019s + tile."
                 Rectangle {
                     width: parent.width
                     height: 42
@@ -1121,17 +1127,6 @@ PanelWindow {
         Column {
             width: pageLoader.width
             spacing: 14
-
-            SectionCard {
-                title: "Settings shortcut"
-                subtitle: "Double-click an empty area of the bar to reveal a small settings button."
-                SwitchRow {
-                    label: "Enable double-click shortcut"
-                    description: "The gear button appears at the end of the bar, and the dock shows its + tile for adding apps. Double-click again to hide both."
-                    checked: BarState.doubleClickSettingsEnabled
-                    onToggled: value => BarState.doubleClickSettingsEnabled = value
-                }
-            }
 
             SectionCard {
                 title: "Popup interaction"

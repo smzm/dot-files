@@ -22,7 +22,6 @@ Singleton {
     property alias accentPreset: layoutAdapter.accentPreset
     property alias backgroundOpacity: layoutAdapter.backgroundOpacity
     property alias popupCloseDelay: layoutAdapter.popupCloseDelay
-    property alias doubleClickSettingsEnabled: layoutAdapter.doubleClickSettingsEnabled
     // Folder where full backups are saved. Empty means the default folder.
     property alias backupDir: layoutAdapter.backupDir
 
@@ -58,7 +57,6 @@ Singleton {
         layoutAdapter.accentPreset = "blue"
         layoutAdapter.backgroundOpacity = 0.0
         layoutAdapter.popupCloseDelay = 500
-        layoutAdapter.doubleClickSettingsEnabled = true
         layoutAdapter.showWorkspaces = true
         layoutAdapter.showWeather = true
         layoutAdapter.showClock = true
@@ -99,7 +97,6 @@ Singleton {
             property string accentPreset: "blue"
             property real backgroundOpacity: 0.0
             property int popupCloseDelay: 500
-            property bool doubleClickSettingsEnabled: true
             property string backupDir: ""
 
             property bool showWorkspaces: true

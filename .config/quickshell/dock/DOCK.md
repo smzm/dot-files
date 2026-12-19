@@ -19,13 +19,17 @@ started from it.
 
 - Left click: start the app (icon bounces until its window opens).
 - Right click: open, the app's own actions, move left/right, unpin.
+- Drag and drop: press an app and drag it sideways; the others slide aside to
+  make room, and it lands where you let go.
 - `+` tile: only shown while the bar is in edit mode. Double-click an empty
-  part of the bar so its settings button shows, and the dock grows a `+` tile;
-  it goes again when the settings button does (double-click again, or open
-  settings). With no apps pinned the dock stays out of sight until then.
+  part of the bar so its settings button shows, and the dock comes up (even
+  over open windows) with a `+` tile; both go again when the settings button
+  does (double-click again, or open settings). With no apps pinned the dock
+  stays out of sight until then.
   Bar settings > Dock > *Add or remove apps* opens the same picker.
 - Bar settings > Modules > *App dock*, or Dock tab: turn the dock on or off.
-- Bar settings > Dock: top/bottom, icon size, magnification, and
+- Bar settings > Dock: top/bottom, icon size, magnification, whether the app's
+  name shows when you hover an icon, and
   the **Background**: show or hide the card, pick its colour (swatches or any
   `#RRGGBB`) and its opacity. Lines and hover plates switch to dark on a light
   card. With the card off the icons float on the desktop.
