@@ -2,15 +2,15 @@ import QtQuick
 import "SchedulerUtils.js" as SchedulerUtils
 import ".."
 
-// The Scheduler's own notification. It is born as a small bead right under
-// the scheduler icon, stretches down like a drop of liquid, then spreads into
-// a card. It leaves the same way backwards: the card gathers, drips back up
-// and is gone.
+// The Scheduler's own notification. A small round droplet swells out of the
+// scheduler icon, hangs for a breath, lets go and falls a short way, then
+// opens like a ripple into the card. It leaves the same way backwards: the
+// card gathers into a droplet, rises and is drawn back into the icon.
 //
 // This item only draws and animates. It owns no data: the window around it
 // hands in the alert and listens to `dismissed`, `snoozed` and `finished`.
 // Nothing in here is bigger than the card, and nothing resizes the window:
-// only `body` changes size, which is what keeps the motion smooth.
+// only `body` moves and changes size, which is what keeps the motion smooth.
 Item {
     id: root
 
@@ -37,16 +37,22 @@ Item {
 
     readonly property real fullWidth: 360
     readonly property real fullRadius: 22
-    readonly property real beadWidth: 16
-    readonly property real dripWidth: 12
-    readonly property real dripHeight: 56
+    // The droplet: a circle of dropSize while it swells, a touch taller than
+    // wide while it hangs and falls (a drop, never a bar).
+    readonly property real dropSize: 12
+    readonly property real dropWidth: 10
+    readonly property real dropHeight: 15
+    // How far it falls before it opens, and where the finished card rests.
+    readonly property real fallTop: 20
+    readonly property real restTop: 8
     readonly property real targetHeight: Math.ceil(content.implicitHeight) + 32
 
-    // These five are what the animations drive.
-    property real cw: beadWidth
+    // These six are what the animations drive. `cy` is the card's top edge.
+    property real cw: dropSize
     property real ch: 0
-    property real cr: 8
-    // 0 while it is still a bead of colour, 1 once it is a dark card.
+    property real cy: 0
+    property real cr: dropSize / 2
+    // 0 while it is still a droplet of colour, 1 once it is a dark card.
     property real spread: 0
     property real contentOpacity: 0
     property real beadOpacity: 0
@@ -100,7 +106,7 @@ Item {
         width: root.cw
         height: root.ch
         x: Math.max(4, Math.min(root.width - 4 - width, root.originX - width / 2))
-        y: 0
+        y: root.cy
         radius: Math.min(root.cr, Math.min(width, height) / 2)
         antialiasing: true
         clip: true
@@ -155,6 +161,7 @@ Item {
                         height: caption.implicitHeight
 
                         Text {
+                            renderType: Text.NativeRendering
                             id: caption
 
                             anchors.left: parent.left
@@ -168,6 +175,7 @@ Item {
                         }
 
                         Text {
+                            renderType: Text.NativeRendering
                             id: more
 
                             anchors.right: parent.right
@@ -180,6 +188,7 @@ Item {
                     }
 
                     Text {
+                        renderType: Text.NativeRendering
                         width: parent.width
                         text: root.shown ? root.shown.name : ""
                         color: Theme.text
@@ -204,6 +213,7 @@ Item {
                         }
 
                         Text {
+                            renderType: Text.NativeRendering
                             width: Math.min(implicitWidth, 220)
                             text: root.shown ? root.shown.project : ""
                             color: Theme.textMuted
@@ -245,6 +255,7 @@ Item {
                     height: startText.implicitHeight
 
                     Text {
+                        renderType: Text.NativeRendering
                         id: startText
 
                         anchors.left: parent.left
@@ -255,6 +266,7 @@ Item {
                     }
 
                     Text {
+                        renderType: Text.NativeRendering
                         anchors.right: parent.right
                         text: root.shown
                             ? SchedulerUtils.timeLabel(root.shown.start + root.shown.dur)
@@ -292,36 +304,53 @@ Item {
 
     // ---- the motion ----
 
-    // Born: a bead under the icon, a drip that stretches, a card that spreads.
+    // Born: a droplet swells out of the icon, hangs, falls, then opens.
     SequentialAnimation {
         id: showAnim
 
-        // 1. The bead appears, tinted with the project's colour.
-        ParallelAnimation {
-            NumberAnimation { target: root; property: "beadOpacity"; to: 1; duration: 90 }
-            NumberAnimation { target: root; property: "cw"; to: root.beadWidth; duration: 110; easing.type: Easing.OutQuad }
-            NumberAnimation { target: root; property: "ch"; to: 14; duration: 110; easing.type: Easing.OutQuad }
-            NumberAnimation { target: root; property: "cr"; to: 8; duration: 110 }
-        }
-        // 2. It stretches downward and narrows, gathering like a drop.
-        ParallelAnimation {
-            NumberAnimation { target: root; property: "ch"; to: root.dripHeight; duration: 270; easing.type: Easing.InQuad }
-            NumberAnimation { target: root; property: "cw"; to: root.dripWidth; duration: 270; easing.type: Easing.InOutQuad }
-            NumberAnimation { target: root; property: "cr"; to: root.dripWidth / 2; duration: 270 }
-        }
-        // 3. It lands and spreads into the card. The height leads and the
-        //    width follows a beat later, like liquid hitting a surface.
-        ParallelAnimation {
-            NumberAnimation { target: root; property: "ch"; to: root.targetHeight; duration: 480; easing.type: Easing.OutBack; easing.overshoot: 1.3 }
-            SequentialAnimation {
-                PauseAnimation { duration: 50 }
-                NumberAnimation { target: root; property: "cw"; to: root.fullWidth; duration: 440; easing.type: Easing.OutBack; easing.overshoot: 0.9 }
+        // 0. Start from nothing, glued to the bottom of the icon.
+        ScriptAction {
+            script: {
+                // Only when nothing is on screen; an alert that arrives while
+                // the card is still leaving simply continues from where it is.
+                if (root.ch < 0.5) {
+                    root.cy = 0
+                    root.cw = 0
+                    root.cr = root.dropSize
+                    root.spread = 0
+                    root.contentOpacity = 0
+                }
             }
-            NumberAnimation { target: root; property: "cr"; to: root.fullRadius; duration: 360; easing.type: Easing.OutCubic }
-            NumberAnimation { target: root; property: "spread"; to: 1; duration: 380; easing.type: Easing.InOutQuad }
+        }
+        // 1. It swells into a round bead, tinted with the project's colour.
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "beadOpacity"; to: 1; duration: 140; easing.type: Easing.OutQuad }
+            NumberAnimation { target: root; property: "cw"; to: root.dropSize; duration: 220; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "ch"; to: root.dropSize; duration: 220; easing.type: Easing.OutCubic }
+        }
+        // 2. It gathers weight: a little longer and slimmer, still hanging.
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "cw"; to: root.dropWidth; duration: 150; easing.type: Easing.InOutSine }
+            NumberAnimation { target: root; property: "ch"; to: root.dropHeight; duration: 150; easing.type: Easing.InOutSine }
+        }
+        // 3. It lets go and falls, speeding up, as one round drop.
+        NumberAnimation { target: root; property: "cy"; to: root.fallTop; duration: 230; easing.type: Easing.InQuad }
+        // 4. It lands softly (a quick squash back to round), then opens.
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "cw"; to: root.dropSize + 2; duration: 90; easing.type: Easing.OutQuad }
+            NumberAnimation { target: root; property: "ch"; to: root.dropSize; duration: 90; easing.type: Easing.OutQuad }
+        }
+        // 5. It spreads into the card like a ripple: the corners stay very
+        //    round and ease out as the card widens, with no overshoot.
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "ch"; to: root.targetHeight; duration: 560; easing.type: Easing.OutQuart }
+            NumberAnimation { target: root; property: "cw"; to: root.fullWidth; duration: 520; easing.type: Easing.OutQuart }
+            NumberAnimation { target: root; property: "cy"; to: root.restTop; duration: 520; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "cr"; to: root.fullRadius; duration: 560; easing.type: Easing.OutCubic }
+            NumberAnimation { target: root; property: "spread"; to: 1; duration: 420; easing.type: Easing.InOutSine }
             SequentialAnimation {
-                PauseAnimation { duration: 200 }
-                NumberAnimation { target: root; property: "contentOpacity"; to: 1; duration: 230; easing.type: Easing.OutCubic }
+                PauseAnimation { duration: 240 }
+                NumberAnimation { target: root; property: "contentOpacity"; to: 1; duration: 260; easing.type: Easing.OutCubic }
             }
         }
         ScriptAction {
@@ -332,22 +361,30 @@ Item {
         }
     }
 
-    // Gone: the card gathers, drips back up into the icon.
+    // Gone: the card gathers into a droplet, rises and is drawn into the icon.
     SequentialAnimation {
         id: hideAnim
 
-        NumberAnimation { target: root; property: "contentOpacity"; to: 0; duration: 110 }
+        NumberAnimation { target: root; property: "contentOpacity"; to: 0; duration: 120; easing.type: Easing.OutQuad }
+        // 1. The card closes in on itself, round again, at the drop's place.
         ParallelAnimation {
-            NumberAnimation { target: root; property: "cw"; to: root.dripWidth; duration: 230; easing.type: Easing.InCubic }
-            NumberAnimation { target: root; property: "ch"; to: root.dripHeight; duration: 230; easing.type: Easing.InCubic }
-            // Rounder as it gathers, so it reads as a blob, not a shrinking box.
-            NumberAnimation { target: root; property: "cr"; to: 40; duration: 230; easing.type: Easing.OutQuad }
-            NumberAnimation { target: root; property: "spread"; to: 0; duration: 230 }
+            NumberAnimation { target: root; property: "cw"; to: root.dropSize + 2; duration: 340; easing.type: Easing.InOutCubic }
+            NumberAnimation { target: root; property: "ch"; to: root.dropSize; duration: 340; easing.type: Easing.InOutCubic }
+            NumberAnimation { target: root; property: "cy"; to: root.fallTop; duration: 340; easing.type: Easing.InOutCubic }
+            NumberAnimation { target: root; property: "cr"; to: root.dropSize; duration: 340; easing.type: Easing.InOutCubic }
+            NumberAnimation { target: root; property: "spread"; to: 0; duration: 300; easing.type: Easing.InOutSine }
         }
+        // 2. It rises, stretching a little, back to the icon.
         ParallelAnimation {
-            NumberAnimation { target: root; property: "ch"; to: 0; duration: 200; easing.type: Easing.InQuad }
-            NumberAnimation { target: root; property: "cw"; to: root.beadWidth; duration: 200 }
-            NumberAnimation { target: root; property: "beadOpacity"; to: 0; duration: 200 }
+            NumberAnimation { target: root; property: "cy"; to: 0; duration: 240; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: root; property: "cw"; to: root.dropWidth; duration: 240; easing.type: Easing.InOutSine }
+            NumberAnimation { target: root; property: "ch"; to: root.dropHeight; duration: 240; easing.type: Easing.InOutSine }
+        }
+        // 3. The icon draws it in: it shrinks into the bar and fades.
+        ParallelAnimation {
+            NumberAnimation { target: root; property: "ch"; to: 0; duration: 180; easing.type: Easing.InQuad }
+            NumberAnimation { target: root; property: "cw"; to: 0; duration: 180; easing.type: Easing.InQuad }
+            NumberAnimation { target: root; property: "beadOpacity"; to: 0; duration: 180; easing.type: Easing.InQuad }
         }
     }
 

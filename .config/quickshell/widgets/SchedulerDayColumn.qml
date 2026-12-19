@@ -51,9 +51,11 @@ Item {
 
     // ---- pointer state ----
 
-    // The block whose copy is flying to or from its page (see SchedulerCard's
-    // hero). It is hidden outright, with no fade, so the copy is the only thing
-    // left; on the way back `heroReveal` brings the real block in under the copy.
+    // The block that is turning into (or coming back from) its page, see
+    // SchedulerCard's hero. The real element of the page is what moves, so the
+    // block only has to step aside: `heroReveal` (0..1) is how much of it still
+    // shows. It is only ever the short dissolve at either end of the flight,
+    // under something that looks exactly like it.
     property string heroHideId: ""
     property real heroReveal: 1
     property string hoverId: ""
@@ -169,11 +171,24 @@ Item {
         })
     }
 
-    // Take every block off this day (the timeline has already asked).
+    // Take every block off this day (the timeline has already asked). The
+    // blocks fade out first; only then is the day really emptied.
+    property var fading: ({})
+    property var fadeList: []
     function removeAll() {
         const list = blocks
-        if (list.length === 0)
+        if (list.length === 0 || fadeTimer.running)
             return
+        const f = {}
+        for (let i = 0; i < list.length; i++)
+            f[list[i].id] = true
+        fadeList = list
+        fading = f
+        fadeTimer.restart()
+    }
+
+    function finishRemoveAll() {
+        const list = fadeList
         const next = {}
         for (const k in pending)
             next[k] = pending[k]
@@ -182,6 +197,7 @@ Item {
         pending = next
         pendingTimer.restart()
         SchedulerData.clearDay(dayKey, result => {
+            col.fading = ({})
             if (!result || result.ok !== true)
                 col.pending = ({})
             else if (col.tl) {
@@ -189,6 +205,13 @@ Item {
                 col.tl.showToast("Removed " + n + (n === 1 ? " item" : " items") + " from this day")
             }
         })
+        fading = ({})
+    }
+
+    Timer {
+        id: fadeTimer
+        interval: 280
+        onTriggered: col.finishRemoveAll()
     }
 
     // Drop pending entries the saved state now agrees with.
@@ -328,12 +351,11 @@ Item {
         return null
     }
 
-    // What the card needs to fly a copy of block `b` to its page (or back
-    // from it): where it is (in this column's coordinates) and how it looks.
-    // `styleHover` is the block as it looks under the pointer (the way it is
-    // left), `styleRest` the way it looks at rest (the way it is returned to);
-    // both carry the exact position of every piece of text, so the copy can
-    // move the words along with the box.
+    // What the card needs to morph block `b` into its page (or back): where it
+    // is (in this column's coordinates) and how it looks. `styleHover` is the
+    // block as it looks under the pointer (the way it is left), `styleRest` the
+    // way it looks at rest (the way it is returned to); both carry the exact
+    // place of every word and mark, so the element it turns into can wear them.
     function heroSource(b) {
         const g = geomOf(b.start, b.end, b.lane, b.lanes)
         const past = isPast(b)
@@ -650,6 +672,7 @@ Item {
                         color: Theme.alpha(Theme.text, quarter === 2 ? 0.22 : 0.14)
                     }
                     Text {
+                        renderType: Text.NativeRendering
                         x: 4
                         y: -6
                         width: 42
@@ -664,6 +687,7 @@ Item {
             }
 
             Text {
+                renderType: Text.NativeRendering
                 x: 4
                 y: -7
                 width: 42
@@ -815,16 +839,19 @@ Item {
 
             visible: !inFold && !(heldByHero && col.heroReveal <= 0.001)
             z: dragging ? 4 : 2
-            x: col.tl.blockLeft + lane * laneWidth
-            y: col.tl.topPad + topY
-            width: Math.max(60, laneWidth - (lanes > 1 ? 5 : 0))
-            height: Math.max(20, blockHeight - 2)
+            x: Math.round(col.tl.blockLeft + lane * laneWidth)
+            y: Math.round(col.tl.topPad + topY)
+            width: Math.round(Math.max(60, laneWidth - (lanes > 1 ? 5 : 0)))
+            height: Math.round(Math.max(20, blockHeight - 2))
             scale: dragging ? 1.018 : 1
-            opacity: (heldByHero ? col.heroReveal : 1)
+            property real fadeK: col.fading[bid] === true ? 0 : 1
+            Behavior on fadeK { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+            opacity: (heldByHero ? col.heroReveal : 1) * fadeK
                 * (past && !hovered ? 0.6 : (done && !hovered ? 0.74 : 1))
 
-            // Everything the transition copy needs to start from, or land on,
-            // this block: its surface and the exact place of each piece of text
+            // Everything the morph needs to start from, or land on, this block:
+            // its surface, the exact place of its name (which travels as the real
+            // text of the element it opens into) and of every other word and mark
             // (in this block's own coordinates).
             function heroStyle(hover) {
                 const base = String(block.baseColor)
@@ -838,26 +865,33 @@ Item {
                     opacity: hover ? 1 : (past ? 0.6 : (block.done ? 0.74 : 1)),
                     bar: { x: 1, w: 3, top: block.compact ? 4 : 6,
                            color: SchedulerUtils.lighten(base, 0.12), on: !past },
-                    title: null, sub: null, lead: null, bell: null
+                    title: null, lines: [], glyph: null, bell: null
                 }
                 const titleColor = past ? String(Theme.textMuted) : String(Theme.text)
+                const weight = past ? Font.Normal : Font.DemiBold
+                function line(item, px, color, w) {
+                    const p = item.mapToItem(block, 0, 0)
+                    return { text: String(item.text), x: p.x, y: p.y, w: w, px: px,
+                             color: String(color), weight: Font.Normal, strike: false }
+                }
                 if (block.compact) {
                     const t = compactTitle.mapToItem(block, 0, 0)
                     style.title = { text: block.label, x: t.x, y: t.y, w: compactTitle.width, px: 10,
-                                    color: titleColor, weight: past ? Font.Normal : Font.DemiBold,
-                                    strike: block.done }
-                    const l = compactTime.mapToItem(block, 0, 0)
-                    style.lead = { text: compactTime.text, x: l.x, y: l.y, px: 10,
-                                   color: String(compactTime.color) }
+                                    color: titleColor, weight: weight, strike: block.done }
+                    style.lines.push(line(compactTime, 10, compactTime.color, undefined))
+                    style.lines[0].weight = Font.DemiBold
                 } else {
                     const t = regTitle.mapToItem(block, 0, 0)
                     style.title = { text: block.label, x: t.x, y: t.y, w: regTitle.width, px: 12,
-                                    color: titleColor, weight: past ? Font.Normal : Font.DemiBold,
-                                    strike: block.done }
-                    if (regSub.visible) {
-                        const u = regSub.mapToItem(block, 0, 0)
-                        style.sub = { text: regSub.text, x: u.x, y: u.y, w: regSub.width, px: 10,
-                                      color: String(regSub.color), weight: Font.Normal, strike: false }
+                                    color: titleColor, weight: weight, strike: block.done }
+                    if (regSub.visible)
+                        style.lines.push(line(regSub, 10, regSub.color, regSub.width))
+                    if (regProject.visible)
+                        style.lines.push(line(regProject, 10, regProject.color, regProject.width))
+                    if (statusGlyph.visible) {
+                        const g = statusGlyph.mapToItem(block, 0, 0)
+                        style.glyph = { name: statusGlyph.name, x: g.x, y: g.y, size: statusGlyph.size,
+                                        color: String(statusGlyph.color) }
                     }
                 }
                 if (block.showBell)
@@ -951,6 +985,7 @@ Item {
                     anchors { left: parent.left; leftMargin: 11; right: parent.right; rightMargin: 8 + block.bellReserve; verticalCenter: parent.verticalCenter }
                     spacing: 6
                     Text {
+                        renderType: Text.NativeRendering
                         id: compactTime
                         anchors.verticalCenter: parent.verticalCenter
                         text: SchedulerUtils.timeLabel(block.bStart)
@@ -960,6 +995,7 @@ Item {
                         font.weight: Font.DemiBold
                     }
                     Text {
+                        renderType: Text.NativeRendering
                         id: compactTitle
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - 42
@@ -988,6 +1024,7 @@ Item {
                         spacing: 6
 
                         Text {
+                            renderType: Text.NativeRendering
                             id: regTitle
                             anchors.verticalCenter: parent.verticalCenter
                             width: parent.width - statusGlyph.width - 6
@@ -1012,6 +1049,7 @@ Item {
                     }
 
                     Text {
+                        renderType: Text.NativeRendering
                         id: regSub
                         width: parent.width
                         visible: block.height >= 54
@@ -1026,6 +1064,8 @@ Item {
 
                     // Taller blocks have room for the project context too.
                     Text {
+                        renderType: Text.NativeRendering
+                        id: regProject
                         width: parent.width
                         visible: block.height >= 82 && block.kind !== "project" && block.projectName !== ""
                         text: block.projectName
@@ -1126,6 +1166,7 @@ Item {
         Behavior on y { NumberAnimation { duration: 90; easing.type: Easing.OutCubic } }
 
         Text {
+            renderType: Text.NativeRendering
             id: badgeText
             anchors.centerIn: parent
             text: col.timeText(col.dragCur.start, col.dragCur.dur)
@@ -1302,6 +1343,7 @@ Item {
                         }
                     }
                     Text {
+                        renderType: Text.NativeRendering
                         anchors { left: moonBox.right; leftMargin: 6; verticalCenter: parent.verticalCenter }
                         text: zone.label
                         color: Theme.text
@@ -1329,6 +1371,7 @@ Item {
                             }
                         }
                         Text {
+                            renderType: Text.NativeRendering
                             anchors.verticalCenter: parent.verticalCenter
                             text: zone.inside.length + (zone.inside.length === 1 ? " item" : " items")
                             color: "#C9BEFF"
@@ -1371,6 +1414,7 @@ Item {
                             Behavior on rotation { NumberAnimation { duration: 260; easing.type: Easing.OutBack } }
                         }
                         Text {
+                            renderType: Text.NativeRendering
                             anchors.verticalCenter: parent.verticalCenter
                             text: "Fold sleep"
                             color: pillMouse.containsMouse ? Theme.text : Theme.alpha(Theme.text, 0.75)
@@ -1431,6 +1475,7 @@ Item {
             radius: 8.5
             color: Theme.accent
             Text {
+                renderType: Text.NativeRendering
                 id: nowLabel
                 anchors.centerIn: parent
                 text: SchedulerUtils.timeLabel(col.nowMin)

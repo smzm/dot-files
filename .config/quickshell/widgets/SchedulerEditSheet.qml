@@ -138,6 +138,7 @@ Item {
                 color: SchedulerUtils.lighten(root.tint, 0.25)
             }
             Text {
+                renderType: Text.NativeRendering
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - 38
                 text: "Update " + root.kindLabel
@@ -176,6 +177,7 @@ Item {
             Behavior on border.color { ColorAnimation { duration: 120 } }
 
             TextInput {
+                renderType: TextInput.NativeRendering
                 id: nameField
                 anchors { fill: parent; leftMargin: 11; rightMargin: 11 }
                 verticalAlignment: TextInput.AlignVCenter
@@ -193,6 +195,7 @@ Item {
                 Keys.onEscapePressed: root.close()
             }
             Text {
+                renderType: Text.NativeRendering
                 anchors { left: parent.left; leftMargin: 11; verticalCenter: parent.verticalCenter }
                 visible: nameField.text === "" && nameField.preeditText === ""
                 text: "Name…"
@@ -214,6 +217,7 @@ Item {
             Behavior on border.color { ColorAnimation { duration: 120 } }
 
             TextInput {
+                renderType: TextInput.NativeRendering
                 id: descField
                 anchors { fill: parent; leftMargin: 11; rightMargin: 11 }
                 verticalAlignment: TextInput.AlignVCenter
@@ -231,6 +235,7 @@ Item {
                 Keys.onEscapePressed: root.close()
             }
             Text {
+                renderType: Text.NativeRendering
                 anchors { left: parent.left; leftMargin: 11; verticalCenter: parent.verticalCenter }
                 visible: descField.text === "" && descField.preeditText === ""
                 text: "Description (optional)…"
@@ -247,6 +252,7 @@ Item {
             spacing: 4
 
             Text {
+                renderType: Text.NativeRendering
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Duration"
                 color: Theme.textMuted
@@ -267,6 +273,7 @@ Item {
                     border.color: selected ? Theme.alpha(Theme.accent, 0.55) : Theme.alpha(Theme.text, 0.07)
                     Behavior on color { ColorAnimation { duration: 110 } }
                     Text {
+                        renderType: Text.NativeRendering
                         id: chipLabel
                         anchors.centerIn: parent
                         text: modelData.label
@@ -292,6 +299,7 @@ Item {
             height: 30
 
             Text {
+                renderType: Text.NativeRendering
                 visible: SchedulerData.actionError !== ""
                 anchors { left: parent.left; right: saveButton.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
                 text: SchedulerData.actionError
@@ -314,6 +322,7 @@ Item {
                 Behavior on scale { NumberAnimation { duration: 90 } }
 
                 Text {
+                    renderType: Text.NativeRendering
                     anchors.centerIn: parent
                     text: root.submitting ? "Saving…" : "Save"
                     color: "#FFFFFF"

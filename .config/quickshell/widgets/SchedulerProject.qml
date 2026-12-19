@@ -43,24 +43,38 @@ Item {
         ? (module ? module.name : "") : (project ? project.name : "")
     readonly property string dayKey: controller ? controller.selectedDayKey : SchedulerUtils.keyForOffset(0)
 
-    // ---- hero transition ----
-    // When a timeline block is opened, the card flies a copy of the block to
-    // the element that stands for it on this page (a task row, or the summary
-    // card for a module or project). While it flies, that element is held
-    // invisible (`heroReveal` 0) and then revealed as the copy lands.
+    // ---- morph with a timeline block ----
+    // Opening a timeline block does not fly a copy of it. The element of this
+    // page that stands for the block (a task row, or the summary card of a
+    // module or project) is itself lifted into the card's flight layer. It
+    // starts at the block's place and size wearing the block's skin, and moves
+    // and resizes to its own place while the skin gives way to its own look and
+    // its own marks come in. Nothing is created or removed: when it has landed
+    // it is put back in its slot. The way back is the same morph run in
+    // reverse. The card drives it through `controller.heroM` (0 = the block,
+    // 1 = this page).
+    property var heroBody: null
+    // What the morph is carrying, for the card and the tests.
     property string heroTask: ""
     property bool heroSummary: false
-    property real heroReveal: 1
 
-    // The item that represents (kind, ref) on this page, scrolled into view, or
-    // null when this page has no such element.
+    function mixColor(a, b, k) {
+        const c = Qt.color(a), d = Qt.color(b)
+        return Qt.rgba(c.r + (d.r - c.r) * k, c.g + (d.g - c.g) * k,
+                       c.b + (d.b - c.b) * k, c.a + (d.a - c.a) * k)
+    }
+
+    // The element that stands for (kind, ref) on this page, scrolled into view,
+    // as { item, body, radius }: `item` is its slot in the layout (where it
+    // lands), `body` the thing that moves. null when this page has no such
+    // element.
     function heroTarget(kind, ref) {
         if (!ready)
             return null
         if (kind === "project")
-            return isModule ? null : summaryCard
+            return isModule ? null : { item: summarySlot, body: summaryCard, radius: 16 }
         if (kind === "module")
-            return (isModule && moduleId === ref) ? summaryCard : null
+            return (isModule && moduleId === ref) ? { item: summarySlot, body: summaryCard, radius: 16 } : null
         if (kind !== "task")
             return null
         listColumn.forceLayout()
@@ -74,64 +88,153 @@ Item {
             const onScreen = top - flick.contentY >= 8 && top + it.height - flick.contentY <= view - 8
             if (!onScreen)
                 flick.contentY = Math.max(0, Math.min(maxY, top - (view - it.height) / 2))
-            return it
+            return { item: it, body: it.body, radius: 13 }
         }
         return null
     }
 
-    // How `item` (what heroTarget returned) looks and where each piece of text
-    // sits in it, so the card's copy can carry the words to their places while
-    // the box morphs. Coordinates are the item's own.
-    function heroStyle(kind, item) {
-        if (!item)
-            return null
-        const isTask = kind === "task"
-        const titleItem = isTask ? item.titleItem : summaryDesc
-        const subItem = isTask ? item.subItem : summaryMeta
-        function textOf(it, px, weight, strike) {
-            if (!it || String(it.text) === "")
-                return null
-            const p = it.mapToItem(item, 0, 0)
-            return { text: String(it.text), x: p.x, y: p.y, w: it.width, px: px,
-                     color: it.color, weight: weight, strike: strike }
-        }
-        if (isTask) {
-            return {
-                radius: 13,
-                c0: Theme.surface, c1: Theme.surface,
-                border: Theme.alpha(Theme.text, 0.06),
-                opacity: item.done ? 0.82 : 1,
-                bar: { x: 1, w: 2, top: 13, color: Theme.accent, on: item.scheduled },
-                title: textOf(titleItem, 12, Font.DemiBold, item.done),
-                sub: textOf(subItem, 10, Font.Normal, false),
-                lead: null, bell: null
-            }
-        }
-        return {
-            radius: 16,
-            c0: SchedulerUtils.colorAlpha(root.tint, 0.24),
-            c1: SchedulerUtils.colorAlpha(root.tint, 0.07),
-            border: SchedulerUtils.colorAlpha(root.tint, 0.38),
-            opacity: 1,
-            bar: { x: 1, w: 3, top: 6, color: SchedulerUtils.lighten(root.tint, 0.12), on: false },
-            title: textOf(titleItem, 10, Font.Normal, false),
-            sub: textOf(subItem, 10, Font.Normal, false),
-            lead: null, bell: null
-        }
-    }
-
-    function heroHold(kind, ref) {
-        heroReveal = 0
+    // Lift the element into `layer` and start it where the block is. `from` and
+    // `to` are rectangles in the layer's coordinates, `style` is how the block
+    // looks (see SchedulerDayColumn.heroStyle).
+    function heroBegin(kind, ref, layer, from, to, style) {
+        const t = heroTarget(kind, ref)
+        if (!t || !t.body)
+            return false
+        heroEnd()
+        const body = t.body
+        if (kind === "task")
+            body.measureTitle(style.title)
+        body.skinStyle = style
+        body.rectFrom = from
+        body.rectTo = to
+        body.parent = layer
+        body.flying = true
+        heroBody = body
         if (kind === "task")
             heroTask = ref
         else
             heroSummary = true
+        return true
     }
 
-    function heroRelease() {
+    // Put the element back in its slot. It is already exactly there.
+    function heroEnd() {
+        const body = heroBody
+        heroBody = null
         heroTask = ""
         heroSummary = false
-        heroReveal = 1
+        if (!body)
+            return
+        body.flying = false
+        if (body.home)
+            body.parent = body.home
+        body.skinStyle = null
+    }
+
+    // ---- path tree ----
+    // Where this page sits: [Projects ->] Project -> Module -> ... [-> Task].
+    // Every node above the page is a link; the task is only there when the
+    // page was opened from that task's block in the timeline.
+    readonly property string focusTaskId: controller && controller.focusTaskId ? controller.focusTaskId : ""
+    readonly property var focusTask: {
+        if (!ready || focusTaskId === "")
+            return null
+        for (let i = 0; i < tasks.length; i++)
+            if (tasks[i] && tasks[i].id === focusTaskId)
+                return tasks[i]
+        return null
+    }
+    readonly property bool fromList: controller
+        ? controller.listBelow(projectId, moduleId, controller.pages) : false
+    readonly property var pathNodes: {
+        if (!ready)
+            return []
+        const out = []
+        if (fromList)
+            out.push({ kind: "projects", id: "", name: "Projects", color: String(Theme.accent), done: false })
+        out.push({ kind: "project", id: project.id, name: project.name || "Untitled project",
+                   color: project.color || SchedulerUtils.COLORS[0], done: false })
+        const ch = chain || []
+        for (let i = 0; i < ch.length; i++)
+            out.push({ kind: "module", id: ch[i].id, name: ch[i].name || "Untitled module",
+                       color: SchedulerUtils.moduleColor(ch.slice(0, i + 1), project), done: false })
+        if (focusTask)
+            out.push({ kind: "task", id: focusTask.id, name: focusTask.name || "Untitled task",
+                       color: String(tint), done: focusTask.status === "done" })
+        return out
+    }
+    // A lone project name says nothing the title does not, so no tree then.
+    readonly property bool showPath: ready && pathNodes.length > 1
+    readonly property real pathWidth: width - 28
+    readonly property real pathHeight: showPath ? 16 + pathNodes.length * 26 : 0
+    // Room the tree takes above the summary card.
+    readonly property real treeBlock: showPath ? pathHeight + 8 : 0
+
+    property string flashId: ""
+    property real flashAmt: 0
+
+    function scrollTo(y) {
+        scrollAnim.stop()
+        scrollAnim.from = flick.contentY
+        scrollAnim.to = y
+        scrollAnim.restart()
+    }
+
+    // Bring a task row into view and ring it once.
+    function flashTask(id) {
+        listColumn.forceLayout()
+        for (let i = 0; i < taskRepeater.count; i++) {
+            const it = taskRepeater.itemAt(i)
+            if (!it || !it.taskData || it.taskData.id !== id)
+                continue
+            const top = listColumn.y + it.y
+            const maxY = Math.max(0, flick.contentHeight - flick.height)
+            const onScreen = top - flick.contentY >= 8 && top + it.height - flick.contentY <= flick.height - 8
+            if (!onScreen)
+                scrollTo(Math.max(0, Math.min(maxY, top - (flick.height - it.height) / 2)))
+            break
+        }
+        flashId = id
+        flashAnim.restart()
+    }
+
+    // A click on a node of the tree.
+    function pathActivate(node, index) {
+        if (!node)
+            return
+        if (node.kind === "task") {
+            flashTask(node.id)
+            return
+        }
+        const pageIndex = focusTask ? pathNodes.length - 2 : pathNodes.length - 1
+        if (index >= pageIndex) {
+            scrollTo(0)
+            return
+        }
+        if (!controller)
+            return
+        if (node.kind === "projects")
+            controller.goToPath("projects", "", "")
+        else if (node.kind === "project")
+            controller.goToPath("project", projectId, "")
+        else
+            controller.goToPath("module", projectId, node.id)
+    }
+
+    NumberAnimation {
+        id: scrollAnim
+        target: flick
+        property: "contentY"
+        duration: 280
+        easing.type: Easing.OutCubic
+    }
+
+    SequentialAnimation {
+        id: flashAnim
+        PauseAnimation { duration: 140 }
+        NumberAnimation { target: root; property: "flashAmt"; to: 1; duration: 150; easing.type: Easing.OutCubic }
+        PauseAnimation { duration: 240 }
+        NumberAnimation { target: root; property: "flashAmt"; to: 0; duration: 700; easing.type: Easing.InOutSine }
     }
 
     property string composerMode: ""
@@ -392,9 +495,19 @@ Item {
         })
     }
 
+    property bool primed: false
     onPageDataChanged: resetView()
-    onReadyChanged: if (!ready) resetView()
-    Component.onCompleted: syncTyping()
+    onReadyChanged: {
+        if (!ready)
+            resetView()
+        else if (!primed)
+            Qt.callLater(() => { root.primed = true })
+    }
+    Component.onCompleted: {
+        syncTyping()
+        if (ready)
+            primed = true
+    }
     Component.onDestruction: {
         if (controller && controller.inputFocused)
             controller.inputFocused = false
@@ -441,6 +554,7 @@ Item {
             spacing: 7
 
             Text {
+                renderType: Text.NativeRendering
                 anchors.verticalCenter: parent.verticalCenter
                 text: section.label
                 color: Theme.textMuted
@@ -457,6 +571,7 @@ Item {
                 radius: 8.5
                 color: Theme.alpha(Theme.text, 0.075)
                 Text {
+                    renderType: Text.NativeRendering
                     id: sectionCount
                     anchors.centerIn: parent
                     text: section.count
@@ -466,6 +581,116 @@ Item {
                     font.weight: Font.DemiBold
                 }
             }
+        }
+    }
+
+    // One node of the path tree: an elbow joining it to the node above, and a
+    // pill with the kind's icon and the name. Nodes fade in one after another.
+    component PathRow: Item {
+        id: row
+        required property int index
+        readonly property var node: root.pathNodes[index]
+            || ({ kind: "", id: "", name: "", color: "#888888", done: false })
+        readonly property int count: root.pathNodes.length
+        readonly property int pageIndex: root.focusTask ? count - 2 : count - 1
+        // The last node is where the person is; the others are places above it.
+        readonly property bool current: index === count - 1
+        readonly property color tone: node.color
+        readonly property string iconName: node.kind === "projects" ? "list"
+            : node.kind === "project" ? "folder"
+            : node.kind === "module" ? "apps"
+            : (node.done ? "check" : "checksquare")
+        property real shown: 0
+
+        x: 8 + index * 20
+        y: 8 + index * 26
+        width: Math.max(44, Math.min(9 + 14 + 7 + labelMetrics.advanceWidth + 12, root.pathWidth - x - 8))
+        height: 26
+        opacity: shown
+        transform: Translate { x: (1 - row.shown) * -8 }
+
+        TextMetrics {
+            id: labelMetrics
+            font.family: Theme.font
+            font.pixelSize: 11
+            font.weight: row.current ? Font.DemiBold : Font.Normal
+            text: row.node.name
+        }
+
+        SequentialAnimation {
+            running: true
+            PauseAnimation { duration: 110 + row.index * 70 }
+            NumberAnimation { target: row; property: "shown"; to: 1; duration: 260; easing.type: Easing.OutCubic }
+        }
+
+        // The elbow from the icon of the node above to this node's icon.
+        Shape {
+            visible: row.index > 0
+            x: -4
+            y: -4
+            width: 11
+            height: 19
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeWidth: 1.2
+                strokeColor: row.current ? SchedulerUtils.colorAlpha(row.tone, 0.62) : Theme.alpha(Theme.text, 0.2)
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                joinStyle: ShapePath.RoundJoin
+                startX: 0.5
+                startY: 0
+                PathLine { x: 0.5; y: 11 }
+                PathQuad { x: 6.5; y: 17; controlX: 0.5; controlY: 17 }
+                PathLine { x: 9.5; y: 17 }
+            }
+        }
+
+        Rectangle {
+            id: pill
+            anchors { fill: parent; topMargin: 2; bottomMargin: 2 }
+            radius: 9
+            scale: pathMouse.pressed ? 0.97 : 1
+            color: row.current
+                ? SchedulerUtils.colorAlpha(row.tone, pathMouse.containsMouse ? 0.28 : 0.2)
+                : (pathMouse.containsMouse ? SchedulerUtils.colorAlpha(row.tone, 0.14) : "transparent")
+            border.width: row.current ? 1 : 0
+            border.color: SchedulerUtils.colorAlpha(row.tone, 0.42)
+            Behavior on color { ColorAnimation { duration: 120 } }
+            Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+
+            Icon {
+                x: 9
+                anchors.verticalCenter: parent.verticalCenter
+                name: row.iconName
+                size: 14
+                strokeWidth: 2
+                color: row.current ? SchedulerUtils.lighten(row.tone, 0.12) : SchedulerUtils.colorAlpha(row.tone, 0.92)
+            }
+
+            Text {
+                renderType: Text.NativeRendering
+                x: 9 + 14 + 7
+                width: Math.max(0, pill.width - x - 8)
+                anchors.verticalCenter: parent.verticalCenter
+                text: row.node.name
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                font.family: Theme.font
+                font.pixelSize: 11
+                font.weight: row.current ? Font.DemiBold : Font.Normal
+                font.strikeout: row.node.kind === "task" && row.node.done
+                color: row.current || pathMouse.containsMouse ? Theme.text : Theme.alpha(Theme.text, 0.72)
+                Behavior on color { ColorAnimation { duration: 120 } }
+            }
+        }
+
+        MouseArea {
+            id: pathMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            enabled: !(root.controller && root.controller.transitioning)
+            onClicked: root.pathActivate(row.node, row.index)
         }
     }
 
@@ -575,6 +800,7 @@ Item {
                 anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 11 }
                 spacing: 6
                 Text {
+                    renderType: Text.NativeRendering
                     width: parent.width - (modScheduledDot.visible ? modScheduledDot.width + 6 : 0)
                     text: modCard.moduleData.name || "Untitled module"
                     color: Theme.text
@@ -593,6 +819,7 @@ Item {
             }
 
             Text {
+                renderType: Text.NativeRendering
                 anchors { left: parent.left; right: parent.right; top: modTitleRow.bottom; topMargin: 4 }
                 text: String(modCard.moduleData.desc || "").trim() !== ""
                     ? modCard.moduleData.desc
@@ -620,6 +847,7 @@ Item {
                 }
             }
             Text {
+                renderType: Text.NativeRendering
                 id: modCount
                 anchors { right: parent.right; bottom: parent.bottom; bottomMargin: 7 }
                 width: 46
@@ -701,13 +929,52 @@ Item {
         }
     }
 
-    component TaskCard: Rectangle {
+    // The part of an element that moves in the block morph (see heroBegin):
+    // a box that sits in its slot, and in flight is positioned and sized from
+    // the block's rectangle to its own by `m`.
+    component MorphBox: Item {
+        id: mb
+        property Item home: null
+        property bool flying: false
+        property real m: 1
+        property rect rectFrom: Qt.rect(0, 0, 0, 0)
+        property rect rectTo: Qt.rect(0, 0, 0, 0)
+        property var skinStyle: null
+        property real restRadius: 13
+        property real restOpacity: 1
+
+        readonly property real radiusNow: flying && skinStyle
+            ? skinStyle.radius + (restRadius - skinStyle.radius) * m : restRadius
+        // How much of its own box shows (the rest of the box is the block's),
+        // how much of the block's words and marks, and of its own marks.
+        readonly property real ownBox: flying ? SchedulerUtils.smoothRamp(m, 0, 0.5) : 1
+        readonly property real blockWords: flying ? 1 - SchedulerUtils.smoothRamp(m, 0, 0.3) : 0
+        readonly property real chrome: flying ? SchedulerUtils.smoothRamp(m, 0.42, 0.9) : 1
+
+        Binding on m {
+            when: mb.flying
+            value: root.controller ? root.controller.heroM : 1
+        }
+
+        x: flying ? rectFrom.x + (rectTo.x - rectFrom.x) * m : 0
+        y: flying ? rectFrom.y + (rectTo.y - rectFrom.y) * m : 0
+        width: flying ? rectFrom.width + (rectTo.width - rectFrom.width) * m : (home ? home.width : 0)
+        height: flying ? rectFrom.height + (rectTo.height - rectFrom.height) * m : (home ? home.height : 0)
+        opacity: flying
+            ? (skinStyle ? skinStyle.opacity : 1) + (restOpacity - (skinStyle ? skinStyle.opacity : 1)) * m
+            : restOpacity
+        Behavior on opacity { enabled: !mb.flying; NumberAnimation { duration: 180 } }
+    }
+
+    component TaskCard: Item {
         id: taskCard
         property var taskData: null
 
-        // The two lines of text, for the hero transition (see heroStyle).
+        // The two lines of text and the moving box, for the block morph.
         readonly property Item titleItem: taskTitleText
         readonly property Item subItem: taskSubText
+        readonly property Item body: taskBody
+        readonly property real taskTopInset: 10
 
         readonly property bool hovered: taskHover.hovered
         readonly property bool done: taskData && taskData.status === "done"
@@ -724,189 +991,267 @@ Item {
 
         width: parent ? parent.width : 0
         height: 62
-        radius: 13
-        color: picked ? SchedulerUtils.colorAlpha(root.tint, 0.16)
-            : hovered ? Theme.surfaceHover : Theme.surface
-        border.width: 1
-        border.color: picked ? SchedulerUtils.colorAlpha(root.tint, 0.7)
-            : hovered ? SchedulerUtils.colorAlpha(root.tint, 0.4) : Theme.alpha(Theme.text, 0.06)
-        readonly property bool held: root.heroTask !== "" && !!taskData && taskData.id === root.heroTask
-        opacity: held ? root.heroReveal : (removing ? 0 : (done ? 0.82 : 1))
-        scale: removing ? 0.96 : 1
-        enabled: !removing
 
-        Behavior on color { ColorAnimation { duration: 130 } }
-        Behavior on border.color { ColorAnimation { duration: 150 } }
-        Behavior on opacity { enabled: !taskCard.held; NumberAnimation { duration: 180 } }
-        Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        // A row that goes away in mid-flight takes its moving box with it.
+        Component.onDestruction: if (taskBody.flying) taskBody.destroy()
 
-        // Right-click opens the item menu; in selection mode a click toggles
-        // the row. Kept underneath the status circle, so the circle still
-        // advances the status as before.
-        MouseArea {
+        // The ring that answers a click on the task at the end of the path tree.
+        Rectangle {
             anchors.fill: parent
-            acceptedButtons: Qt.LeftButton | Qt.RightButton
-            cursorShape: root.selecting ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onClicked: mouse => {
-                if (!taskCard.taskData)
+            z: 20
+            radius: 13
+            color: "transparent"
+            border.width: 2
+            border.color: SchedulerUtils.colorAlpha(root.tint, 0.9)
+            opacity: taskCard.taskData && root.flashId === taskCard.taskData.id ? root.flashAmt : 0
+            visible: opacity > 0.01
+            enabled: false
+        }
+
+        MorphBox {
+            id: taskBody
+            home: taskCard
+            restOpacity: taskCard.removing ? 0 : (taskCard.done ? 0.82 : 1)
+            scale: taskCard.removing ? 0.96 : 1
+            enabled: !taskCard.removing && !flying
+            Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+
+            // Where the title stands at the start of the flight, relative to
+            // where it stands at rest (both in this box), and how it looks.
+            property var titleStart: null
+            property real titleDX: 0
+            property real titleDY: 0
+
+            function measureTitle(spec) {
+                titleStart = spec || null
+                if (!spec) {
+                    titleDX = 0
+                    titleDY = 0
                     return
-                if (mouse.button === Qt.RightButton)
-                    root.openItemMenu("task", taskCard.taskData, taskCard, mouse.x, mouse.y)
-                else if (root.selecting)
-                    root.toggleSelected("task", taskCard.taskData.id)
+                }
+                // Worked out from the layout, not measured: the page was
+                // created in this very frame and its anchors are not resolved
+                // yet, so a measurement would be stale.
+                const restX = statusButton.x + statusButton.width + 10
+                const restY = taskCard.taskTopInset
+                    + Math.max(0, (taskTopRow.implicitHeight - taskTitleText.implicitHeight) / 2)
+                titleDX = spec.x - restX
+                titleDY = spec.y - restY
             }
-        }
 
-        Rectangle {
-            anchors { left: parent.left; leftMargin: 1; verticalCenter: parent.verticalCenter }
-            width: 2
-            height: parent.height - 26
-            radius: 1
-            color: Theme.accent
-            opacity: taskCard.scheduled ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: 180 } }
-        }
-
-        // Status circle: click to advance todo -> doing -> done.
-        Rectangle {
-            id: statusButton
-            x: 12
-            anchors.verticalCenter: parent.verticalCenter
-            width: 22; height: 22
-            // A round status circle normally; a square checkbox while selecting.
-            radius: root.selecting ? 7 : 11
-            color: root.selecting ? (taskCard.picked ? root.tint : "transparent")
-                : taskCard.done ? root.tint
-                : taskCard.doing ? Theme.alpha(Theme.warning, 0.16) : "transparent"
-            border.width: root.selecting ? (taskCard.picked ? 0 : 1.5)
-                : taskCard.done ? 0 : 1.5
-            border.color: root.selecting ? Theme.alpha(Theme.text, 0.4)
-                : taskCard.doing ? Theme.warning : Theme.alpha(Theme.text, 0.32)
-            scale: statusMouse.pressed ? 0.88 : statusHover.hovered && !root.frozen && !root.selecting ? 1.08 : 1
-            opacity: root.frozen ? 0.55 : 1
-
-            Behavior on radius { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-            Behavior on color { ColorAnimation { duration: 160 } }
-            Behavior on border.color { ColorAnimation { duration: 160 } }
-            Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
-
-            Icon {
-                anchors.centerIn: parent
-                visible: root.selecting ? taskCard.picked : taskCard.done
-                name: "check"
-                size: 12
-                strokeWidth: 2.6
-                color: "#FFFFFF"
-            }
             Rectangle {
-                anchors.centerIn: parent
-                visible: taskCard.doing && !root.selecting
-                width: 7; height: 7; radius: 3.5
-                color: Theme.warning
-            }
-
-            HoverHandler { id: statusHover }
-            MouseArea {
-                id: statusMouse
+                id: taskSurface
                 anchors.fill: parent
-                hoverEnabled: true
-                enabled: !root.frozen && !root.selecting
-                cursorShape: Qt.PointingHandCursor
-                onClicked: if (taskCard.taskData) SchedulerData.cycleTask(taskCard.taskData.id)
-            }
-        }
+                radius: taskBody.radiusNow
+                color: taskCard.picked ? SchedulerUtils.colorAlpha(root.tint, 0.16)
+                    : taskCard.hovered ? Theme.surfaceHover : Theme.surface
+                border.width: 1
+                border.color: taskCard.picked ? SchedulerUtils.colorAlpha(root.tint, 0.7)
+                    : taskCard.hovered ? SchedulerUtils.colorAlpha(root.tint, 0.4) : Theme.alpha(Theme.text, 0.06)
+                opacity: taskBody.ownBox
 
-        Item {
-            anchors {
-                left: statusButton.right; leftMargin: 10
-                right: parent.right; rightMargin: root.canMutate && !root.selecting ? 40 : 11
-                top: parent.top; bottom: parent.bottom
+                Behavior on color { ColorAnimation { duration: 130 } }
+                Behavior on border.color { ColorAnimation { duration: 150 } }
             }
 
-            Row {
-                id: taskTopRow
-                anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 10 }
-                spacing: 6
+            SchedulerBlockSkin {
+                anchors.fill: parent
+                style: taskBody.flying ? taskBody.skinStyle : null
+                radius: taskBody.radiusNow
+                surfaceAlpha: 1 - taskBody.ownBox
+                wordsAlpha: taskBody.blockWords
+            }
 
-                Text {
-                    id: taskTitleText
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width
-                        - (taskDue.visible ? taskDue.width + 6 : 0)
-                        - (taskPrio.visible ? taskPrio.width + 6 : 0)
-                    text: taskCard.taskData ? (taskCard.taskData.name || "Untitled task") : ""
-                    color: Theme.text
-                    font.family: Theme.font
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideRight
-                    font.strikeout: taskCard.done
+            // Right-click opens the item menu; in selection mode a click toggles
+            // the row. Kept underneath the status circle, so the circle still
+            // advances the status as before.
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                cursorShape: root.selecting ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: mouse => {
+                    if (!taskCard.taskData)
+                        return
+                    if (mouse.button === Qt.RightButton)
+                        root.openItemMenu("task", taskCard.taskData, taskCard, mouse.x, mouse.y)
+                    else if (root.selecting)
+                        root.toggleSelected("task", taskCard.taskData.id)
+                }
+            }
+
+            Rectangle {
+                anchors { left: parent.left; leftMargin: 1; verticalCenter: parent.verticalCenter }
+                width: 2
+                height: parent.height - 26
+                radius: 1
+                color: Theme.accent
+                opacity: (taskCard.scheduled ? 1 : 0) * taskBody.chrome
+                Behavior on opacity { enabled: !taskBody.flying; NumberAnimation { duration: 180 } }
+            }
+
+            // Status circle: click to advance todo -> doing -> done.
+            Rectangle {
+                id: statusButton
+                x: 12
+                anchors.verticalCenter: parent.verticalCenter
+                width: 22; height: 22
+                // A round status circle normally; a square checkbox while selecting.
+                radius: root.selecting ? 7 : 11
+                color: root.selecting ? (taskCard.picked ? root.tint : "transparent")
+                    : taskCard.done ? root.tint
+                    : taskCard.doing ? Theme.alpha(Theme.warning, 0.16) : "transparent"
+                border.width: root.selecting ? (taskCard.picked ? 0 : 1.5)
+                    : taskCard.done ? 0 : 1.5
+                border.color: root.selecting ? Theme.alpha(Theme.text, 0.4)
+                    : taskCard.doing ? Theme.warning : Theme.alpha(Theme.text, 0.32)
+                scale: (statusMouse.pressed ? 0.88 : statusHover.hovered && !root.frozen && !root.selecting ? 1.08 : 1)
+                    * (0.6 + 0.4 * taskBody.chrome)
+                opacity: (root.frozen ? 0.55 : 1) * taskBody.chrome
+
+                Behavior on radius { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                Behavior on color { ColorAnimation { duration: 160 } }
+                Behavior on border.color { ColorAnimation { duration: 160 } }
+                Behavior on scale { enabled: !taskBody.flying; NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+
+                Icon {
+                    anchors.centerIn: parent
+                    visible: root.selecting ? taskCard.picked : taskCard.done
+                    name: "check"
+                    size: 12
+                    strokeWidth: 2.6
+                    color: "#FFFFFF"
+                }
+                Rectangle {
+                    anchors.centerIn: parent
+                    visible: taskCard.doing && !root.selecting
+                    width: 7; height: 7; radius: 3.5
+                    color: Theme.warning
                 }
 
-                Rectangle {
-                    id: taskDue
-                    visible: taskCard.due.label !== ""
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: visible ? dueLabel.implicitWidth + 10 : 0
-                    height: 17
-                    radius: 6
-                    color: taskCard.due.overdue
-                        ? Theme.alpha(Theme.critical, 0.18)
-                        : Theme.alpha(Theme.text, 0.075)
+                HoverHandler { id: statusHover }
+                MouseArea {
+                    id: statusMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: !root.frozen && !root.selecting
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: if (taskCard.taskData) SchedulerData.cycleTask(taskCard.taskData.id)
+                }
+            }
+
+            Item {
+                anchors {
+                    left: statusButton.right; leftMargin: 10
+                    right: parent.right; rightMargin: root.canMutate && !root.selecting ? 40 : 11
+                    top: parent.top; bottom: parent.bottom
+                }
+
+                Row {
+                    id: taskTopRow
+                    anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: taskCard.taskTopInset }
+                    spacing: 6
+
+                    // The one piece of text the block and the row share. It is
+                    // the same item before, during and after the morph: it
+                    // starts where the block's name stands, at the block's size,
+                    // and travels to its place here.
                     Text {
-                        id: dueLabel
-                        anchors.centerIn: parent
-                        text: taskCard.due.label
-                        color: taskCard.due.overdue ? Theme.critical : Theme.textMuted
+                        renderType: Text.NativeRendering
+                        id: taskTitleText
+                        readonly property real layoutWidth: parent.width
+                            - (taskDue.visible ? taskDue.width + 6 : 0)
+                            - (taskPrio.visible ? taskPrio.width + 6 : 0)
+                        readonly property var st: taskBody.flying ? taskBody.titleStart : null
+                        readonly property real s0: st ? st.px / 12 : 1
+                        readonly property real k: taskBody.m
+                        anchors.verticalCenter: parent.verticalCenter
+                        transformOrigin: Item.TopLeft
+                        scale: st ? s0 + (1 - s0) * k : 1
+                        transform: Translate {
+                            x: taskTitleText.st ? taskBody.titleDX * (1 - taskTitleText.k) : 0
+                            y: taskTitleText.st ? taskBody.titleDY * (1 - taskTitleText.k) : 0
+                        }
+                        width: st && st.w !== undefined
+                            ? (st.w + (layoutWidth - st.w) * k) / scale : layoutWidth
+                        text: taskCard.taskData ? (taskCard.taskData.name || "Untitled task") : ""
+                        color: st ? root.mixColor(st.color, Theme.text, k) : Theme.text
                         font.family: Theme.font
-                        font.pixelSize: 9
-                        font.weight: Font.DemiBold
+                        font.pixelSize: 12
+                        font.weight: st && k < 0.5 ? st.weight : Font.DemiBold
+                        elide: Text.ElideRight
+                        font.strikeout: taskCard.done
+                    }
+
+                    Rectangle {
+                        id: taskDue
+                        visible: taskCard.due.label !== ""
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: visible ? dueLabel.implicitWidth + 10 : 0
+                        height: 17
+                        radius: 6
+                        opacity: taskBody.chrome
+                        color: taskCard.due.overdue
+                            ? Theme.alpha(Theme.critical, 0.18)
+                            : Theme.alpha(Theme.text, 0.075)
+                        Text {
+                            renderType: Text.NativeRendering
+                            id: dueLabel
+                            anchors.centerIn: parent
+                            text: taskCard.due.label
+                            color: taskCard.due.overdue ? Theme.critical : Theme.textMuted
+                            font.family: Theme.font
+                            font.pixelSize: 9
+                            font.weight: Font.DemiBold
+                        }
+                    }
+
+                    PriorityBars {
+                        id: taskPrio
+                        anchors.verticalCenter: parent.verticalCenter
+                        pri: taskCard.pri
+                        opacity: taskBody.chrome
                     }
                 }
 
-                PriorityBars {
-                    id: taskPrio
-                    anchors.verticalCenter: parent.verticalCenter
-                    pri: taskCard.pri
+                Text {
+                    renderType: Text.NativeRendering
+                    id: taskSubText
+                    anchors { left: parent.left; right: parent.right; top: taskTopRow.bottom; topMargin: 4 }
+                    opacity: taskBody.chrome
+                    text: {
+                        if (!taskCard.taskData)
+                            return ""
+                        let s = (taskCard.scheduled ? "Scheduled  ·  " : "")
+                            + SchedulerUtils.statusLabel(taskCard.taskData)
+                            + "  ·  " + SchedulerUtils.durationLabel(taskCard.taskData.duration)
+                        const d = String(taskCard.taskData.desc || "").trim()
+                        if (d !== "")
+                            s += "  ·  " + d
+                        return s
+                    }
+                    color: Theme.textMuted
+                    font.family: Theme.font
+                    font.pixelSize: 10
+                    elide: Text.ElideRight
                 }
             }
 
-            Text {
-                id: taskSubText
-                anchors { left: parent.left; right: parent.right; top: taskTopRow.bottom; topMargin: 4 }
-                text: {
-                    if (!taskCard.taskData)
-                        return ""
-                    let s = (taskCard.scheduled ? "Scheduled  ·  " : "")
-                        + SchedulerUtils.statusLabel(taskCard.taskData)
-                        + "  ·  " + SchedulerUtils.durationLabel(taskCard.taskData.duration)
-                    const d = String(taskCard.taskData.desc || "").trim()
-                    if (d !== "")
-                        s += "  ·  " + d
-                    return s
+            HoverHandler { id: taskHover }
+
+            // The only way to remove a task: a cross that asks first.
+            SchedulerDeleteButton {
+                id: taskDelete
+                anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+                size: 22
+                label: "Remove"
+                visible: root.canMutate && !root.selecting && (taskCard.hovered || armed)
+                onConfirmed: {
+                    taskCard.removing = true
+                    SchedulerData.removeItems([SchedulerData.target("task", taskCard.taskData.id)], ok => {
+                        if (!ok)
+                            taskCard.removing = false
+                    })
                 }
-                color: Theme.textMuted
-                font.family: Theme.font
-                font.pixelSize: 10
-                elide: Text.ElideRight
-            }
-        }
-
-        HoverHandler { id: taskHover }
-
-        // The only way to remove a task: a cross that asks first.
-        SchedulerDeleteButton {
-            id: taskDelete
-            anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
-            size: 22
-            label: "Remove"
-            visible: root.canMutate && !root.selecting && (taskCard.hovered || armed)
-            onConfirmed: {
-                taskCard.removing = true
-                SchedulerData.removeItems([SchedulerData.target("task", taskCard.taskData.id)], ok => {
-                    if (!ok)
-                        taskCard.removing = false
-                })
             }
         }
     }
@@ -916,92 +1261,144 @@ Item {
     Item {
         id: topArea
         anchors { left: parent.left; right: parent.right; top: parent.top }
-        height: 154
+        height: 154 + root.treeBlock
 
+        // Where this page is in the project, as a tree of links.
         Rectangle {
-            id: summaryCard
-            opacity: root.heroSummary ? root.heroReveal : 1
+            id: pathCard
+            visible: root.showPath
             x: 14
             y: 10
+            width: root.pathWidth
+            height: root.pathHeight
+            radius: 14
+            color: Theme.alpha(Theme.text, 0.035)
+            border.width: 1
+            border.color: Theme.alpha(Theme.text, 0.07)
+
+            Repeater {
+                model: root.showPath ? root.pathNodes.length : 0
+                delegate: PathRow {}
+            }
+        }
+
+        // The slot keeps the layout while the card itself is away in a morph.
+        Item {
+            id: summarySlot
+            x: 14
+            y: 10 + root.treeBlock
             width: parent.width - 28
             height: 96
-            radius: 16
-            border.width: 1
-            border.color: SchedulerUtils.colorAlpha(root.tint, 0.38)
-            gradient: Gradient {
-                GradientStop { position: 0; color: SchedulerUtils.colorAlpha(root.tint, 0.24) }
-                GradientStop { position: 1; color: SchedulerUtils.colorAlpha(root.tint, 0.07) }
-            }
 
-            Text {
-                id: summaryDesc
-                anchors { left: parent.left; right: pctBlock.left; top: parent.top; leftMargin: 14; rightMargin: 10; topMargin: 12 }
-                text: root.ready
-                    ? (root.isModule
-                        ? (String(root.module.desc || "").trim() !== "" ? root.module.desc : root.project.name + "  ·  " + (root.chain.length > 1 ? root.chain[root.chain.length - 2].name : root.project.name))
-                        : (String(root.project.desc || "").trim() !== "" ? root.project.desc : "No description"))
-                    : ""
-                color: Theme.alpha(Theme.text, 0.9)
-                font.family: Theme.font
-                font.pixelSize: 10
-                wrapMode: Text.WordWrap
-                elide: Text.ElideRight
-                maximumLineCount: 2
-                lineHeight: 1.15
-            }
+            Component.onDestruction: if (summaryCard.flying) summaryCard.destroy()
 
-            Text {
-                id: summaryMeta
-                anchors { left: parent.left; right: pctBlock.left; bottom: progressTrack.top; bottomMargin: 15; leftMargin: 14; rightMargin: 10 }
-                text: {
-                    if (!root.ready)
-                        return ""
-                    const s = root.summary
-                    return s.done + " of " + s.total + (s.total === 1 ? " task" : " tasks") + " complete"
-                        + (root.frozen ? "  ·  Frozen (read-only)" : "")
-                }
-                color: Theme.alpha(Theme.text, 0.7)
-                font.family: Theme.font
-                font.pixelSize: 10
-                elide: Text.ElideRight
-            }
-
-            Item {
-                id: pctBlock
-                anchors { right: parent.right; top: parent.top; rightMargin: 15; topMargin: 13 }
-                width: 70
-                height: 50
-
-                Text {
-                    anchors { right: parent.right; top: parent.top }
-                    text: root.ready ? root.summary.pct + "%" : "—"
-                    color: SchedulerUtils.lighten(root.tint, 0.38)
-                    font.family: Theme.font
-                    font.pixelSize: 22
-                    font.weight: Font.DemiBold
-                }
-                Text {
-                    anchors { right: parent.right; bottom: parent.bottom }
-                    text: "complete"
-                    color: Theme.alpha(Theme.text, 0.62)
-                    font.family: Theme.font
-                    font.pixelSize: 9
-                }
-            }
-
-            Rectangle {
-                id: progressTrack
-                anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 14; rightMargin: 14; bottomMargin: 13 }
-                height: 4
-                radius: 2
-                color: Theme.alpha(Theme.text, 0.13)
+            MorphBox {
+                id: summaryCard
+                home: summarySlot
+                restRadius: 16
 
                 Rectangle {
-                    height: parent.height
-                    radius: 2
-                    width: parent.width * (root.ready ? root.summary.pct / 100 : 0)
-                    color: SchedulerUtils.lighten(root.tint, 0.08)
-                    Behavior on width { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
+                    id: summarySurface
+                    anchors.fill: parent
+                    radius: summaryCard.radiusNow
+                    opacity: summaryCard.ownBox
+                    border.width: 1
+                    border.color: SchedulerUtils.colorAlpha(root.tint, 0.38)
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: SchedulerUtils.colorAlpha(root.tint, 0.24) }
+                        GradientStop { position: 1; color: SchedulerUtils.colorAlpha(root.tint, 0.07) }
+                    }
+                }
+
+                SchedulerBlockSkin {
+                    anchors.fill: parent
+                    style: summaryCard.flying ? summaryCard.skinStyle : null
+                    radius: summaryCard.radiusNow
+                    surfaceAlpha: 1 - summaryCard.ownBox
+                    wordsAlpha: summaryCard.blockWords
+                    drawTitle: true
+                }
+
+                // What only this card has.
+                Item {
+                    anchors.fill: parent
+                    opacity: summaryCard.chrome
+
+                    Text {
+                        renderType: Text.NativeRendering
+                        id: summaryDesc
+                        anchors { left: parent.left; right: pctBlock.left; top: parent.top; leftMargin: 14; rightMargin: 10; topMargin: 12 }
+                        text: root.ready
+                            ? (root.isModule
+                                ? (String(root.module.desc || "").trim() !== "" ? root.module.desc : root.project.name + "  ·  " + (root.chain.length > 1 ? root.chain[root.chain.length - 2].name : root.project.name))
+                                : (String(root.project.desc || "").trim() !== "" ? root.project.desc : "No description"))
+                            : ""
+                        color: Theme.alpha(Theme.text, 0.9)
+                        font.family: Theme.font
+                        font.pixelSize: 10
+                        wrapMode: Text.WordWrap
+                        elide: Text.ElideRight
+                        maximumLineCount: 2
+                        lineHeight: 1.15
+                    }
+
+                    Text {
+                        renderType: Text.NativeRendering
+                        id: summaryMeta
+                        anchors { left: parent.left; right: pctBlock.left; bottom: progressTrack.top; bottomMargin: 15; leftMargin: 14; rightMargin: 10 }
+                        text: {
+                            if (!root.ready)
+                                return ""
+                            const s = root.summary
+                            return s.done + " of " + s.total + (s.total === 1 ? " task" : " tasks") + " complete"
+                                + (root.frozen ? "  ·  Frozen (read-only)" : "")
+                        }
+                        color: Theme.alpha(Theme.text, 0.7)
+                        font.family: Theme.font
+                        font.pixelSize: 10
+                        elide: Text.ElideRight
+                    }
+
+                    Item {
+                        id: pctBlock
+                        anchors { right: parent.right; top: parent.top; rightMargin: 15; topMargin: 13 }
+                        width: 70
+                        height: 50
+
+                        Text {
+                            renderType: Text.NativeRendering
+                            anchors { right: parent.right; top: parent.top }
+                            text: root.ready ? root.summary.pct + "%" : "—"
+                            color: SchedulerUtils.lighten(root.tint, 0.38)
+                            font.family: Theme.font
+                            font.pixelSize: 22
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            renderType: Text.NativeRendering
+                            anchors { right: parent.right; bottom: parent.bottom }
+                            text: "complete"
+                            color: Theme.alpha(Theme.text, 0.62)
+                            font.family: Theme.font
+                            font.pixelSize: 9
+                        }
+                    }
+
+                    Rectangle {
+                        id: progressTrack
+                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: 14; rightMargin: 14; bottomMargin: 13 }
+                        height: 4
+                        radius: 2
+                        color: Theme.alpha(Theme.text, 0.13)
+
+                        Rectangle {
+                            height: parent.height
+                            radius: 2
+                            width: parent.width * (root.ready ? root.summary.pct / 100 : 0)
+                            color: SchedulerUtils.lighten(root.tint, 0.08)
+                            Behavior on width { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
+                        }
+                    }
                 }
             }
         }
@@ -1010,7 +1407,7 @@ Item {
         Row {
             id: actionRow
             anchors {
-                left: parent.left; right: parent.right; top: summaryCard.bottom
+                left: parent.left; right: parent.right; top: summarySlot.bottom
                 leftMargin: 14; rightMargin: 14; topMargin: 9
             }
             spacing: 8
@@ -1045,6 +1442,7 @@ Item {
                         color: root.composerMode === "task" ? Theme.accent : Theme.textMuted
                     }
                     Text {
+                        renderType: Text.NativeRendering
                         anchors.verticalCenter: parent.verticalCenter
                         text: "Add task"
                         color: root.composerMode === "task" ? Theme.text : Theme.alpha(Theme.text, 0.86)
@@ -1089,6 +1487,7 @@ Item {
                         color: root.composerMode === "module" ? Theme.accent : Theme.textMuted
                     }
                     Text {
+                        renderType: Text.NativeRendering
                         anchors.verticalCenter: parent.verticalCenter
                         text: root.isModule ? "Add submodule" : "Add module"
                         color: root.composerMode === "module" ? Theme.text : Theme.alpha(Theme.text, 0.86)
@@ -1107,6 +1506,7 @@ Item {
             }
 
             Text {
+                renderType: Text.NativeRendering
                 visible: root.ready && !root.frozen && root.hasContent
                 width: parent.width - addTaskButton.width - addModuleButton.width - 16
                 anchors.verticalCenter: parent.verticalCenter
@@ -1124,6 +1524,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 Icon { anchors.verticalCenter: parent.verticalCenter; name: "lock"; size: 13; color: Theme.textMuted }
                 Text {
+                    renderType: Text.NativeRendering
                     anchors.verticalCenter: parent.verticalCenter
                     text: "Frozen project  ·  read-only"
                     color: Theme.textMuted
@@ -1228,6 +1629,7 @@ Item {
             Icon { anchors.centerIn: parent; name: "list"; size: 20; color: SchedulerUtils.lighten(root.tint, 0.2) }
         }
         Text {
+            renderType: Text.NativeRendering
             anchors { left: parent.left; right: parent.right; top: emptyTile.bottom; topMargin: 11 }
             horizontalAlignment: Text.AlignHCenter
             text: root.isModule ? "This module is empty" : "This project is empty"
@@ -1237,6 +1639,7 @@ Item {
             font.weight: Font.DemiBold
         }
         Text {
+            renderType: Text.NativeRendering
             anchors { left: parent.left; right: parent.right; top: emptyTile.bottom; topMargin: 30; leftMargin: 24; rightMargin: 24 }
             horizontalAlignment: Text.AlignHCenter
             text: root.frozen
@@ -1260,6 +1663,7 @@ Item {
                 spacing: 5
                 Icon { anchors.verticalCenter: parent.verticalCenter; name: "plus"; size: 12; color: "#FFFFFF" }
                 Text {
+                    renderType: Text.NativeRendering
                     anchors.verticalCenter: parent.verticalCenter
                     text: "Add task"
                     color: "#FFFFFF"
@@ -1284,7 +1688,10 @@ Item {
         visible: opacity > 0.01
         opacity: root.ready ? 0 : 1
         anchors.fill: parent
-        Behavior on opacity { NumberAnimation { duration: 180 } }
+        // The first time the page becomes ready the notice is simply not
+        // there (a page that opens must not flash "Opening project" while it
+        // is morphing in); later changes (the project is removed) fade.
+        Behavior on opacity { enabled: root.primed; NumberAnimation { duration: 180 } }
 
         Icon {
             id: loadingIcon
@@ -1300,6 +1707,7 @@ Item {
             }
         }
         Text {
+            renderType: Text.NativeRendering
             anchors { left: parent.left; right: parent.right; top: loadingIcon.bottom; topMargin: 12 }
             horizontalAlignment: Text.AlignHCenter
             text: SchedulerData.loaded && !root.project ? "Project not found" : "Opening project…"
@@ -1339,6 +1747,7 @@ Item {
                 color: Theme.critical
             }
             Text {
+                renderType: Text.NativeRendering
                 anchors.verticalCenter: parent.verticalCenter
                 text: SchedulerData.actionError
                 color: Theme.text
@@ -1400,6 +1809,7 @@ Item {
                 color: SchedulerUtils.lighten(root.tint, 0.25)
             }
             Text {
+                renderType: Text.NativeRendering
                 anchors.verticalCenter: parent.verticalCenter
                 width: parent.width - 38
                 text: (root.composerMode === "module"
@@ -1446,6 +1856,7 @@ Item {
             Behavior on border.color { ColorAnimation { duration: 120 } }
 
             TextInput {
+                renderType: TextInput.NativeRendering
                 id: composerName
                 anchors { fill: parent; leftMargin: 11; rightMargin: 11 }
                 verticalAlignment: TextInput.AlignVCenter
@@ -1464,6 +1875,7 @@ Item {
                 Keys.onEscapePressed: root.closeComposer()
             }
             Text {
+                renderType: Text.NativeRendering
                 anchors { left: parent.left; leftMargin: 11; verticalCenter: parent.verticalCenter }
                 visible: composerName.text === "" && composerName.preeditText === ""
                 text: root.composerMode === "module" ? "Module name…" : "Task name…"
@@ -1484,6 +1896,7 @@ Item {
                 spacing: 4
 
                 Text {
+                    renderType: Text.NativeRendering
                     anchors.verticalCenter: parent.verticalCenter
                     text: "Duration"
                     color: Theme.textMuted
@@ -1504,6 +1917,7 @@ Item {
                         border.color: selected ? Theme.alpha(Theme.accent, 0.55) : Theme.alpha(Theme.text, 0.07)
                         Behavior on color { ColorAnimation { duration: 110 } }
                         Text {
+                            renderType: Text.NativeRendering
                             anchors.centerIn: parent
                             text: modelData.label
                             color: selected ? Theme.text : Theme.textMuted
@@ -1525,6 +1939,7 @@ Item {
             // A failed write keeps the composer open, with the reason in
             // place of the duration chips so it can't be missed.
             Text {
+                renderType: Text.NativeRendering
                 visible: SchedulerData.actionError !== ""
                 anchors { left: parent.left; right: composerSubmit.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
                 text: SchedulerData.actionError
@@ -1547,6 +1962,7 @@ Item {
                 Behavior on scale { NumberAnimation { duration: 90 } }
 
                 Text {
+                    renderType: Text.NativeRendering
                     anchors.centerIn: parent
                     text: root.composerSubmitting ? "Adding…"
                         : root.composerMode === "module" ? "Add" : "Add task"
@@ -1600,6 +2016,7 @@ Item {
                 border.color: Theme.alpha(Theme.text, 0.08)
                 Behavior on color { ColorAnimation { duration: 110 } }
                 Text {
+                    renderType: Text.NativeRendering
                     id: cancelLabel
                     anchors.centerIn: parent
                     text: "Cancel"
@@ -1624,6 +2041,7 @@ Item {
                 border.color: Theme.alpha(Theme.text, 0.08)
                 Behavior on color { ColorAnimation { duration: 110 } }
                 Text {
+                    renderType: Text.NativeRendering
                     id: allLabel
                     anchors.centerIn: parent
                     text: root.allSelected ? "None" : "All"
@@ -1682,6 +2100,7 @@ Item {
                             color: modelData.color
                         }
                         Text {
+                            renderType: Text.NativeRendering
                             id: chipText
                             anchors.verticalCenter: parent.verticalCenter
                             text: modelData.label

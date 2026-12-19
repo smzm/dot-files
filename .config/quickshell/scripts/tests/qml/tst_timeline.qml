@@ -320,51 +320,250 @@ TestCase {
         wait(200)
         return card
     }
-    function heroLayer(card) { return find(card, function (o) { return o.z === 80 && o.src !== undefined }) }
+    function heroLayer(card) { return find(card, function (o) { return o.objectName === "heroLayer" }) }
+    // How visible an item really is: its opacity times that of everything above it.
+    function effOpacity(item) {
+        var v = 1
+        for (var o = item; o; o = o.parent) {
+            if (!o.visible) return 0
+            v *= o.opacity
+        }
+        return v
+    }
+    // Every text on the card that reads `word` and can really be seen: not
+    // transparent, and inside the card (pages parked beside it do not count).
+    function seen(card, word) {
+        return walk(card, function (o) {
+            if (o.text !== word || o.font === undefined || o.width <= 0 || effOpacity(o) <= 0.05)
+                return false
+            var q = o.mapToItem(card, 0, 0)
+            return q.x >= 0 && q.x < card.width && q.y >= 0 && q.y < card.height
+        }, [])
+    }
+    function boxOf(item, card) { var q = item.mapToItem(card, 0, 0); return { x: q.x, y: q.y, w: item.width, h: item.height } }
     function projectPage(card) { return find(card, function (o) { return o.heroTarget !== undefined }) }
 
-    function test_a_task_block_flies_to_its_row_while_the_rest_fades() {
+    function test_a_task_block_morphs_into_its_row() {
         var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var tl = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-        var col = tl.frontCol
-        mouseClick(col, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        verify(card.heroActive, "hero started")
-        verify(card.transitioning)
-        // nothing has moved or faded yet; the copy sits exactly over the block
-        var hero = heroLayer(card)
-        verify(hero.visible)
-        compare(card.heroOldOpacity, 1)
-        tryVerify(function () { return card.heroReady }, 1000)
+        var tl = timelineOf(card)
+        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
+        verify(card.heroActive && card.transitioning, "started in the click's own frame")
+        verify(card.heroReady)
         compare(card.heroTo.height, 62, "lands on the 62px task row")
-        verify(card.heroTo.width > 300)
-        // part way: the old page has faded, the copy is between the two places
-        tryVerify(function () { return card.heroP > 0.45 }, 1000)
-        verify(card.heroOldOpacity === 0, "old page is gone by 22%")
-        verify(hero.x !== card.heroFrom.x || hero.y !== card.heroFrom.y)
         var page = projectPage(card)
-        verify(page.heroTask === "t0", "the row is held while the copy flies")
+        var body = page.heroBody
+        verify(body, "the page's own row is the thing that moves")
+        compare(page.heroTask, "t0")
+        compare(body.parent, heroLayer(card), "lifted into the flight layer, not copied")
+        verify(body.flying)
+        // there is no copy: nothing but the row itself lives in the layer
+        compare(heroLayer(card).children.length, 1)
+        tryVerify(function () { return card.heroP > 0.3 }, 1000)
+        verify(card.heroOldOpacity < 1)
+        // one line of words: the block's name and the row's name are the same item
+        compare(seen(card, "Write").length, 1, "'Write' is on screen once")
         tryCompare(card, "heroActive", false, 3000)
         compare(card.pageKind, "project")
         compare(card.transitioning, false)
         compare(page.heroTask, "")
-        compare(page.heroReveal, 1)
-        compare(hero.visible, false)
+        compare(page.heroBody, null)
+        compare(body.flying, false)
+        compare(body.parent, body.home, "put back in its slot")
+        compare(body.x, 0)
+        compare(body.y, 0)
+        compare(heroLayer(card).children.length, 0)
+        compare(seen(card, "Write").length, 1)
     }
 
-    function test_the_copy_lands_exactly_on_the_row() {
+    function test_the_row_lands_exactly_where_it_lives() {
         var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var tl = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
+        var tl = timelineOf(card)
         mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        tryVerify(function () { return card.heroReady }, 1000)
-        // the page rises into place while the copy flies, so the copy aims at
-        // the row's final position, not where it sits at the start
         var to = card.heroTo
-        verify(card.heroRise > 0 || card.heroP > 0.4, "the page starts a little low")
+        var page = projectPage(card)
+        var body = page.heroBody
+        var last = null
+        while (card.heroActive && card.heroP < 0.995) {
+            last = boxOf(body, card)
+            wait(8)
+        }
         tryCompare(card, "heroActive", false, 3000)
-        var row = projectPage(card).heroTarget("task", "t0")
-        var q = row.mapToItem(card, 0, 0)
+        var row = page.heroTarget("task", "t0").item
+        var q = boxOf(row, card)
         fuzzyCompare(q.x, to.x, 0.5)
         fuzzyCompare(q.y, to.y, 0.5)
+        var end = boxOf(body, card)
+        fuzzyCompare(end.x, to.x, 0.5)
+        fuzzyCompare(end.y, to.y, 0.5)
+        fuzzyCompare(end.w, to.width, 0.5)
+        fuzzyCompare(end.h, to.height, 0.5)
+        verify(last !== null)
+        verify(Math.abs(last.y - to.y) < 6 && Math.abs(last.h - to.height) < 6, "the last frame in flight is at the landing")
+    }
+
+    function test_the_box_starts_on_the_block_and_moves_without_jumping() {
+        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
+        var tl = timelineOf(card)
+        var col = tl.frontCol
+        var g = col.geomOf(600, 660, 0, 1)
+        mouseClick(col, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
+        var body = projectPage(card).heroBody
+        var from = boxOf(body, card)
+        var q = col.mapToItem(card, g.x, g.y)
+        fuzzyCompare(from.x, q.x, 0.5)
+        fuzzyCompare(from.y, q.y, 0.5)
+        fuzzyCompare(from.w, g.w, 0.5)
+        fuzzyCompare(from.h, g.h, 0.5)
+        var prev = from
+        var maxStep = 0
+        var steps = 0
+        while (card.heroActive) {
+            var now = boxOf(body, card)
+            maxStep = Math.max(maxStep, Math.abs(now.x - prev.x), Math.abs(now.y - prev.y),
+                               Math.abs(now.w - prev.w), Math.abs(now.h - prev.h))
+            prev = now
+            wait(16)
+            steps++
+        }
+        verify(steps > 8)
+        verify(maxStep < 45, "no frame jumps: " + maxStep)
+    }
+
+    function test_the_real_block_steps_aside_under_its_stand_in_and_returns() {
+        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
+        var tl = timelineOf(card)
+        var col = tl.frontCol
+        mouseClick(col, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
+        compare(col.heroHideId, "b1")
+        var block = find(col, function (o) { return o.bid === "b1" })
+        verify(block)
+        compare(col.heroReveal, 1, "at the first frame the block is still there, the box is exactly over it")
+        tryVerify(function () { return card.heroP > 0.2 }, 1000)
+        compare(col.heroReveal, 0)
+        compare(block.visible, false, "nothing left behind under the box")
+        tryCompare(card, "heroActive", false, 3000)
+        compare(col.heroHideId, "")
+        compare(col.heroReveal, 1)
+        card.goHome()
+        compare(col.heroHideId, "b1")
+        compare(col.heroReveal, 0)
+        tryCompare(card, "transitioning", false, 3000)
+        compare(block.visible, true)
+        compare(col.heroHideId, "")
+    }
+
+    function test_the_hero_fades_overlap_so_nothing_blinks() {
+        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
+        var tl = timelineOf(card)
+        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
+        var sawOverlap = false
+        var maxJump = 0
+        var last = card.heroM
+        while (card.heroActive) {
+            if (card.heroOldOpacity > 0.02 && card.heroNewOpacity > 0.02)
+                sawOverlap = true
+            maxJump = Math.max(maxJump, Math.abs(card.heroM - last))
+            last = card.heroM
+            wait(16)
+        }
+        verify(sawOverlap, "old and new page are on screen together")
+        verify(maxJump < 0.2, "the morph never jumps: " + maxJump)
+        compare(card.detailRise, 0)
+        compare(card.heroM, 1)
+    }
+
+    function test_going_home_cross_fades_while_the_element_folds_back() {
+        var card = openedTaskCard("t0", "b1")
+        card.goHome()
+        var rep = find(card, function (o) { return o.objectName === "pageStack" })
+        var most = 0
+        while (card.transitioning) {
+            var n = 0
+            for (var i = 0; i < rep.children.length; i++)
+                if (rep.children[i].visible && rep.children[i].width > 0 && rep.children[i].opacity > 0.01)
+                    n++
+            most = Math.max(most, n)
+            wait(16)
+        }
+        compare(most, 2, "timeline and the page being left are on screen together")
+    }
+
+    function test_a_module_name_stays_inside_the_box() {
+        var card = heroCard([{ id: "b2", kind: "module", ref: "m1", start: 600, dur: 60 }])
+        var tl = timelineOf(card)
+        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
+        compare(card.titleFly, "", "the name does not fly to the header")
+        compare(card.heroTitleStart, null)
+        verify(card.heroActive, "morph running")
+        var layer = heroLayer(card)
+        var inside = null
+        for (var i = 0; i < 60 && !inside && card.heroActive; i++) {
+            inside = find(layer, function (o) { return o.text === "Mod" && o.font !== undefined && o.visible && effOpacity(o) > 0.02 })
+            if (!inside) wait(16)
+        }
+        verify(inside, "the name is drawn inside the morphing box")
+        tryCompare(card, "heroActive", false, 3000)
+        compare(card.titleFly, "")
+    }
+
+    function test_going_back_never_flies_the_name_out_of_the_box() {
+        var card = heroCard([{ id: "b2", kind: "module", ref: "m1", start: 600, dur: 60 }])
+        var tl = timelineOf(card)
+        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
+        tryCompare(card, "heroActive", false, 3000)
+        card.goHome()
+        compare(card.titleFly, "")
+        tryCompare(card, "transitioning", false, 3000)
+        compare(card.titleFly, "")
+    }
+
+    function test_the_flight_never_draws_over_the_header() {
+        var card = openedTaskCard("t0", "b1")
+        var header = find(card, function (o) { return o.z === 95 && o.height === 64 })
+        var layer = heroLayer(card)
+        verify(layer)
+        verify(header.z > layer.z)
+        fuzzyCompare(layer.mapToItem(card, 0, 0).y, header.height, 0.5)
+        compare(layer.clip, true)
+    }
+
+    function test_back_folds_the_row_back_into_its_block() {
+        var card = openedTaskCard("t0", "b1")
+        var tl = timelineOf(card)
+        var col = tl.frontCol
+        var page = projectPage(card)
+        var rowRect = boxOf(page.heroTarget("task", "t0").item, card)
+        card.back()
+        verify(card.heroActive && card.heroReverse, "the return is a morph too")
+        verify(card.transitioning)
+        compare(card.activeIndex, 0, "the header shows the timeline at once")
+        compare(col.heroHideId, "b1", "the block waits under the row")
+        compare(col.heroReveal, 0)
+        compare(page.heroTask, "t0")
+        var body = page.heroBody
+        compare(body.parent, heroLayer(card))
+        var start = boxOf(body, card)
+        fuzzyCompare(start.x, rowRect.x, 0.5)
+        fuzzyCompare(start.y, rowRect.y, 0.5)
+        compare(card.heroFrom.height, 62)
+        var g = col.geomOf(600, 660, 0, 1)
+        fuzzyCompare(card.heroTo.width, g.w, 0.5)
+        fuzzyCompare(card.heroTo.height, g.h, 0.5)
+        var to = card.heroTo
+        tryVerify(function () { return card.heroP > 0.4 }, 1000)
+        compare(seen(card, "Write").length, 1, "one 'Write' on the way back")
+        tryCompare(card, "heroActive", false, 3000)
+        // the timeline drifts while it fades in, so the block's place is
+        // checked once it has settled: that is where the box was headed
+        var q = col.mapToItem(card, g.x, g.y)
+        fuzzyCompare(to.x, q.x, 0.5)
+        fuzzyCompare(to.y, q.y, 0.5)
+        compare(col.heroHideId, "")
+        compare(col.heroReveal, 1)
+        compare(card.pages.length, 1)
+        compare(card.pageKind, "timeline")
+        compare(card.transitioning, false)
+        compare(card.heroMemo, null)
     }
 
     function test_a_module_block_lands_on_the_summary_card() {
@@ -456,28 +655,6 @@ TestCase {
 
     // ---- hero overlap rules ----
 
-    function test_the_hero_fades_overlap_so_nothing_blinks() {
-        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var tl = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        tryVerify(function () { return card.heroReady }, 1000)
-        var page = projectPage(card)
-        var sawOverlap = false
-        var maxJump = 0
-        var last = card.heroE
-        while (card.heroActive) {
-            if (card.heroOldOpacity > 0 && card.heroNewOpacity > 0)
-                sawOverlap = true
-            maxJump = Math.max(maxJump, Math.abs(card.heroE - last))
-            last = card.heroE
-            wait(16)
-        }
-        verify(sawOverlap, "old and new page are on screen together")
-        verify(maxJump < 0.25, "the copy never jumps: " + maxJump)
-        compare(card.heroRise, 0)
-        compare(page.heroReveal, 1)
-    }
-
     // ---- back to the timeline from any depth ----
 
     function openedTaskCard(ref, id) {
@@ -529,21 +706,6 @@ TestCase {
         compare(card.pages.length, 1)
     }
 
-    function test_both_pages_cross_fade_while_going_home() {
-        var card = openedTaskCard("t0", "b1")
-        var btn = homeButton(card)
-        tryCompare(btn.parent, "opacity", 1, 1000)
-        card.goHome()
-        wait(120)
-        var visiblePages = 0
-        var rep = find(card, function (o) { return o.objectName === "pageStack" })
-        for (var i = 0; i < rep.children.length; i++)
-            if (rep.children[i].visible && rep.children[i].width > 0 && rep.children[i].opacity > 0.01)
-                visiblePages++
-        compare(visiblePages, 2, "timeline and the page being left")
-        tryCompare(card, "transitioning", false, 3000)
-    }
-
     function test_going_home_leaves_selection_mode_and_ignores_double_taps() {
         var card = openedTaskCard("t0", "b1")
         card.goHome()
@@ -591,94 +753,10 @@ TestCase {
         verify(after === before)
     }
 
-    function test_the_source_block_is_hidden_while_its_copy_flies_and_back_after() {
-        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var tl = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-        var col = tl.frontCol
-        mouseClick(col, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        verify(card.heroReady, "the flight starts in the same frame as the click")
-        compare(col.heroHideId, "b1")
-        var block = find(col, function (o) { return o.bid === "b1" })
-        verify(block)
-        compare(block.visible, false, "no ghost left behind under the copy")
-        tryCompare(card, "heroActive", false, 3000)
-        compare(col.heroHideId, "")
-        card.goHome()
-        tryCompare(card, "transitioning", false, 3000)
-        compare(block.visible, true, "the block is back on the timeline")
-    }
-
     // ---- the way back flies the element into its block ----
 
     function timelineOf(card) {
         return find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-    }
-
-    function test_back_flies_the_row_back_into_its_block() {
-        var card = openedTaskCard("t0", "b1")
-        var tl = timelineOf(card)
-        var col = tl.frontCol
-        var page = projectPage(card)
-        var row = page.heroTarget("task", "t0")
-        var rowRect = row.mapToItem(card, 0, 0)
-        card.back()
-        verify(card.heroActive && card.heroReverse, "the return is a flight too")
-        verify(card.transitioning)
-        compare(card.activeIndex, 0, "the header shows the timeline at once")
-        compare(col.heroHideId, "b1", "the block waits under the copy")
-        compare(col.heroReveal, 0)
-        compare(page.heroTask, "t0", "the row is replaced by the copy")
-        var hero = heroLayer(card)
-        verify(hero.visible)
-        // the copy starts exactly over the row ...
-        fuzzyCompare(card.heroFrom.x, rowRect.x, 0.5)
-        fuzzyCompare(card.heroFrom.y, rowRect.y, 0.5)
-        compare(card.heroFrom.height, 62)
-        // ... and ends exactly over the block
-        var g = col.geomOf(600, 660, 0, 1)
-        fuzzyCompare(card.heroTo.width, g.w, 0.5)
-        fuzzyCompare(card.heroTo.height, g.h, 0.5)
-        tryCompare(card, "heroActive", false, 3000)
-        compare(col.heroHideId, "")
-        compare(col.heroReveal, 1)
-        compare(card.pages.length, 1)
-        compare(card.pageKind, "timeline")
-        compare(card.transitioning, false)
-        compare(card.heroMemo, null)
-    }
-
-    function test_the_words_ride_along_with_the_box() {
-        var card = openedTaskCard("t0", "b1")
-        card.back()
-        tryVerify(function () { return card.heroP > 0.3 }, 1000)
-        var hero = heroLayer(card)
-        var texts = walk(hero, function (o) { return o.ratio !== undefined && o.visible }, [])
-        verify(texts.length > 0, "there is text in the copy")
-        for (var i = 0; i < texts.length; i++) {
-            var p = texts[i].mapToItem(hero, 0, 0)
-            verify(p.x >= -2 && p.x <= hero.width, "text " + i + " is inside the box horizontally: " + p.x)
-            verify(p.y >= -2 && p.y <= hero.height, "text " + i + " is inside the box vertically: " + p.y)
-        }
-        tryCompare(card, "heroActive", false, 3000)
-    }
-
-    function test_a_task_keeps_one_line_of_words_all_the_way() {
-        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var tl = timelineOf(card)
-        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        tryVerify(function () { return card.heroReady }, 1000)
-        var hero = heroLayer(card)
-        verify(hero.sameTitle, "the block and the row both say Write: one line travels")
-        tryCompare(card, "heroActive", false, 3000)
-    }
-
-    function test_the_copy_never_draws_over_the_header() {
-        var card = openedTaskCard("t0", "b1")
-        var header = find(card, function (o) { return o.z === 95 && o.height === 64 })
-        var layer = find(card, function (o) { return o.z === 80 && o.clip === true && o.src === undefined })
-        verify(layer)
-        fuzzyCompare(layer.mapToItem(card, 0, 0).y, header.height, 0.5)
-        compare(layer.clip, true)
     }
 
     function test_back_slides_when_the_block_left_the_day() {
@@ -788,32 +866,37 @@ TestCase {
 
     // ---- the day name's menu ----
 
-    function test_the_day_name_opens_a_menu_with_a_confirmed_clear() {
+    function test_the_day_name_opens_a_menu_with_one_flat_remove_all() {
         var tl = makeTimeline()
         tl.openDayMenu()
         compare(ctl.menus.length, 1)
+        compare(ctl.menus[0].items.length, 1)
         var item = ctl.menus[0].items[0]
         compare(item.id, "clear")
+        compare(item.label, "Remove all items")
         compare(item.enabled, true)
         compare(item.danger, true)
-        compare(item.submenu.length, 2)
-        compare(item.submenu[0].id, "clear:yes")
-        verify(item.submenu[0].label.indexOf("1 item") >= 0)
-        // nothing happens until the second step
+        compare(item.submenu, undefined, "no expandable menu")
         compare(lastCall("clearDay"), null)
-        ctl.menus[0].handler("clear:yes")
-        var call = lastCall("clearDay")
-        verify(call)
-        compare(call.args[0], tl.dayKey)
-        compare(tl.frontCol.blocks.length, 0, "the day empties at once")
+        ctl.menus[0].handler("clear")
+        // the blocks fade first, then the day is emptied
+        compare(tl.frontCol.blocks.length, 1)
+        tryVerify(function () { return lastCall("clearDay") !== null }, 2000)
+        compare(lastCall("clearDay").args[0], tl.dayKey)
+        compare(tl.frontCol.blocks.length, 0)
     }
 
-    function test_keeping_them_changes_nothing() {
+    function test_remove_all_fades_the_blocks_out() {
         var tl = makeTimeline()
         tl.openDayMenu()
-        ctl.menus[0].handler("clear:no")
-        compare(lastCall("clearDay"), null)
-        compare(tl.frontCol.blocks.length, 1)
+        ctl.menus[0].handler("clear")
+        var seenMid = false
+        for (var i = 0; i < 40 && lastCall("clearDay") === null; i++) {
+            wait(16)
+            var b = find(tl, function (o) { return o.fadeK !== undefined && o.fadeK > 0.02 && o.fadeK < 0.98 })
+            if (b) seenMid = true
+        }
+        verify(seenMid, "opacity passes through intermediate values")
     }
 
     function test_an_empty_day_offers_nothing_to_remove() {
@@ -883,24 +966,4 @@ TestCase {
         verify(y >= top - 1 && y <= top + tl.flickable.height, "the block is in view afterwards")
     }
 
-    function test_one_box_and_one_line_per_role_during_the_flight() {
-        var card = heroCard([{ id: "b1", kind: "task", ref: "t0", start: 600, dur: 60 }])
-        var tl = find(card, function (o) { return o.frontCol !== undefined && o.toggleExpansionAt !== undefined })
-        mouseClick(tl.frontCol, tl.blockLeft + 60, ypx(tl, 630), Qt.LeftButton)
-        tryVerify(function () { return card.heroReady }, 1000)
-        var page = projectPage(card)
-        var hero = heroLayer(card)
-        var steps = 0
-        while (card.heroActive && card.heroP < 0.98) {
-            compare(page.heroReveal, 0, "the real row stays hidden while the copy flies")
-            compare(hero.opacity, 1, "the copy never fades, so it never overlaps the row")
-            var shown = walk(hero, function (o) { return o.ratio !== undefined && o.visible }, [])
-            verify(shown.length <= 4, "no doubled text: " + shown.length)
-            wait(16)
-            steps++
-        }
-        tryCompare(card, "heroActive", false, 3000)
-        compare(page.heroReveal, 1)
-        verify(steps > 3)
-    }
 }

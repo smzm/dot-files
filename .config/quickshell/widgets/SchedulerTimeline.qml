@@ -256,26 +256,20 @@ Item {
         return src
     }
 
-    // The day's menu, opened from its name in the toolbar. Removing every block
-    // of the day takes a second, explicit step.
+    // The day's menu, opened from its name in the toolbar. One click removes every block of the day.
     function openDayMenu() {
         if (!controller || sliding)
             return
         const n = stats.count
         const items = [{
             id: "clear",
-            label: n > 0 ? "Remove all from this day" : "Nothing on this day",
+            label: n > 0 ? "Remove all items" : "Nothing on this day",
             icon: "trash",
             danger: true,
-            enabled: n > 0,
-            submenu: [
-                { id: "clear:yes", label: "Yes, remove " + n + (n === 1 ? " item" : " items"),
-                  icon: "trash", danger: true },
-                { id: "clear:no", label: "Keep them" }
-            ]
+            enabled: n > 0
         }]
         controller.openMenu(dayTitleArea, 0, dayTitleArea.height + 2, items, id => {
-            if (id === "clear:yes")
+            if (id === "clear")
                 root.frontCol.removeAll()
         })
     }
@@ -669,6 +663,7 @@ Item {
             transform: Translate { x: root.titleShift }
 
             Text {
+                renderType: Text.NativeRendering
                 id: title
                 anchors { left: parent.left; right: parent.right; rightMargin: 16; top: parent.top }
                 text: SchedulerUtils.dayLabel(root.dayOffset)
@@ -700,6 +695,7 @@ Item {
                 onClicked: root.openDayMenu()
             }
             Text {
+                renderType: Text.NativeRendering
                 anchors { left: parent.left; right: parent.right; top: title.bottom; topMargin: 2 }
                 text: {
                     const shortDate = SchedulerUtils.dateSubLabel(root.dayOffset)
@@ -747,6 +743,7 @@ Item {
                 Behavior on color { ColorAnimation { duration: 110 } }
 
                 Text {
+                    renderType: Text.NativeRendering
                     anchors.centerIn: parent
                     text: "Today"
                     color: Theme.text
@@ -872,6 +869,7 @@ Item {
                 color: root.toastBad ? Theme.critical : Theme.accent
             }
             Text {
+                renderType: Text.NativeRendering
                 anchors.verticalCenter: parent.verticalCenter
                 text: root.toastText
                 color: Theme.text

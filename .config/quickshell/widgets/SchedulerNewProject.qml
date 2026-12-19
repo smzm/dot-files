@@ -57,6 +57,7 @@ Item {
             spacing: 13
 
             Text {
+                renderType: Text.NativeRendering
                 width: parent.width
                 text: "Set up a workspace for modules and tasks. It is saved straight into Scheduler."
                 color: Theme.textMuted
@@ -101,6 +102,7 @@ Item {
                     spacing: 5
 
                     Text {
+                        renderType: Text.NativeRendering
                         width: parent.width
                         text: nameInput.text.trim() !== "" ? nameInput.text.trim() : "Project name"
                         color: nameInput.text.trim() !== "" ? Theme.text : Theme.textMuted
@@ -110,6 +112,7 @@ Item {
                         elide: Text.ElideRight
                     }
                     Text {
+                        renderType: Text.NativeRendering
                         width: parent.width
                         text: descInput.text.trim() !== "" ? descInput.text.trim() : "Your project description"
                         color: Theme.textMuted
@@ -132,6 +135,7 @@ Item {
                 spacing: 6
 
                 Text {
+                    renderType: Text.NativeRendering
                     text: "NAME"
                     color: Theme.textMuted
                     font.family: Theme.font
@@ -150,6 +154,7 @@ Item {
                     Behavior on border.color { ColorAnimation { duration: 130 } }
 
                     TextInput {
+                        renderType: TextInput.NativeRendering
                         id: nameInput
                         anchors { fill: parent; leftMargin: 13; rightMargin: 13 }
                         verticalAlignment: TextInput.AlignVCenter
@@ -168,6 +173,7 @@ Item {
                         Keys.onEscapePressed: if (root.controller) root.controller.back()
                     }
                     Text {
+                        renderType: Text.NativeRendering
                         anchors { left: parent.left; leftMargin: 13; verticalCenter: parent.verticalCenter }
                         visible: nameInput.text === "" && nameInput.preeditText === ""
                         text: "e.g. Website relaunch"
@@ -184,6 +190,7 @@ Item {
                 spacing: 6
 
                 Text {
+                    renderType: Text.NativeRendering
                     text: "DESCRIPTION"
                     color: Theme.textMuted
                     font.family: Theme.font
@@ -202,6 +209,7 @@ Item {
                     Behavior on border.color { ColorAnimation { duration: 130 } }
 
                     TextInput {
+                        renderType: TextInput.NativeRendering
                         id: descInput
                         anchors { fill: parent; leftMargin: 13; rightMargin: 13 }
                         verticalAlignment: TextInput.AlignVCenter
@@ -220,6 +228,7 @@ Item {
                         Keys.onEscapePressed: if (root.controller) root.controller.back()
                     }
                     Text {
+                        renderType: Text.NativeRendering
                         anchors { left: parent.left; leftMargin: 13; verticalCenter: parent.verticalCenter }
                         visible: descInput.text === "" && descInput.preeditText === ""
                         text: "Optional — a short note about this project"
@@ -236,6 +245,7 @@ Item {
                 spacing: 8
 
                 Text {
+                    renderType: Text.NativeRendering
                     text: "COLOR"
                     color: Theme.textMuted
                     font.family: Theme.font
@@ -297,6 +307,7 @@ Item {
 
             // Reserve one line for an error so the form never jumps.
             Text {
+                renderType: Text.NativeRendering
                 width: parent.width
                 height: 18
                 text: SchedulerData.actionError
@@ -327,6 +338,7 @@ Item {
             Behavior on scale { NumberAnimation { duration: 90 } }
 
             Text {
+                renderType: Text.NativeRendering
                 anchors.centerIn: parent
                 text: "Cancel"
                 color: Theme.text
@@ -367,6 +379,7 @@ Item {
                     color: "#FFFFFF"
                 }
                 Text {
+                    renderType: Text.NativeRendering
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.submitting ? "Creating…" : "Create project"
                     color: "#FFFFFF"

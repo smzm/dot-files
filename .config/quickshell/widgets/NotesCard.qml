@@ -1,10 +1,13 @@
 import QtQuick
 import ".."
+import "MarkdownLive.js" as MarkdownLive
 
-// A single-surface Markdown note editor.
-// The block under the caret exposes its Markdown source while it is being
-// edited; every other block is rendered in place. This mirrors the core
-// interaction of Obsidian Live Preview without a second preview pane.
+// A single-surface Markdown note editor in the style of Obsidian's Live
+// Preview. Formatting appears while you type: as soon as `**sad**` is closed,
+// "sad" turns bold. The syntax characters stay in the text (so the saved
+// note is exactly what was typed) but are dimmed while the caret is on that
+// piece of formatting and hidden when it is not. Blocks the caret is not in
+// are drawn with the same styling, so nothing jumps when you click into one.
 Rectangle {
     id: card
 
@@ -14,6 +17,29 @@ Rectangle {
     property bool loadingBlocks: false
     property bool reflowScheduled: false
     property string markdownValue: ""
+    // Live styling needs the editor to hold rich text. If a block ever comes
+    // back from it with different characters than were put in, this goes
+    // false and the editor falls back to plain Markdown source, so a note can
+    // never be altered by the styling.
+    property bool richOk: true
+
+    // Colours handed to the Markdown renderer as plain "#rrggbb" strings.
+    readonly property var palette: ({
+        text: String(Theme.text),
+        muted: String(Theme.textMuted),
+        accent: String(Theme.accent),
+        bg: String(Theme.bg),
+        codeBg: String(Qt.tint(Theme.bg, Theme.alpha("#FFFFFF", 0.10))),
+        markBg: String(Qt.tint(Theme.bg, Theme.alpha(Theme.warning, 0.32)))
+    })
+
+    // Undo history for the whole note. The editor swaps its rich text on
+    // every edit, which clears Qt's own undo, so the note keeps its own.
+    property var undoStack: []
+    property var redoStack: []
+    property string histText: ""
+    property int histCursor: 0
+    property double histTime: 0
 
     // Keep the popup open while a note block owns keyboard focus.
     readonly property bool typing: active && editorFocused
@@ -67,7 +93,7 @@ Rectangle {
             }
 
             const isHeading = !wasInFence && !fenceMatch
-                && /^\s{0,3}#{1,6}(?:\s|$)/.test(line)
+                && /^\s{0,3}#{1,6}[ \t]/.test(line)
 
             if (isHeading) {
                 if (blankStart >= 0) {
@@ -125,8 +151,61 @@ Rectangle {
             blockStart = blankEnd
         }
 
-        result.push({ markdownSource: source.slice(blockStart) })
+        // Only open a fresh empty block at the end when the text really ends
+        // in a line break. A heading typed at the very end of the note stays
+        // the block being edited, so the caret does not jump away from it.
+        if (blockStart < source.length || result.length === 0 || source.charAt(source.length - 1) === "\n")
+            result.push({ markdownSource: source.slice(blockStart) })
         return result
+    }
+
+    function html(source, caret, display) {
+        return MarkdownLive.toHtml(source, caret, palette, { links: display, dropTrailing: display })
+    }
+
+    function disableRich() {
+        if (!richOk) {
+            return
+        }
+        console.warn("NotesCard: live Markdown styling changed the text, falling back to plain editing")
+        richOk = false
+    }
+
+    function recordEdit(value, absoluteCursor) {
+        const now = Date.now()
+        // Typing in one burst is one undo step.
+        if (now - histTime > 700) {
+            undoStack.push({ text: histText, cursor: histCursor })
+            if (undoStack.length > 200)
+                undoStack.shift()
+        }
+        redoStack = []
+        histText = value
+        histCursor = absoluteCursor
+        histTime = now
+    }
+
+    function applyHistory(entry) {
+        histText = entry.text
+        histCursor = entry.cursor
+        histTime = 0
+        markdownValue = entry.text
+        NoteData.edit(entry.text)
+        reflowBlocks(entry.text, entry.cursor)
+    }
+
+    function undo() {
+        if (undoStack.length === 0)
+            return
+        redoStack.push({ text: histText, cursor: histCursor })
+        applyHistory(undoStack.pop())
+    }
+
+    function redo() {
+        if (redoStack.length === 0)
+            return
+        undoStack.push({ text: histText, cursor: histCursor })
+        applyHistory(redoStack.pop())
     }
 
     function serializedText() {
@@ -150,6 +229,12 @@ Rectangle {
             noteBlocks.append(parsed[i])
 
         loadingBlocks = false
+
+        undoStack = []
+        redoStack = []
+        histText = markdownValue
+        histCursor = 0
+        histTime = 0
     }
 
     function updateBlock(index, value, cursorPosition) {
@@ -160,6 +245,11 @@ Rectangle {
         const fullText = serializedText()
         markdownValue = fullText
         NoteData.edit(fullText)
+
+        let editCursor = Math.max(0, cursorPosition)
+        for (let b = 0; b < index; ++b)
+            editCursor += noteBlocks.get(b).markdownSource.length
+        recordEdit(fullText, editCursor)
 
         // If the user creates or removes a blank-line paragraph boundary,
         // rebuild the block list after the current key event. The absolute
@@ -228,6 +318,43 @@ Rectangle {
                 return
             blockItem.focusEditor(x, y, usePoint)
         })
+    }
+
+    // Offset of the first character of block `index` in the whole note.
+    function blockOffset(index) {
+        let offset = 0
+        for (let i = 0; i < index && i < noteBlocks.count; ++i)
+            offset += noteBlocks.get(i).markdownSource.length
+        return offset
+    }
+
+    // Moves the caret into a neighbouring block. Going back puts it at the
+    // end of that block's text, in front of the line break that ends it.
+    function moveToBlock(index, atEnd) {
+        if (index < 0 || index >= noteBlocks.count)
+            return false
+        const source = noteBlocks.get(index).markdownSource
+        let position = 0
+        if (atEnd)
+            position = source.charAt(source.length - 1) === "\n" ? source.length - 1 : source.length
+        beginEditing(index, position, 0, false)
+        return true
+    }
+
+    // Backspace at the very start of a block: remove the line break that
+    // ends the block before it, which joins the two and puts the caret at
+    // the join. This is how you get back out of a freshly opened block.
+    function joinWithPrevious(index) {
+        const offset = blockOffset(index)
+        if (index <= 0 || offset <= 0)
+            return false
+        const full = serializedText()
+        const joined = full.slice(0, offset - 1) + full.slice(offset)
+        markdownValue = joined
+        NoteData.edit(joined)
+        recordEdit(joined, offset - 1)
+        reflowBlocks(joined, offset - 1)
+        return true
     }
 
     function reset() {
@@ -302,7 +429,9 @@ Rectangle {
         Column {
             id: noteColumn
             width: noteScroll.width - 12
-            spacing: 9
+            // Blank lines are part of the blocks and drawn as blank lines,
+            // like in Obsidian, so the blocks need no gap of their own.
+            spacing: 2
 
             Repeater {
                 id: blockRepeater
@@ -315,6 +444,88 @@ Rectangle {
                     required property string markdownSource
 
                     readonly property bool isEditing: card.editingIndex === index
+
+                    // The characters the editor held at the last edit, so a
+                    // change that came from the editor is not loaded back.
+                    property string lastPlain: ""
+                    // True while the editor's text is being replaced by us.
+                    property bool syncing: false
+                    property string appliedHtml: ""
+                    property bool restylePending: false
+
+                    // The characters of the editor, without any formatting.
+                    function plainText() {
+                        return editor.getText(0, editor.length).replace(/[\u2028\u2029]/g, "\n")
+                    }
+
+                    // Puts `source` into the editor, styled.
+                    function applySource(source, caret) {
+                        syncing = true
+                        lastPlain = source
+                        if (card.richOk) {
+                            const markup = card.html(source, caret, false)
+                            editor.text = markup
+                            appliedHtml = markup
+                            if (plainText() !== source) {
+                                card.disableRich()
+                                editor.text = source
+                            }
+                        } else {
+                            editor.text = source
+                        }
+                        syncing = false
+                    }
+
+                    // Re-styles the block under the caret after an edit or a
+                    // caret move, keeping the caret and the selection.
+                    function restyle(force) {
+                        if (!card.richOk || syncing || !isEditing)
+                            return
+                        if (editor.inputMethodComposing || press.active) {
+                            restylePending = true
+                            return
+                        }
+                        const from = editor.selectionStart
+                        const to = editor.selectionEnd
+                        const selecting = from !== to
+                        if (selecting && force !== true)
+                            return
+
+                        restylePending = false
+                        const source = plainText()
+                        const caret = editor.cursorPosition
+                        const markup = card.html(source, caret, false)
+                        if (markup === appliedHtml)
+                            return
+
+                        syncing = true
+                        editor.text = markup
+                        appliedHtml = markup
+                        if (plainText() !== source) {
+                            card.disableRich()
+                            editor.text = source
+                        }
+                        if (selecting) {
+                            // Keep which end of the selection the caret is on.
+                            if (caret === from)
+                                editor.select(to, from)
+                            else
+                                editor.select(from, to)
+                        } else {
+                            editor.cursorPosition = caret
+                        }
+                        syncing = false
+                    }
+
+                    onIsEditingChanged: {
+                        if (isEditing)
+                            applySource(markdownSource, -1)
+                    }
+
+                    onMarkdownSourceChanged: {
+                        if (isEditing && markdownSource !== lastPlain)
+                            applySource(markdownSource, -1)
+                    }
 
                     width: noteColumn.width
                     height: isEditing
@@ -352,7 +563,6 @@ Rectangle {
                         anchors.top: parent.top
                         height: Math.max(24, contentHeight + 6)
                         visible: blockItem.isEditing
-                        text: blockItem.markdownSource
                         color: Theme.text
                         selectionColor: Theme.accent
                         selectedTextColor: Theme.text
@@ -362,12 +572,76 @@ Rectangle {
                         selectByMouse: true
                         persistentSelection: false
                         tabStopDistance: 28
-                        textFormat: TextEdit.PlainText
+                        textFormat: card.richOk ? TextEdit.RichText : TextEdit.PlainText
                         activeFocusOnPress: true
 
+                        // While a mouse button is down the text must not be
+                        // replaced, or a drag selection would be lost.
+                        PointHandler {
+                            id: press
+                            acceptedButtons: Qt.LeftButton
+                            onActiveChanged: if (!active && blockItem.restylePending)
+                                Qt.callLater(blockItem.restyle, true)
+                        }
+
+                        onInputMethodComposingChanged: if (!inputMethodComposing && blockItem.restylePending)
+                            Qt.callLater(blockItem.restyle, true)
+
                         onTextChanged: {
-                            if (activeFocus && blockItem.isEditing)
-                                card.updateBlock(blockItem.index, text, cursorPosition)
+                            if (blockItem.syncing || !activeFocus || !blockItem.isEditing)
+                                return
+                            const typed = blockItem.plainText()
+                            blockItem.lastPlain = typed
+                            card.updateBlock(blockItem.index, typed, cursorPosition)
+                            // Style it right after this key event has finished.
+                            Qt.callLater(blockItem.restyle)
+                        }
+
+                        // Moving the caret reveals or hides the syntax
+                        // characters of the formatting it touches.
+                        onCursorPositionChanged: {
+                            if (!blockItem.syncing && blockItem.isEditing)
+                                Qt.callLater(blockItem.restyle)
+                        }
+
+                        Keys.onPressed: event => {
+                            // Leaving a block with the keyboard: every block is
+                            // its own editor, so the arrow keys and Backspace
+                            // have to hand the caret over at the block edges.
+                            if (!(event.modifiers & (Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier | Qt.MetaModifier))
+                                    && editor.selectionStart === editor.selectionEnd
+                                    && !editor.inputMethodComposing) {
+                                const atStart = editor.cursorPosition === 0
+                                const atEnd = editor.cursorPosition === editor.length
+                                const rect = editor.cursorRectangle
+                                const onFirstLine = rect.y < rect.height
+                                const onLastLine = rect.y + rect.height >= editor.contentHeight - 2
+                                let handled = false
+                                if (event.key === Qt.Key_Backspace && atStart)
+                                    handled = card.joinWithPrevious(blockItem.index)
+                                else if ((event.key === Qt.Key_Left && atStart)
+                                         || (event.key === Qt.Key_Up && onFirstLine))
+                                    handled = card.moveToBlock(blockItem.index - 1, true)
+                                else if ((event.key === Qt.Key_Right && atEnd)
+                                         || (event.key === Qt.Key_Down && onLastLine))
+                                    handled = card.moveToBlock(blockItem.index + 1, false)
+                                if (handled) {
+                                    event.accepted = true
+                                    return
+                                }
+                            }
+                            if (!(event.modifiers & Qt.ControlModifier))
+                                return
+                            if (event.key === Qt.Key_Z) {
+                                if (event.modifiers & Qt.ShiftModifier)
+                                    card.redo()
+                                else
+                                    card.undo()
+                                event.accepted = true
+                            } else if (event.key === Qt.Key_Y) {
+                                card.redo()
+                                event.accepted = true
+                            }
                         }
 
                         onCursorRectangleChanged: blockItem.keepCaretVisible()
@@ -400,14 +674,16 @@ Rectangle {
                         visible: !blockItem.isEditing
                         text: blockItem.markdownSource.length === 0
                             ? (noteBlocks.count === 1 ? "Write something…" : "")
-                            : blockItem.markdownSource
+                            : (card.richOk ? card.html(blockItem.markdownSource, -1, true)
+                                           : blockItem.markdownSource)
                         color: blockItem.markdownSource.length === 0 ? Theme.textMuted : Theme.text
                         opacity: blockItem.markdownSource.length === 0 ? 0.55 : 1
                         linkColor: Theme.accent
                         font.family: Theme.font
                         font.pixelSize: 13
                         wrapMode: Text.Wrap
-                        textFormat: Text.MarkdownText
+                        textFormat: blockItem.markdownSource.length === 0 ? Text.PlainText
+                            : (card.richOk ? Text.RichText : Text.MarkdownText)
                         onLinkActivated: link => Qt.openUrlExternally(link)
                     }
 

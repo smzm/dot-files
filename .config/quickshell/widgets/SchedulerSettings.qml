@@ -181,6 +181,7 @@ Item {
                     radius: 9
                     color: Theme.alpha(Theme.text, 0.05)
                     Text {
+                        renderType: Text.NativeRendering
                         anchors { fill: parent; leftMargin: 10; rightMargin: 10 }
                         verticalAlignment: Text.AlignVCenter
                         text: root.info.dataDir || SchedulerData.dataRoot
@@ -233,6 +234,7 @@ Item {
                 }
 
                 Text {
+                    renderType: Text.NativeRendering
                     visible: root.dataMessage !== ""
                     width: parent.width
                     text: root.dataMessage
@@ -242,6 +244,7 @@ Item {
                     wrapMode: Text.WordWrap
                 }
                 Text {
+                    renderType: Text.NativeRendering
                     width: parent.width
                     text: "The Scheduler desktop app keeps its own folder unless it is started with SCHEDULER_DATA_DIR."
                     color: Theme.alpha(Theme.textMuted, 0.8)
@@ -291,6 +294,7 @@ Item {
                 }
 
                 Text {
+                    renderType: Text.NativeRendering
                     visible: root.backupMessage !== ""
                     width: parent.width
                     text: root.backupMessage
@@ -305,6 +309,7 @@ Item {
                     width: parent.width
                     height: 30
                     Text {
+                        renderType: Text.NativeRendering
                         id: folderLabel
                         anchors { left: parent.left; verticalCenter: parent.verticalCenter }
                         text: "Folder"
@@ -313,6 +318,7 @@ Item {
                         font.pixelSize: 10
                     }
                     Text {
+                        renderType: Text.NativeRendering
                         anchors { left: folderLabel.right; leftMargin: 10; right: folderButtons.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
                         text: root.info.backupDir || ""
                         color: Theme.text
@@ -353,6 +359,7 @@ Item {
 
                 // Recent backups
                 Text {
+                    renderType: Text.NativeRendering
                     text: root.backups.length > 0 ? "RECENT BACKUPS" : "No backups in this folder yet."
                     color: Theme.textMuted
                     font.family: Theme.font
@@ -377,6 +384,7 @@ Item {
                             Row {
                                 spacing: 6
                                 Text {
+                                    renderType: Text.NativeRendering
                                     text: root.whenText(backupRow.modelData.createdAtMs)
                                     color: Theme.text
                                     font.family: Theme.font
@@ -391,6 +399,7 @@ Item {
                                     radius: 7.5
                                     color: Theme.alpha(Theme.warning, 0.18)
                                     Text {
+                                        renderType: Text.NativeRendering
                                         id: autoText
                                         anchors.centerIn: parent
                                         text: "before restore"
@@ -402,6 +411,7 @@ Item {
                                 }
                             }
                             Text {
+                                renderType: Text.NativeRendering
                                 width: parent.width
                                 text: root.describe(backupRow.modelData.summary)
                                 color: Theme.textMuted
@@ -436,6 +446,7 @@ Item {
                     width: parent.width
                     height: 28
                     Text {
+                        renderType: Text.NativeRendering
                         anchors { left: parent.left; verticalCenter: parent.verticalCenter }
                         text: "Fold sleep hours"
                         color: Theme.text
@@ -456,6 +467,7 @@ Item {
                     Behavior on opacity { NumberAnimation { duration: 150 } }
 
                     Text {
+                        renderType: Text.NativeRendering
                         anchors { left: parent.left; verticalCenter: parent.verticalCenter }
                         text: "From"
                         color: Theme.textMuted
@@ -471,6 +483,7 @@ Item {
                         onStepped: hour => SchedulerData.setSleep(root.sleep.on, hour, root.sleep.end)
                     }
                     Text {
+                        renderType: Text.NativeRendering
                         x: 42 + 112 + 14
                         anchors.verticalCenter: parent.verticalCenter
                         text: "To"
@@ -488,6 +501,7 @@ Item {
                 }
 
                 Text {
+                    renderType: Text.NativeRendering
                     width: parent.width
                     readonly property int hours: (root.sleep.end - root.sleep.start + 24) % 24
                     text: root.sleep.on

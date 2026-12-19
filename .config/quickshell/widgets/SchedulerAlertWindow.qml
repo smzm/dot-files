@@ -36,8 +36,9 @@ PanelWindow {
         left: windowX
     }
     implicitWidth: windowWidth
-    // Tall enough for the longest card (two-line title); fixed on purpose.
-    implicitHeight: 230
+    // Tall enough for the longest card (two-line title) resting below its
+    // fall; fixed on purpose.
+    implicitHeight: 250
 
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore

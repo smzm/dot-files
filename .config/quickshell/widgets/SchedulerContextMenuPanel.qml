@@ -30,6 +30,7 @@ Rectangle {
                 required property var modelData
                 required property int index
 
+                readonly property Item menu: panel.menu
                 readonly property bool isSep: !!modelData.separator
                 readonly property bool isEnabled: modelData.enabled !== false
                 readonly property bool hasSub: !!modelData.submenu
@@ -76,6 +77,7 @@ Rectangle {
                         }
                     }
                     Text {
+                        renderType: Text.NativeRendering
                         anchors.verticalCenter: parent.verticalCenter
                         text: row.modelData.label || ""
                         color: row.modelData.danger ? Theme.critical : Theme.text
@@ -86,6 +88,7 @@ Rectangle {
                 }
 
                 Text {
+                    renderType: Text.NativeRendering
                     visible: !row.isSep && !row.hasSub && !!row.modelData.shortcut
                     anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
                     text: row.modelData.shortcut || ""
@@ -120,8 +123,11 @@ Rectangle {
                         if (!row.isEnabled || row.hasSub)
                             return
                         const id = String(row.modelData.id || "")
-                        menu.close()
-                        menu.triggered(id)
+                        // Closing empties a submenu's entries, which destroys
+                        // this very row; keep what is still needed in locals.
+                        const m = row.menu
+                        m.close()
+                        m.triggered(id)
                     }
                 }
             }

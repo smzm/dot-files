@@ -321,6 +321,7 @@ Item {
                     spacing: 3
 
                     Text {
+                        renderType: Text.NativeRendering
                         width: parent.width
                         text: root.monthTitle
                         elide: Text.ElideRight
@@ -334,6 +335,7 @@ Item {
                         spacing: 8
 
                         Text {
+                            renderType: Text.NativeRendering
                             visible: root.jalaliTitle !== ""
                             anchors.verticalCenter: parent.verticalCenter
                             text: root.jalaliTitle
@@ -351,6 +353,7 @@ Item {
                             color: Qt.alpha(Theme.accent, todayArea.containsMouse ? 0.28 : 0.18)
 
                             Text {
+                                renderType: Text.NativeRendering
                                 id: todayLabel
                                 anchors.centerIn: parent
                                 text: "Today"
@@ -382,6 +385,7 @@ Item {
                     model: root.weekdayLabels
 
                     delegate: Text {
+                        renderType: Text.NativeRendering
                         required property string modelData
                         required property int index
                         width: root.cellWidth
@@ -611,6 +615,7 @@ Item {
                     Behavior on color { ColorAnimation { duration: 90 } }
 
                     Text {
+                        renderType: Text.NativeRendering
                         anchors.centerIn: parent
                         anchors.verticalCenterOffset: -3
                         text: cell.modelData.valid ? String(cell.modelData.day) : ""
@@ -622,6 +627,7 @@ Item {
 
                     // Jalali day number, only when that setting is on.
                     Text {
+                        renderType: Text.NativeRendering
                         visible: cell.modelData.valid && CityStore.showJalaliCalendar
                         anchors { right: parent.right; bottom: parent.bottom; rightMargin: 5; bottomMargin: 3 }
                         text: cell.modelData.valid && CityStore.showJalaliCalendar

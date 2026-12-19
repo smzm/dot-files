@@ -48,7 +48,7 @@ TestCase {
         card.alert = startAlert
         card.active = true
         verify(card.busy)
-        // First it is only a thin drip under the icon...
+        // First it is only a small droplet under the icon...
         tryVerify(() => card.bodyItem.visible, 1000)
         verify(card.bodyItem.width < 40)
         // ...then it settles at the full card.
@@ -56,9 +56,9 @@ TestCase {
         fuzzyCompare(card.bodyItem.width, card.fullWidth, 1)
         fuzzyCompare(card.bodyItem.height, card.targetHeight, 1)
         compare(card.contentOpacity, 1)
-        // The card hangs from the icon: centred on originX, flush with the top.
+        // The card rests just under the icon, centred on originX.
         fuzzyCompare(card.bodyItem.x + card.bodyItem.width / 2, card.originX, 1)
-        compare(card.bodyItem.y, 0)
+        fuzzyCompare(card.bodyItem.y, card.restTop, 1)
 
         card.active = false
         tryVerify(() => !card.busy, 3000)
@@ -93,9 +93,9 @@ TestCase {
         card.active = true
         tryVerify(() => card.settled, 3000)
         card.alert = endAlert
-        // The card never collapses to its bead while the text swaps.
+        // The card never collapses to its droplet while the text swaps.
         wait(60)
-        verify(card.ch > card.dripHeight)
+        verify(card.ch > card.dropHeight)
         tryVerify(() => card.shown === endAlert, 1000)
         tryVerify(() => card.contentOpacity === 1, 1000)
         fuzzyCompare(card.ch, card.targetHeight, 1)

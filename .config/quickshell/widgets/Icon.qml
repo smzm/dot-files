@@ -46,7 +46,8 @@ Item {
 
         width: 24
         height: 24
-        anchors.centerIn: parent
+        x: Math.round((root.width - width) / 2 * root.dpr) / root.dpr
+        y: Math.round((root.height - height) / 2 * root.dpr) / root.dpr
         scale: root.unitsToPx
         antialiasing: true
         preferredRendererType: Shape.CurveRenderer

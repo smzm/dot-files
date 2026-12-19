@@ -50,6 +50,7 @@ Item {
             Behavior on border.color { ColorAnimation { duration: 130 } }
 
             TextInput {
+                renderType: TextInput.NativeRendering
                 id: input
                 anchors { left: parent.left; right: browse.left; leftMargin: 11; rightMargin: 6; verticalCenter: parent.verticalCenter }
                 color: Theme.text
@@ -65,6 +66,7 @@ Item {
                 Keys.onEscapePressed: root.cancelled()
             }
             Text {
+                renderType: Text.NativeRendering
                 anchors { left: input.left; verticalCenter: parent.verticalCenter }
                 visible: input.text === "" && input.preeditText === ""
                 text: root.placeholder
@@ -113,6 +115,7 @@ Item {
                         border.color: picked ? Theme.alpha(Theme.accent, 0.6) : Theme.alpha(Theme.text, 0.08)
                         Behavior on color { ColorAnimation { duration: 120 } }
                         Text {
+                            renderType: Text.NativeRendering
                             id: segText
                             anchors.centerIn: parent
                             text: modelData.label
@@ -130,6 +133,7 @@ Item {
                 }
             }
             Text {
+                renderType: Text.NativeRendering
                 id: hint
                 anchors { left: parent.left; right: parent.right; top: segs.bottom; topMargin: 6 }
                 text: {
@@ -146,6 +150,7 @@ Item {
         }
 
         Text {
+            renderType: Text.NativeRendering
             visible: root.error !== ""
             width: parent.width
             text: root.error

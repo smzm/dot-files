@@ -153,6 +153,7 @@ Item {
                     anchors { left: parent.left; leftMargin: 16; verticalCenter: parent.verticalCenter }
                     spacing: 2
                     Text {
+                        renderType: Text.NativeRendering
                         text: "Add to timeline"
                         color: Theme.text
                         font.family: Theme.font
@@ -160,6 +161,7 @@ Item {
                         font.weight: Font.DemiBold
                     }
                     Text {
+                        renderType: Text.NativeRendering
                         text: root.dayText
                         color: Theme.textMuted
                         font.family: Theme.font
@@ -199,6 +201,7 @@ Item {
                 height: 40
 
                 Text {
+                    renderType: Text.NativeRendering
                     anchors { left: parent.left; leftMargin: 16; verticalCenter: parent.verticalCenter }
                     text: "Starts at"
                     color: Theme.textMuted
@@ -252,6 +255,7 @@ Item {
                         border.width: 1
                         border.color: Theme.alpha(Theme.accent, 0.34)
                         Text {
+                            renderType: Text.NativeRendering
                             anchors.centerIn: parent
                             text: SchedulerUtils.timeLabel(root.startMinute)
                             color: Theme.text
@@ -296,6 +300,7 @@ Item {
                                 : (segMouse.containsMouse ? Theme.alpha(Theme.text, 0.06) : "transparent")
                             Behavior on color { ColorAnimation { duration: 120 } }
                             Text {
+                                renderType: Text.NativeRendering
                                 anchors.centerIn: parent
                                 text: parent.modelData.label
                                 color: parent.on ? Theme.text : Theme.textMuted
@@ -338,6 +343,7 @@ Item {
                     color: Theme.textMuted
                 }
                 TextInput {
+                    renderType: TextInput.NativeRendering
                     id: search
                     anchors { left: searchGlyph.right; leftMargin: 8; right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
                     color: Theme.text
@@ -352,6 +358,7 @@ Item {
                     Keys.onEscapePressed: root.close()
                 }
                 Text {
+                    renderType: Text.NativeRendering
                     anchors { left: searchGlyph.right; leftMargin: 8; verticalCenter: parent.verticalCenter }
                     visible: search.text === "" && search.preeditText === ""
                     text: root.kind === "task" ? "Search tasks…"
@@ -364,6 +371,7 @@ Item {
 
             // ---- error ----
             Text {
+                renderType: Text.NativeRendering
                 id: errorLine
                 anchors { left: parent.left; right: parent.right; top: searchBox.bottom; leftMargin: 16; rightMargin: 16; topMargin: 8 }
                 visible: root.errorText !== ""
@@ -417,6 +425,7 @@ Item {
                         }
                         spacing: 2
                         Text {
+                            renderType: Text.NativeRendering
                             width: parent.width
                             text: row.modelData.name
                             color: Theme.text
@@ -427,6 +436,7 @@ Item {
                             elide: Text.ElideRight
                         }
                         Text {
+                            renderType: Text.NativeRendering
                             width: parent.width
                             text: {
                                 let parts = []
@@ -447,6 +457,7 @@ Item {
                     }
 
                     Text {
+                        renderType: Text.NativeRendering
                         id: timeText
                         anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
                         text: SchedulerUtils.timeLabel(Math.min(root.startMinute, 1440 - row.modelData.dur))
@@ -466,6 +477,7 @@ Item {
                 }
 
                 Text {
+                    renderType: Text.NativeRendering
                     anchors.centerIn: parent
                     visible: list.count === 0
                     text: root.query !== "" ? "Nothing matches that"

@@ -182,6 +182,7 @@ Item {
                             Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
                             Text {
+                                renderType: Text.NativeRendering
                                 visible: !cardItem.modelData.frozen
                                 anchors.centerIn: parent
                                 text: SchedulerUtils.initial(cardItem.modelData.name)
@@ -213,6 +214,7 @@ Item {
                                 spacing: 6
 
                                 Text {
+                                    renderType: Text.NativeRendering
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width - (frozenTag.visible ? frozenTag.width + 6 : 0)
                                     text: cardItem.modelData.name || "Untitled project"
@@ -232,6 +234,7 @@ Item {
                                     radius: 6
                                     color: Theme.alpha(Theme.text, 0.08)
                                     Text {
+                                        renderType: Text.NativeRendering
                                         id: frozenLabel
                                         anchors.centerIn: parent
                                         text: "FROZEN"
@@ -245,6 +248,7 @@ Item {
                             }
 
                             Text {
+                                renderType: Text.NativeRendering
                                 anchors {
                                     left: parent.left; right: parent.right
                                     top: titleRow.bottom; topMargin: 4
@@ -280,6 +284,7 @@ Item {
                                     }
                                 }
                                 Text {
+                                    renderType: Text.NativeRendering
                                     id: countText
                                     anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                                     width: 112
@@ -367,6 +372,7 @@ Item {
                             color: newMouse.containsMouse ? Theme.accent : Theme.textMuted
                         }
                         Text {
+                            renderType: Text.NativeRendering
                             anchors.verticalCenter: parent.verticalCenter
                             text: "New project"
                             color: newMouse.containsMouse ? Theme.text : Theme.textMuted
@@ -410,6 +416,7 @@ Item {
             Icon { anchors.centerIn: parent; name: "folder"; size: 21; color: Theme.accent }
         }
         Text {
+            renderType: Text.NativeRendering
             anchors { left: parent.left; right: parent.right; top: emptyIcon.bottom; topMargin: 12 }
             horizontalAlignment: Text.AlignHCenter
             text: SchedulerData.error !== "" ? "Scheduler data unavailable" : "No projects yet"
@@ -419,6 +426,7 @@ Item {
             font.weight: Font.DemiBold
         }
         Text {
+            renderType: Text.NativeRendering
             anchors { left: parent.left; right: parent.right; top: emptyIcon.bottom; topMargin: 32; leftMargin: 26; rightMargin: 26 }
             horizontalAlignment: Text.AlignHCenter
             text: SchedulerData.error !== ""
@@ -441,6 +449,7 @@ Item {
                 spacing: 6
                 Icon { anchors.verticalCenter: parent.verticalCenter; name: "plus"; size: 13; color: "#FFFFFF" }
                 Text {
+                    renderType: Text.NativeRendering
                     anchors.verticalCenter: parent.verticalCenter
                     text: "New project"
                     color: "#FFFFFF"
@@ -486,6 +495,7 @@ Item {
             spacing: 7
             Icon { anchors.verticalCenter: parent.verticalCenter; name: "close"; size: 9; strokeWidth: 2.4; color: Theme.critical }
             Text {
+                renderType: Text.NativeRendering
                 anchors.verticalCenter: parent.verticalCenter
                 text: SchedulerData.actionError
                 color: Theme.text
