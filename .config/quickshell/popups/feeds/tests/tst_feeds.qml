@@ -44,7 +44,7 @@ TestCase {
         FeedData.articlePostId = ""
         FeedData.articleLoading = false
         FeedData.articleError = ""
-        FeedData.article = ({ title: "", url: "", content: "" })
+        FeedData.article = FeedData.emptyArticle()
         FeedData.queue = []
         FeedData.opened = []
         FeedData.held = ({})
@@ -312,6 +312,97 @@ TestCase {
         compare(FeedData.article.content, "The complete readable article text.")
         FeedData.closeArticle()
         compare(FeedData.articlePostId, "")
+    }
+
+    function test_article_remembers_which_engine_rendered_it() {
+        make()
+        FeedData.open(FeedData.postMap["p1"])
+        FeedData.applyArticle(JSON.stringify({
+            ok: true, id: "p1", title: "Rendered", url: "https://b.test/1",
+            content: "Text that only exists once scripts have run.", engine: "lightpanda", note: ""
+        }))
+        compare(FeedData.article.engine, "lightpanda")
+        FeedData.open(FeedData.postMap["p2"])
+        compare(FeedData.article.engine, "")
+        FeedData.applyArticle(JSON.stringify({
+            ok: true, id: "p2", title: "Plain", url: "https://b.test/2",
+            content: "Plain HTML text.", engine: "direct", note: "Lightpanda is not installed"
+        }))
+        compare(FeedData.article.engine, "direct")
+        compare(FeedData.article.note, "Lightpanda is not installed")
+        FeedData.closeArticle()
+    }
+
+    function test_article_blocks_and_byline_data_reach_the_reader() {
+        const card = make()
+        FeedData.open(FeedData.postMap["p1"])
+        compare(card.articleBlocks.length, 0)
+        FeedData.applyArticle(JSON.stringify({
+            ok: true, id: "p1", title: "Full", url: "https://b.test/1", content: "x",
+            blocks: [{ type: "heading", level: 1, text: "Intro" }, { type: "p", text: "Body text." }],
+            image: "https://b.test/hero.jpg", author: "Sara", site: "B Site", minutes: 3
+        }))
+        compare(card.articleBlocks.length, 2)
+        compare(card.articleBlocks[0].type, "heading")
+        compare(FeedData.article.image, "https://b.test/hero.jpg")
+        compare(FeedData.article.author, "Sara")
+        compare(card.articleReadTime, "3 min read")
+        verify(card.articleDate !== "")
+        verify(!card.articleRtl)
+        FeedData.closeArticle()
+    }
+
+    function test_an_answer_with_only_flat_text_still_becomes_paragraphs() {
+        const card = make()
+        FeedData.open(FeedData.postMap["p1"])
+        FeedData.applyArticle(JSON.stringify({
+            ok: true, id: "p1", title: "Full", url: "https://b.test/1",
+            content: "First paragraph.\n\nSecond paragraph."
+        }))
+        compare(card.articleBlocks.length, 2)
+        compare(card.articleBlocks[1].text, "Second paragraph.")
+        compare(card.articleBlocks[1].type, "p")
+        FeedData.closeArticle()
+    }
+
+    function test_persian_article_gets_a_jalali_date_and_persian_reading_time() {
+        const card = make()
+        FeedData.open(FeedData.postMap["p2"])
+        verify(card.articleRtl)
+        verify(/[\u06F0-\u06F9]/.test(card.articleDate), "Jalali date in Persian digits")
+        FeedData.applyArticle(JSON.stringify({
+            ok: true, id: "p2", title: "Full", url: "https://x.test/1", content: "x",
+            blocks: [{ type: "p", text: "\u0645\u062A\u0646" }], minutes: 3
+        }))
+        verify(card.articleReadTime.indexOf("\u06F3") === 0)
+        verify(card.articleReadTime.indexOf("\u0645\u0637\u0627\u0644\u0639\u0647") > 0)
+        FeedData.closeArticle()
+    }
+
+    function test_reader_text_size_defaults_to_the_middle_step_and_is_saved() {
+        make()
+        compare(FeedData.readerSize, 2)
+        FeedData.setSetting("readerSize", 4)
+        compare(FeedData.readerSize, 4)
+        verify(commands().some(c => c[0] === "set" && c[1] === "readerSize" && c[2] === "4"))
+    }
+
+    function test_article_images_setting_has_a_switch_on_the_manage_page() {
+        const card = make()
+        compare(FeedData.readerImages, true)
+        card.managing = true
+        card.imagesSwitch.toggled(false)
+        compare(FeedData.readerImages, false)
+        verify(commands().some(c => c[0] === "set" && c[1] === "readerImages" && c[2] === "false"))
+    }
+
+    function test_lightpanda_setting_has_a_switch_on_the_manage_page() {
+        const card = make()
+        compare(FeedData.useLightpanda, true)
+        card.managing = true
+        card.lightpandaSwitch.toggled(false)
+        compare(FeedData.useLightpanda, false)
+        verify(commands().some(c => c[0] === "set" && c[1] === "useLightpanda" && c[2] === "false"))
     }
 
     function test_browser_is_an_explicit_action_from_the_article_view() {

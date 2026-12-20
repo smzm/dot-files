@@ -22,6 +22,13 @@ them. Standard library only.
 
 Every command prints one JSON object, because the QML side parses stdout.
 
+Reading a post (`article`): the page is rendered with Lightpanda
+(https://github.com/lightpanda-io/browser) when it is installed, so articles
+that only exist after JavaScript runs still have text. The binary is found via
+$QS_LIGHTPANDA, then PATH, then ~/.local/bin, ~/bin and /usr/local/bin. If it is
+missing, switched off (the `useLightpanda` setting), fails, or finds no text,
+the page is fetched directly and read from its plain HTML instead.
+
 Auto mark-as-read: a post that has been waiting unread for longer than the
 `autoReadHours` setting (counted from the moment it first showed up here, not
 from its publication date) is marked read by every command that touches the
@@ -64,6 +71,12 @@ ICON_MISS_TTL = 12 * 60 * 60
 ICON_EXTENSIONS = {"png", "jpg", "gif", "ico", "webp", "svg"}
 MAX_ARTICLE_BYTES = 8 * 1024 * 1024
 MAX_ARTICLE_CHARS = 100_000
+LIGHTPANDA_TIMEOUT = 25
+MIN_ARTICLE_CHARS = 40
+MAX_BLOCKS = 600
+# A block (other than a heading) made mostly of link text is navigation, not article.
+LINK_LIMIT = 0.5
+WORDS_PER_MINUTE = 200
 MAX_FEEDS = 100
 MAX_GROUPS = 40
 MAX_NAME = 60
@@ -83,6 +96,13 @@ DEFAULT_SETTINGS = {
     "iconFollowsText": True,
     # Mark a post read once it has been scrolled past in the list.
     "markOnScroll": False,
+    # Render articles with Lightpanda (when installed) before falling back
+    # to a plain fetch.
+    "useLightpanda": True,
+    # Reader text size, 0 (smallest) to 4.
+    "readerSize": 2,
+    # Show the article's lead image at the top of the reader.
+    "readerImages": True,
     # The group last shown: "" = all, "none" = feeds without a group.
     "lastGroup": "",
 }
@@ -90,8 +110,9 @@ SETTING_LIMITS = {
     "autoReadHours": (0, 24 * 60),
     "refreshMinutes": (5, 24 * 60),
     "maxPerFeed": (10, 500),
+    "readerSize": (0, 4),
 }
-BOOL_SETTINGS = ("unreadOnly", "iconFollowsText", "markOnScroll")
+BOOL_SETTINGS = ("unreadOnly", "iconFollowsText", "markOnScroll", "useLightpanda", "readerImages")
 
 
 def now_ms():
@@ -354,9 +375,10 @@ class WebRedirects(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(WebRedirects)
 
 
-def fetch(url, headers=None, limit=MAX_BYTES):
+def fetch(url, headers=None, limit=MAX_BYTES, truncate=False):
     """GET `url`. Returns (bytes, final url, response headers). Raises
-    FeedError with a short message a person can read."""
+    FeedError with a short message a person can read. With truncate=True a
+    body larger than limit is cut to limit instead of rejected."""
     if not valid_url(url):
         raise FeedError("Only http and https addresses work")
     request = urllib.request.Request(url, headers={
@@ -367,8 +389,8 @@ def fetch(url, headers=None, limit=MAX_BYTES):
     })
     try:
         with OPENER.open(request, timeout=TIMEOUT) as response:
-            data = response.read(limit + 1)
-            if len(data) > limit:
+            data = response.read(limit if truncate else limit + 1)
+            if not truncate and len(data) > limit:
                 raise FeedError("The feed is too large")
             return data, response.geturl(), response.headers
     except urllib.error.HTTPError as error:
@@ -387,6 +409,11 @@ class ArticleTextExtractor(HTMLParser):
     Prefer semantic article/main containers (and common content wrappers),
     while retaining a body-text fallback for simpler sites. Navigation,
     scripts, forms, adverts and other page chrome are ignored.
+
+    Besides the flat `text`, `blocks()` gives the article as a list of
+    {"type": "p" | "heading" | "quote" | "li" | "pre", "text": ..., "level": n}
+    so the reader can lay headings, quotes and lists out properly, and
+    `meta` holds the lead image, author and site name the page declares.
     """
 
     BLOCKS = {
@@ -410,6 +437,12 @@ class ArticleTextExtractor(HTMLParser):
         r"(?:^|[-_ ])(?:ad|ads|advert|banner|breadcrumb|cookie|menu|nav|"
         r"header|newsletter|related|share|sidebar|social|toolbar)(?:$|[-_ ])", re.I
     )
+    META_KEYS = {
+        "og:image": "image", "og:image:url": "image", "og:image:secure_url": "image",
+        "twitter:image": "image", "twitter:image:src": "image",
+        "author": "author", "og:site_name": "site",
+    }
+    HEADING_LEVEL = {"h1": 1, "h2": 1, "h3": 2}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -422,11 +455,74 @@ class ArticleTextExtractor(HTMLParser):
         self.in_body = False
         self.in_title = False
         self.tag_stack = []
+        # Block-by-block copy of the same text.
+        self.buf_primary = []
+        self.buf_fallback = []
+        self.blocks_primary = []
+        self.blocks_fallback = []
+        self.kind = "p"
+        self.level = 0
+        self.meta = {}
+        # Characters of the current block that sit inside a link.
+        self.link_depth = 0
+        self.links_primary = 0
+        self.links_fallback = 0
 
-    def _boundary(self):
+    # -- blocks ---------------------------------------------------------------
+    def _set_kind(self):
+        """What the innermost open tag makes of the text that follows."""
+        self.kind, self.level = "p", 0
+        for tag, _ in reversed(self.tag_stack):
+            if len(tag) == 2 and tag[0] == "h" and tag[1] in "123456":
+                self.kind, self.level = "heading", self.HEADING_LEVEL.get(tag, 3)
+                return
+            if tag in ("pre", "li", "blockquote"):
+                self.kind = {"pre": "pre", "li": "li", "blockquote": "quote"}[tag]
+                return
+
+    def _flush(self):
+        for buf, out, linked in ((self.buf_primary, self.blocks_primary, "links_primary"),
+                                 (self.buf_fallback, self.blocks_fallback, "links_fallback")):
+            link_chars = getattr(self, linked)
+            setattr(self, linked, 0)
+            if not buf:
+                continue
+            raw = "".join(buf).replace("\xa0", " ")
+            buf.clear()
+            if self.kind == "pre":
+                text = "\n".join(line.rstrip() for line in raw.strip("\n").splitlines()).strip("\n")
+                if not text.strip():
+                    continue
+            else:
+                lines = [SPACE.sub(" ", line).strip() for line in raw.split("\n")]
+                text = "\n".join(line for line in lines if line)
+                if len(text) < 2:
+                    continue
+            block = {"type": self.kind, "text": text,
+                     "links": min(1.0, link_chars / max(1, len(text)))}
+            if self.kind == "heading":
+                block["level"] = self.level
+            out.append(block)
+
+    def _put(self, data):
+        linked = len(data.strip()) if self.link_depth else 0
+        if self.primary_depth:
+            self.primary.append(data)
+            self.buf_primary.append(data)
+            self.links_primary += linked
+        else:
+            self.fallback.append(data)
+            self.buf_fallback.append(data)
+            self.links_fallback += linked
+
+    def _text_boundary(self):
         target = self.primary if self.primary_depth else self.fallback
         if target and not target[-1].endswith("\n"):
             target.append("\n")
+
+    def _boundary(self):
+        self._flush()
+        self._text_boundary()
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -435,10 +531,17 @@ class ArticleTextExtractor(HTMLParser):
                 self.skip_depth += 1
             return
 
-        classes = (attrs.get("class", "") + " " + attrs.get("id", "")).strip()
-        role = attrs.get("role", "").lower()
-        hidden = ("hidden" in attrs or attrs.get("aria-hidden", "").lower() == "true"
-                  or attrs.get("type", "").lower() == "hidden")
+        if tag == "meta":
+            key = (attrs.get("property") or attrs.get("name") or "").strip().lower()
+            value = (attrs.get("content") or "").strip()
+            if key in self.META_KEYS and value:
+                self.meta.setdefault(self.META_KEYS[key], value[:1000])
+            return
+
+        classes = ((attrs.get("class") or "") + " " + (attrs.get("id") or "")).strip()
+        role = (attrs.get("role") or "").lower()
+        hidden = ("hidden" in attrs or (attrs.get("aria-hidden") or "").lower() == "true"
+                  or (attrs.get("type") or "").lower() == "hidden")
         if tag in self.SKIP or hidden or self.NOISE_CLASS.search(classes):
             if tag not in self.VOID:
                 self.skip_depth = 1
@@ -450,15 +553,24 @@ class ArticleTextExtractor(HTMLParser):
             self.in_title = True
 
         primary = (tag in ("article", "main") or role == "main"
-                   or attrs.get("itemprop", "").lower() == "articlebody"
+                   or (attrs.get("itemprop") or "").lower() == "articlebody"
                    or bool(self.PRIMARY_CLASS.search(classes)))
         if primary:
             self.saw_primary = True
             self.primary_depth += 1
         if tag not in self.VOID:
             self.tag_stack.append((tag, primary))
-        if tag in self.BLOCKS:
+        if tag == "a":
+            self.link_depth += 1
+        if tag == "br":
+            # A line break inside a block, not a new block.
+            self._text_boundary()
+            for buf in (self.buf_primary, self.buf_fallback):
+                if buf:
+                    buf.append("\n")
+        elif tag in self.BLOCKS:
             self._boundary()
+            self._set_kind()
 
     def handle_endtag(self, tag):
         if self.skip_depth:
@@ -473,18 +585,30 @@ class ArticleTextExtractor(HTMLParser):
         if match >= 0:
             closed = self.tag_stack[match:]
             del self.tag_stack[match:]
+            self.link_depth = max(0, self.link_depth - sum(1 for name, _ in closed if name == "a"))
             self.primary_depth = max(0, self.primary_depth - sum(1 for _, primary in closed if primary))
-        if tag in self.BLOCKS:
+        if tag in self.BLOCKS and tag != "br":
             self._boundary()
+            self._set_kind()
 
     def handle_data(self, data):
-        if self.skip_depth or not data.strip():
+        if self.skip_depth:
+            return
+        if not data.strip():
+            # Keep the space between "<b>one</b> <i>two</i>" (and a code
+            # block's own line breaks), but never lead a block with one.
+            if self.in_title:
+                return
+            target = self.primary if self.primary_depth else self.fallback
+            if self.kind == "pre" and target:
+                self._put(data)
+            elif target and not target[-1].endswith(("\n", " ")):
+                self._put(" ")
             return
         if self.in_title:
             self.title_parts.append(data)
             return
-        target = self.primary if self.primary_depth else self.fallback
-        target.append(data)
+        self._put(data)
 
     @staticmethod
     def _format(parts):
@@ -509,15 +633,168 @@ class ArticleTextExtractor(HTMLParser):
         # A meaningful article container wins; otherwise use body text.
         return (preferred if self.saw_primary and preferred else fallback)[:MAX_ARTICLE_CHARS]
 
+    def blocks(self, titles=()):
+        """The article as typed blocks: its own title, then what follows.
+
+        Blocks made mostly of link text (other papers, related stories,
+        share links) are dropped. Everything above the article's title is
+        dropped too, and the title itself, since the reader shows it.
+        `titles` are the names the article goes by (the page title and the
+        feed's title for it)."""
+        self._flush()
+        chosen = self.blocks_primary if self.saw_primary and self.blocks_primary else self.blocks_fallback
+        keys = [k for k in (self._key(t) for t in ([titles] if isinstance(titles, str) else titles)) if len(k) >= 6]
+        items = [b for b in chosen if b["type"] == "heading" or b["links"] <= LINK_LIMIT]
+
+        def is_title(block):
+            if block["type"] != "heading":
+                return False
+            own = self._key(block["text"])
+            return len(own) >= 6 and any(own in k or k in own for k in keys)
+
+        at = next((i for i, b in enumerate(items) if is_title(b)), -1)
+        if at >= 0:
+            below = items[at + 1:]
+            # Only cut when real text follows the title.
+            if sum(len(b["text"]) for b in below if b["type"] == "p") >= 40:
+                items = below
+            elif at == 0:
+                items = below
+        out, total = [], 0
+        for block in items:
+            if out and out[-1]["type"] == block["type"] and out[-1]["text"] == block["text"]:
+                continue
+            total += len(block["text"])
+            if total > MAX_ARTICLE_CHARS or len(out) >= MAX_BLOCKS:
+                break
+            out.append({k: v for k, v in block.items() if k != "links"})
+        return out
+
+    @staticmethod
+    def _key(text):
+        return re.sub(r"[\W_]+", " ", text or "").strip().lower()
+
+
+def blocks_from_text(text):
+    """Paragraph blocks from plain text (a PDF's), re-joining wrapped lines."""
+    out = []
+    for chunk in re.split(r"\n\s*\n", text):
+        joined = ""
+        for line in (l.strip() for l in chunk.splitlines()):
+            if not line:
+                continue
+            if joined.endswith("-") and line[:1].islower():
+                joined = joined[:-1] + line
+            else:
+                joined = (joined + " " + line).strip()
+        if len(joined) >= 2:
+            out.append({"type": "p", "text": joined})
+        if len(out) >= MAX_BLOCKS:
+            break
+    return out
+
+
+def article_image(src, base):
+    """An absolute http(s) address for the page's lead image, or ""."""
+    if not src:
+        return ""
+    try:
+        url = urllib.parse.urljoin(base, src.strip())
+    except ValueError:
+        return ""
+    return url if valid_url(url) and len(url) <= 1000 else ""
+
+
+def reading_minutes(text):
+    words = len(text.split())
+    return max(1, round(words / WORDS_PER_MINUTE)) if words else 0
+
+
+def find_lightpanda():
+    """Path of the Lightpanda binary, or None."""
+    override = os.environ.get("QS_LIGHTPANDA", "").strip()
+    if override:
+        return override if os.access(override, os.X_OK) else None
+    found = shutil.which("lightpanda")
+    if found:
+        return found
+    for folder in (HOME / ".local" / "bin", HOME / "bin", Path("/usr/local/bin")):
+        candidate = folder / "lightpanda"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def render_with_lightpanda(binary, url):
+    """The page's HTML after Lightpanda has run its scripts. Raises FeedError."""
+    env = dict(os.environ, LIGHTPANDA_DISABLE_TELEMETRY="true")
+    last = "Lightpanda could not load the page"
+    # Newer builds take the dump format as an argument; older ones do not.
+    for args in (["fetch", "--dump", url], ["fetch", "--dump", "html", url]):
+        try:
+            done = subprocess.run(
+                [binary, *args],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=LIGHTPANDA_TIMEOUT,
+                env=env,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise FeedError("Lightpanda timed out")
+        except OSError:
+            raise FeedError("Lightpanda could not be started")
+        html_out = done.stdout[:MAX_ARTICLE_BYTES].decode("utf-8", "replace")
+        if done.returncode == 0 and html_out.strip():
+            return html_out
+        last = "Lightpanda returned nothing"
+    raise FeedError(last)
+
+
+def extract_html(page, fallback_title, base_url=""):
+    """(title, readable text, extras) from an HTML page. The extras are the
+    typed blocks, lead image, author, site name and reading time. The text and
+    the blocks are the same thing: the article's title and what is below it."""
+    parser = ArticleTextExtractor()
+    parser.feed(page)
+    parser.close()
+    title = parser.title or fallback_title
+    blocks = parser.blocks([title, fallback_title])
+    site = parser.meta.get("site", "").strip().lower()
+    if blocks and site and blocks[0]["type"] != "pre" and blocks[0]["text"].strip().lower() == site:
+        blocks = blocks[1:]
+    content = "\n".join(b["text"] for b in blocks)[:MAX_ARTICLE_CHARS]
+    author = parser.meta.get("author", "")
+    extras = {
+        "blocks": blocks,
+        "image": article_image(parser.meta.get("image", ""), base_url),
+        "author": "" if author.lower().startswith(("http://", "https://")) else author[:80],
+        "site": parser.meta.get("site", "")[:80],
+        "minutes": reading_minutes(content),
+    }
+    return title, content, extras
+
+
+def looks_like_pdf(url):
+    path = urllib.parse.urlsplit(url).path.lower()
+    return path.endswith(".pdf") or "/pdf/" in path
+
 
 def command_article(pid):
-    """Fetch one saved post and return readable article text as JSON."""
+    """Fetch one saved post and return readable article text as JSON.
+
+    Tries Lightpanda first (when installed and enabled), then a plain fetch.
+    The answer's `engine` says which one produced the text, and `note` says
+    why Lightpanda was skipped when it was wanted but could not be used.
+    """
     try:
         with locked():
             store = load()
             post = next((p for p in store["posts"] if p.get("id") == pid), None)
+            wanted = store["settings"].get("useLightpanda", True) is not False
     except OSError:
-        post = None
+        post, wanted = None, True
     if not post:
         emit({"ok": False, "id": pid, "error": "This post is no longer available"})
         return 1
@@ -525,6 +802,26 @@ def command_article(pid):
     if not valid_url(url):
         emit({"ok": False, "id": pid, "error": "This post has no readable web address"})
         return 1
+
+    note = ""
+    if wanted and not looks_like_pdf(url):
+        binary = find_lightpanda()
+        if not binary:
+            note = "Lightpanda is not installed"
+        else:
+            try:
+                title, content, extras = extract_html(
+                    render_with_lightpanda(binary, url), post.get("title", "Article"), url)
+                if len(content) >= MIN_ARTICLE_CHARS:
+                    emit({
+                        "ok": True, "id": pid, "title": title, "url": url,
+                        "content": content, "engine": "lightpanda", "note": "",
+                        **extras,
+                    })
+                    return 0
+                note = "Lightpanda found no readable text"
+            except FeedError as error:
+                note = str(error)
 
     try:
         data, final, response = fetch(
@@ -552,17 +849,15 @@ def command_article(pid):
                 raise FeedError("Could not extract text from this PDF")
             content = ArticleTextExtractor._format([extracted.stdout.decode("utf-8", "replace")])
             title = post.get("title", "Paper")
+            extras = {"blocks": blocks_from_text(content), "image": "", "author": "",
+                      "site": "", "minutes": reading_minutes(content)}
         else:
             if content_type and content_type not in ("text/html", "application/xhtml+xml"):
                 raise FeedError("The source did not return an HTML article or PDF paper")
             charset = response.get_content_charset() if hasattr(response, "get_content_charset") else None
-            page = data.decode(charset or "utf-8", "replace")
-            parser = ArticleTextExtractor()
-            parser.feed(page)
-            parser.close()
-            content = parser.text
-            title = parser.title or post.get("title", "Article")
-        if len(content) < 40:
+            title, content, extras = extract_html(
+                data.decode(charset or "utf-8", "replace"), post.get("title", "Article"), final)
+        if len(content) < MIN_ARTICLE_CHARS:
             raise FeedError("Could not find readable text on this source")
         emit({
             "ok": True,
@@ -570,6 +865,9 @@ def command_article(pid):
             "title": title,
             "url": final,
             "content": content,
+            "engine": "direct",
+            "note": note,
+            **extras,
         })
         return 0
     except FeedError as error:
@@ -620,7 +918,8 @@ def icon_candidates(site):
     """Where a site's small picture may be, best first."""
     out = []
     try:
-        data, final, _ = fetch(site, {"Accept": "text/html,*/*;q=0.5"}, limit=300 * 1024)
+        data, final, _ = fetch(site, {"Accept": "text/html,*/*;q=0.5"}, limit=300 * 1024,
+                               truncate=True)
         page = data.decode("utf-8", "replace")
         scored = []
         for attrs in link_tags(page):

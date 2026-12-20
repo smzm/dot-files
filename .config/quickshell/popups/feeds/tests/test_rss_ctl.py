@@ -4,6 +4,8 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
+import stat
 import tempfile
 import threading
 import time
@@ -133,9 +135,28 @@ class Base(unittest.TestCase):
         rss.LOCK = rss.STATE_DIR / "feeds.lock"
         rss.CACHE_DIR = root / "icons"
         Handler.hits.clear()
+        self._env = dict(os.environ)
+        os.environ["QS_LIGHTPANDA"] = str(root / "no-such-lightpanda")
 
     def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self._env)
         self.tmp.cleanup()
+
+    def fake_lightpanda(self, body, code=0):
+        """A stand-in `lightpanda` that prints `body`; its argv goes to args.txt."""
+        root = Path(self.tmp.name)
+        script = root / "lightpanda"
+        script.write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + str(root / "args.txt") + "'\n"
+            "cat <<'EOF_HTML'\n" + body + "\nEOF_HTML\nexit " + str(code) + "\n")
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        os.environ["QS_LIGHTPANDA"] = str(script)
+        return root / "args.txt"
+
+    def first_post(self, link_suffix="/a"):
+        state = self.ok("add-feed", self.base + "/rss.xml")
+        return next(p for p in state["posts"] if p["link"].endswith(link_suffix))
 
     def run_cmd(self, *argv):
         out = io.StringIO()
@@ -200,6 +221,112 @@ class ParseTests(unittest.TestCase):
             self.assertNotIn(excluded, parser.text)
 
 
+RICH_PAGE = """<html><head><title>پست آزمایشی | سایت</title>
+<meta property="og:image" content="/img/hero.jpg"><meta name="author" content="Sara Ahmadi">
+<meta name="twitter:image" content="/img/other.jpg"><meta property="og:site_name" content="Example">
+</head><body><nav>menu</nav><article>
+<h1>پست آزمایشی</h1>
+<p>این یک <b>متن</b> <i>فارسی</i> است که باید درست نمایش داده شود و خوانا باشد.</p>
+<h2>A heading</h2>
+<p>Hello <b>bold</b> <i>italic</i> world,<br>second line of the same paragraph.</p>
+<blockquote><p>A quoted sentence worth reading.</p></blockquote>
+<ul><li>First item</li><li>Second <a href="#">linked</a> item</li></ul>
+<pre>def f():
+    return 1</pre>
+<p>Tail paragraph.</p>
+</article><footer>foot</footer></body></html>"""
+
+
+class BlockTests(unittest.TestCase):
+    def setUp(self):
+        self.title, self.content, self.extra = rss.extract_html(RICH_PAGE, "fallback", "https://ex.test/a/b")
+        self.blocks = self.extra["blocks"]
+
+    def test_blocks_keep_the_structure_of_the_article(self):
+        self.assertEqual([b["type"] for b in self.blocks],
+                         ["p", "heading", "p", "quote", "li", "li", "pre", "p"])
+        self.assertEqual(self.blocks[1], {"type": "heading", "text": "A heading", "level": 1})
+        self.assertEqual(self.blocks[4]["text"], "First item")
+
+    def test_a_heading_that_repeats_the_page_title_is_dropped(self):
+        self.assertNotEqual(self.blocks[0]["type"], "heading")
+        self.assertNotIn("heading", [b["type"] for b in self.blocks[:1]])
+
+    def test_spaces_between_inline_tags_survive_in_blocks_and_text(self):
+        self.assertIn("این یک متن فارسی است", self.blocks[0]["text"])
+        self.assertIn("Hello bold italic world,", self.blocks[2]["text"])
+        self.assertIn("Hello bold italic world,", self.content)
+
+    def test_a_line_break_stays_inside_its_paragraph_and_code_keeps_its_indent(self):
+        self.assertEqual(self.blocks[2]["text"], "Hello bold italic world,\nsecond line of the same paragraph.")
+        self.assertEqual(self.blocks[6]["text"], "def f():\n    return 1")
+
+    def test_lead_image_author_site_and_reading_time(self):
+        self.assertEqual(self.extra["image"], "https://ex.test/img/hero.jpg")  # og:image wins, made absolute
+        self.assertEqual(self.extra["author"], "Sara Ahmadi")
+        self.assertEqual(self.extra["site"], "Example")
+        self.assertEqual(self.extra["minutes"], 1)
+
+    def test_unsafe_image_addresses_and_url_authors_are_ignored(self):
+        page = ('<html><head><meta property="og:image" content="javascript:alert(1)">'
+                '<meta name="author" content="https://ex.test/people/sara"></head>'
+                "<body><main><p>" + "word " * 30 + "</p></main></body></html>")
+        _, _, extra = rss.extract_html(page, "t", "https://ex.test/")
+        self.assertEqual(extra["image"], "")
+        self.assertEqual(extra["author"], "")
+
+    PAPER_PAGE = """<html><head><title>Sparse Attention for Long Contexts | PaperSite</title></head><body><main>
+<ul><li><a href="/p1">Another paper: Dense Retrieval at Scale</a></li><li><a href="/p2">Yet another paper on routing</a></li></ul>
+<p><a href="/p3">Related paper: Mixture of Experts, revisited</a></p>
+<h1>Sparse Attention for Long Contexts</h1>
+<p>We study sparse attention patterns and show that long contexts can be handled with far less compute.</p>
+<p><a href="/p4">See also: A different paper about caching</a></p>
+<p>Our second paragraph reports the experiments and discusses <a href="/x">limitations</a> of the approach.</p>
+</main></body></html>"""
+
+    def test_only_the_title_and_the_text_below_it_are_extracted(self):
+        title, content, extra = rss.extract_html(self.PAPER_PAGE, "Sparse Attention for Long Contexts")
+        self.assertEqual([b["type"] for b in extra["blocks"]], ["p", "p"])
+        self.assertTrue(extra["blocks"][0]["text"].startswith("We study sparse attention"))
+        for junk in ("Another paper", "Yet another", "Related paper", "See also"):
+            self.assertNotIn(junk, content)
+        self.assertEqual(content, "\n".join(b["text"] for b in extra["blocks"]))
+
+    def test_inline_links_inside_a_paragraph_stay(self):
+        _, content, _ = rss.extract_html(self.PAPER_PAGE, "Sparse Attention for Long Contexts")
+        self.assertIn("discusses limitations of the approach", content)
+
+    def test_link_only_blocks_are_dropped_even_without_a_title_to_anchor_on(self):
+        page = ("<main><p><a href='/a'>Related paper one</a></p>"
+                "<p>" + "A real paragraph of the article. " * 3 + "</p></main>")
+        _, content, extra = rss.extract_html(page, "No matching heading")
+        self.assertEqual(len(extra["blocks"]), 1)
+        self.assertNotIn("Related", content)
+
+    def test_text_above_an_unmatched_heading_is_kept(self):
+        page = ("<main><p>" + "Opening paragraph of the article. " * 3 + "</p>"
+                "<h2>A section</h2><p>" + "More text. " * 8 + "</p></main>")
+        _, _, extra = rss.extract_html(page, "Some Other Title")
+        self.assertEqual([b["type"] for b in extra["blocks"]], ["p", "heading", "p"])
+
+    def test_a_leading_block_that_only_repeats_the_site_name_is_dropped(self):
+        page = ('<html><head><meta property="og:site_name" content="Example News"></head><body><main>'
+                "<p>Example News</p><p>" + "Real article text. " * 5 + "</p></main></body></html>")
+        _, _, extra = rss.extract_html(page, "t")
+        self.assertEqual(len(extra["blocks"]), 1)
+        self.assertTrue(extra["blocks"][0]["text"].startswith("Real article"))
+
+    def test_pdf_text_is_joined_into_paragraphs(self):
+        blocks = rss.blocks_from_text("A wrapped para-\ngraph that goes on\nover lines.\n\nSecond one.")
+        self.assertEqual([b["text"] for b in blocks],
+                         ["A wrapped paragraph that goes on over lines.", "Second one."])
+
+    def test_block_count_is_capped(self):
+        page = "<main>" + "".join("<p>paragraph %d</p>" % i for i in range(rss.MAX_BLOCKS + 50)) + "</main>"
+        _, _, extra = rss.extract_html(page, "t")
+        self.assertEqual(len(extra["blocks"]), rss.MAX_BLOCKS)
+
+
 class StoreTests(Base):
     def test_article_command_returns_readable_content_for_a_saved_post(self):
         state = self.ok("add-feed", self.base + "/rss.xml")
@@ -230,6 +357,73 @@ class StoreTests(Base):
                  stderr=b"")):
             article = self.ok("article", post["id"])
         self.assertIn("Extracted paper body", article["content"])
+
+    def test_article_uses_lightpanda_when_installed(self):
+        rendered = ("<html><head><title>Rendered by JS</title></head><body><main>"
+                    "<p>Text that only exists after the page's scripts have run in the browser.</p>"
+                    "</main></body></html>")
+        args = self.fake_lightpanda(rendered)
+        post = self.first_post()
+        article = self.ok("article", post["id"])
+        self.assertEqual(article["engine"], "lightpanda")
+        self.assertEqual(article["title"], "Rendered by JS")
+        self.assertIn("only exists after the page's scripts", article["content"])
+        self.assertEqual(article["url"], post["link"])
+        self.assertEqual(args.read_text().split(), ["fetch", "--dump", post["link"]])
+        self.assertNotIn("/a", [path for path, _ in Handler.hits])  # no direct fetch was needed
+
+    def test_article_answer_carries_blocks_for_the_reader(self):
+        post = self.first_post()
+        article = self.ok("article", post["id"])
+        # The page's <h1> only repeats its title, so the reader gets the paragraphs.
+        self.assertEqual([b["type"] for b in article["blocks"]], ["p", "p"])
+        self.assertIn("first paragraph of the research paper", article["blocks"][0]["text"])
+        self.assertEqual(article["minutes"], 1)
+        for key in ("image", "author", "site"):
+            self.assertIn(key, article)
+
+    def test_article_falls_back_to_direct_fetch_when_lightpanda_is_missing(self):
+        post = self.first_post()
+        article = self.ok("article", post["id"])
+        self.assertEqual(article["engine"], "direct")
+        self.assertIn("not installed", article["note"])
+        self.assertIn("first paragraph of the research paper", article["content"])
+
+    def test_article_falls_back_when_lightpanda_fails_or_finds_no_text(self):
+        post = self.first_post()
+        self.fake_lightpanda("", code=1)
+        article = self.ok("article", post["id"])
+        self.assertEqual(article["engine"], "direct")
+        self.assertIn("first paragraph of the research paper", article["content"])
+        self.fake_lightpanda("<html><body><p>Too short</p></body></html>")
+        article = self.ok("article", post["id"])
+        self.assertEqual(article["engine"], "direct")
+        self.assertIn("no readable text", article["note"])
+
+    def test_article_skips_lightpanda_when_switched_off(self):
+        args = self.fake_lightpanda("<html><body><main>" + "x " * 50 + "</main></body></html>")
+        post = self.first_post()
+        self.assertFalse(self.ok("set", "useLightpanda", "false")["settings"]["useLightpanda"])
+        article = self.ok("article", post["id"])
+        self.assertEqual(article["engine"], "direct")
+        self.assertFalse(args.exists())
+        self.assertTrue(self.ok("set", "useLightpanda", "true")["settings"]["useLightpanda"])
+
+    def test_pdf_links_never_go_through_lightpanda(self):
+        args = self.fake_lightpanda("<html><body><main>" + "x " * 50 + "</main></body></html>")
+        post = self.first_post()
+        store = rss.load()
+        next(p for p in store["posts"] if p["id"] == post["id"])["link"] = self.base + "/paper.pdf"
+        rss.save(store)
+        with mock.patch.object(rss.shutil, "which", return_value="/usr/bin/pdftotext"), \
+             mock.patch.object(rss, "fetch", return_value=(b"%PDF-1.4", self.base + "/paper.pdf",
+                                                            SimpleNamespace())), \
+             mock.patch.object(rss.subprocess, "run", return_value=SimpleNamespace(
+                 returncode=0, stdout=b"Extracted paper body with enough readable text to display.",
+                 stderr=b"")):
+            article = self.ok("article", post["id"])
+        self.assertEqual(article["engine"], "direct")
+        self.assertFalse(args.exists())
 
     def test_add_feed_by_page_discovers_feed_and_icon(self):
         data = self.ok("add-feed", self.base + "/")
@@ -446,6 +640,10 @@ class SettingsTests(Base):
         self.assertFalse(self.ok("state")["settings"].get("markOnScroll", False))
         self.assertTrue(self.ok("set", "markOnScroll", "true")["settings"]["markOnScroll"])
         self.assertFalse(self.ok("set", "markOnScroll", "false")["settings"]["markOnScroll"])
+        self.assertEqual(self.ok("state")["settings"].get("readerSize", 2), 2)
+        self.assertEqual(self.ok("set", "readerSize", "9")["settings"]["readerSize"], 4)
+        self.assertEqual(self.ok("set", "readerSize", "-3")["settings"]["readerSize"], 0)
+        self.assertFalse(self.ok("set", "readerImages", "false")["settings"]["readerImages"])
         self.assertEqual(self.run_cmd("set", "nope", "1")[0], 1)
         self.assertEqual(self.run_cmd("bogus")[0], 1)
         self.assertEqual(self.run_cmd("read")[0], 1)

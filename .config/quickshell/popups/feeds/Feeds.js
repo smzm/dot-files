@@ -136,12 +136,20 @@ function initial(text) {
     return s.length ? s.charAt(0).toUpperCase() : "?"
 }
 
-// Used only while the locally cached favicon is not available yet. The
-// Python feed helper prefers a site's declared icon and stores it locally.
-function faviconUrl(feed) {
-    if (!feed)
-        return ""
-    var url = feed.site || feed.url || ""
-    var match = /^(https?:\/\/[^/]+)/i.exec(url)
-    return match ? match[1] + "/favicon.ico" : ""
+// Paragraph blocks from plain text, one per line. The script normally sends
+// typed blocks; this covers an answer that only has flat text.
+function paragraphs(text) {
+    var out = []
+    var parts = (text || "").split(/\n+/)
+    for (var i = 0; i < parts.length; i++) {
+        var t = parts[i].replace(/^\s+|\s+$/g, "")
+        if (t !== "")
+            out.push({ type: "p", text: t })
+    }
+    return out
+}
+
+// "example.com" from an address.
+function host(url) {
+    return (url || "").replace(/^[a-z]+:\/\/(www\.)?/i, "").split(/[\/?#]/)[0]
 }

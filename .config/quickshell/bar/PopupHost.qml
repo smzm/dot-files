@@ -18,7 +18,7 @@ import "../popups/scheduler"
 import "../popups/system"
 import "../popups/vpn"
 import "../popups/weather"
-import "../popups/world-clock"
+import "../popups/worldclock"
 
 // One shared popup surface for all bar cards. Each trigger supplies its own
 // screen-relative anchor, including the two separate clock hit zones and the

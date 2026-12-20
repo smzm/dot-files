@@ -1,5 +1,7 @@
 import QtQuick
+import QtQuick.Effects
 import "Feeds.js" as Feeds
+import "../../common/PersianCalendar.js" as PC
 import "../../common"
 
 // The feed reader card of the shared popup.
@@ -8,7 +10,9 @@ import "../../common"
 // Scrolling the mouse wheel over the group selector steps through the
 // categories (All Posts, each group, Ungrouped); scrolling the post list
 // only scrolls the posts and never changes the category.
-// Click a post to read it in the popup (it is marked read), right-click to flip
+// Click a post to read it in the popup (it is marked read; see the reader
+// below: Vazirmatn and right-to-left layout per paragraph, text size A-/A+,
+// arrow and page keys to scroll), right-click to flip
 // its read state. Each row starts with the site's favicon.
 // With "Mark as read when scrolled past" on (Manage page), posts that scroll
 // off the top of the list are marked read.
@@ -36,6 +40,29 @@ Rectangle {
     readonly property var articlePost: FeedData.postMap[FeedData.articlePostId] || null
     readonly property var articleFeed: articlePost ? FeedData.feedMap[articlePost.feed] || null : null
 
+    // What the reader shows above the text.
+    readonly property string articleHeadline: articlePost && articlePost.title
+        ? articlePost.title : (FeedData.article.title || "Article")
+    readonly property bool articleRtl: Feeds.isRtl(articleHeadline)
+    readonly property var articleBlocks: FeedData.article.blocks || []
+    readonly property string articleDate: {
+        if (!articlePost || !articlePost.date)
+            return ""
+        const d = new Date(articlePost.date)
+        if (articleRtl) {
+            const j = PC.toJalaliDate(d)
+            return PC.toPersianDigits(j.jd) + " " + PC.MONTHS[j.jm - 1] + " " + PC.toPersianDigits(j.jy)
+        }
+        return Qt.formatDate(d, "d MMM yyyy")
+    }
+    readonly property string articleReadTime: {
+        const m = FeedData.article.minutes || 0
+        if (m <= 0)
+            return ""
+        return articleRtl ? PC.toPersianDigits(m) + " \u062F\u0642\u06CC\u0642\u0647 \u0645\u0637\u0627\u0644\u0639\u0647"
+            : m + " min read"
+    }
+
     // The box that has the keyboard, if any (see Field).
     property Item focusedField: null
     // Keeps the popup open while a box has focus.
@@ -46,6 +73,8 @@ Rectangle {
     // For the tests.
     readonly property alias postList: list
     readonly property alias scrollReadSwitch: scrollReadToggle
+    readonly property alias lightpandaSwitch: lightpandaToggle
+    readonly property alias imagesSwitch: imagesToggle
     readonly property alias addBox: addField
     readonly property alias scopePickerControl: scopeSelectorButton
     readonly property alias scopeMenuPanel: scopeMenu
@@ -81,6 +110,19 @@ Rectangle {
         const to = Math.max(0, Math.min(ids.length - 1, at + dir))
         if (to !== at)
             FeedData.setGroup(ids[to])
+    }
+
+    // Scroll the open article to `y` (clamped), easing there.
+    function scrollArticleTo(y) {
+        const max = Math.max(0, articleScroll.contentHeight - articleScroll.height)
+        scrollAnim.stop()
+        scrollAnim.from = articleScroll.contentY
+        scrollAnim.to = Math.max(0, Math.min(max, y))
+        scrollAnim.start()
+    }
+
+    function scrollArticleBy(dy) {
+        scrollArticleTo((scrollAnim.running ? scrollAnim.to : articleScroll.contentY) + dy)
     }
 
     function reset() {
@@ -132,6 +174,10 @@ Rectangle {
         target: FeedData
 
         function onShownChanged() { card.sync() }
+        function onArticlePostIdChanged() {
+            scrollAnim.stop()
+            articleScroll.contentY = 0
+        }
         // A feed went in: the address box is ready for the next one.
         function onAddedCountChanged() { addField.text = "" }
     }
@@ -161,6 +207,14 @@ Rectangle {
                 card.closeRequested()
         }
     }
+
+    // Keyboard reading: arrows and page keys scroll the open article.
+    Shortcut { sequence: "Down"; enabled: card.active && card.articleVisible && !card.typing; onActivated: card.scrollArticleBy(64) }
+    Shortcut { sequence: "Up"; enabled: card.active && card.articleVisible && !card.typing; onActivated: card.scrollArticleBy(-64) }
+    Shortcut { sequence: "PgDown"; enabled: card.active && card.articleVisible && !card.typing; onActivated: card.scrollArticleBy(articleScroll.height * 0.9) }
+    Shortcut { sequence: "PgUp"; enabled: card.active && card.articleVisible && !card.typing; onActivated: card.scrollArticleBy(-articleScroll.height * 0.9) }
+    Shortcut { sequence: "Home"; enabled: card.active && card.articleVisible && !card.typing; onActivated: card.scrollArticleTo(0) }
+    Shortcut { sequence: "End"; enabled: card.active && card.articleVisible && !card.typing; onActivated: card.scrollArticleTo(articleScroll.contentHeight) }
 
     // ---- the list's rows -----------------------------------------------------
     // The list model only changes when which posts are shown (or their order)
@@ -345,25 +399,15 @@ Rectangle {
         Image {
             id: img
 
-            property bool usingFallback: false
-
             anchors.fill: parent
             visible: status === Image.Ready
-            source: si.feed && si.feed.icon && !usingFallback ? "file://" + si.feed.icon
-                : Feeds.faviconUrl(si.feed)
+            source: si.feed && si.feed.icon ? "file://" + si.feed.icon : ""
             sourceSize: Qt.size(64, 64)
             fillMode: Image.PreserveAspectFit
             asynchronous: true
             smooth: true
             mipmap: true
-
-            onStatusChanged: {
-                if (status === Image.Error && si.feed && si.feed.icon && !usingFallback)
-                    usingFallback = true
-            }
         }
-
-        onFeedChanged: img.usingFallback = false
     }
 
     // A row in the feed-scope drop-down.
@@ -656,7 +700,8 @@ Rectangle {
 
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - 14 - 7 - 14 - 7 - 8
+                            width: Math.max(0, parent.width - 14 - 13
+                                - scopeCount.implicitWidth - parent.spacing * 3)
                             text: card.scopeLabel
                             elide: Text.ElideRight
                             color: Theme.text
@@ -666,6 +711,7 @@ Rectangle {
                         }
 
                         Text {
+                            id: scopeCount
                             anchors.verticalCenter: parent.verticalCenter
                             text: FeedData.postsInGroup > 99 ? "99+" : FeedData.postsInGroup
                             color: Theme.textMuted
@@ -1607,6 +1653,78 @@ Rectangle {
                         }
                     }
 
+                    Item { width: 1; height: 16 }
+
+                    Item {
+                        width: parent.width
+                        height: 34
+
+                        Column {
+                            anchors { left: parent.left; right: lightpandaToggle.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                            spacing: 2
+
+                            Text {
+                                text: "Read articles with Lightpanda"
+                                color: Theme.text
+                                font.family: Theme.font
+                                font.pixelSize: 12 * Theme.fontScale
+                            }
+
+                            Text {
+                                width: parent.width
+                                elide: Text.ElideRight
+                                text: "Runs the page's scripts first. Needs lightpanda installed."
+                                color: Theme.textMuted
+                                opacity: 0.8
+                                font.family: Theme.font
+                                font.pixelSize: 10 * Theme.fontScale
+                            }
+                        }
+
+                        Toggle {
+                            id: lightpandaToggle
+                            anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                            on: FeedData.useLightpanda
+                            onToggled: value => FeedData.setSetting("useLightpanda", value)
+                        }
+                    }
+
+                    Item { width: 1; height: 16 }
+
+                    Item {
+                        width: parent.width
+                        height: 34
+
+                        Column {
+                            anchors { left: parent.left; right: imagesToggle.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                            spacing: 2
+
+                            Text {
+                                text: "Show article images"
+                                color: Theme.text
+                                font.family: Theme.font
+                                font.pixelSize: 12 * Theme.fontScale
+                            }
+
+                            Text {
+                                width: parent.width
+                                elide: Text.ElideRight
+                                text: "The lead image at the top of an opened article."
+                                color: Theme.textMuted
+                                opacity: 0.8
+                                font.family: Theme.font
+                                font.pixelSize: 10 * Theme.fontScale
+                            }
+                        }
+
+                        Toggle {
+                            id: imagesToggle
+                            anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                            on: FeedData.readerImages
+                            onToggled: value => FeedData.setSetting("readerImages", value)
+                        }
+                    }
+
                     Item { width: 1; height: 8 }
                 }
             }
@@ -1621,10 +1739,23 @@ Rectangle {
         }
 
         // ================= in-popup article reader =============================
+        // A reading view: lead image, headline, byline, then the article laid
+        // out block by block (headings, paragraphs, quotes, lists, code). Each
+        // block picks its own direction and font, so Persian and Arabic
+        // paragraphs use Vazirmatn (as the calendar does), right-aligned with
+        // generous line spacing, even inside an English article and vice versa.
         Item {
             id: articleReader
 
             property bool shown: card.articleVisible && !card.managing
+            // Body text sizes for the A-/A+ control, before the bar's font scale.
+            readonly property var sizeSteps: [10, 11, 12, 14, 16]
+            readonly property real bodySize: sizeSteps[Math.max(0, Math.min(4, FeedData.readerSize))] * Theme.fontScale
+            readonly property real scrollMax: Math.max(0, articleScroll.contentHeight - articleScroll.height)
+            readonly property real progress: scrollMax > 1 ? Math.max(0, Math.min(1, articleScroll.contentY / scrollMax)) : 0
+            // Pulses the loading skeleton.
+            property real pulse: 0.35
+
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             width: parent.width
@@ -1636,180 +1767,606 @@ Rectangle {
             Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
             Behavior on x { NumberAnimation { duration: 230; easing.type: Easing.OutCubic } }
 
-            Column {
-                anchors.fill: parent
-                spacing: 9
+            SequentialAnimation on pulse {
+                loops: Animation.Infinite
+                running: FeedData.articleLoading && articleReader.shown
+                NumberAnimation { to: 0.75; duration: 700; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 0.35; duration: 700; easing.type: Easing.InOutSine }
+            }
 
-                Row {
-                    width: parent.width
-                    height: 34
-                    spacing: 8
+            // ---- top bar: back, source, text size, browser ----
+            Item {
+                id: readerBar
 
-                    IconButton {
-                        size: 30
-                        iconSize: 15
-                        icon: "back"
-                        onClicked: FeedData.closeArticle()
+                width: parent.width
+                height: 34
+
+                IconButton {
+                    id: readerBack
+                    anchors.verticalCenter: parent.verticalCenter
+                    size: 30
+                    iconSize: 15
+                    icon: "back"
+                    onClicked: FeedData.closeArticle()
+                }
+
+                SourceIcon {
+                    id: readerSource
+                    anchors { left: readerBack.right; leftMargin: 8; verticalCenter: parent.verticalCenter }
+                    feed: card.articleFeed
+                    size: 22
+                }
+
+                Column {
+                    anchors {
+                        left: readerSource.right; leftMargin: 8
+                        right: sizePill.left; rightMargin: 8
+                        verticalCenter: parent.verticalCenter
+                    }
+                    spacing: 1
+
+                    Text {
+                        width: parent.width
+                        text: card.articleFeed ? card.articleFeed.title : (FeedData.article.site || "Article")
+                        elide: Text.ElideRight
+                        color: Theme.text
+                        font.family: Feeds.needsPersianFont(text) ? Theme.persianFont : Theme.font
+                        font.pixelSize: 11 * Theme.fontScale
+                        font.weight: Font.DemiBold
                     }
 
-                    SourceIcon {
-                        anchors.verticalCenter: parent.verticalCenter
-                        feed: card.articleFeed
-                        size: 22
-                    }
-
-                    Column {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width - 30 - 22 - browserButton.width - 28
-                        spacing: 1
-
-                        Text {
-                            width: parent.width
-                            text: card.articleFeed ? card.articleFeed.title : "Article"
-                            elide: Text.ElideRight
-                            color: Theme.text
-                            font.family: Feeds.needsPersianFont(text) ? Theme.persianFont : Theme.font
-                            font.pixelSize: 11 * Theme.fontScale
-                            font.weight: Font.DemiBold
-                        }
-
-                        Text {
-                            width: parent.width
-                            text: "In-app reader"
-                            elide: Text.ElideRight
-                            color: Theme.textMuted
-                            font.family: Theme.font
-                            font.pixelSize: 9 * Theme.fontScale
-                        }
-                    }
-
-                    Button {
-                        id: browserButton
-                        anchors.verticalCenter: parent.verticalCenter
-                        implicitHeight: 28
-                        kind: "plain"
-                        label: "Browser"
-                        icon: "globe"
-                        enabled: !!card.articlePost && !!card.articlePost.link
-                        onClicked: FeedData.openExternal(card.articlePost)
+                    Text {
+                        width: parent.width
+                        text: FeedData.articleLoading
+                            ? (FeedData.useLightpanda ? "Opening with Lightpanda\u2026" : "Opening\u2026")
+                            : FeedData.article.engine === "lightpanda" ? "Rendered with Lightpanda"
+                            : FeedData.article.note !== "" ? "In-app reader \u00B7 " + FeedData.article.note
+                            : "In-app reader"
+                        elide: Text.ElideRight
+                        color: Theme.textMuted
+                        font.family: Theme.font
+                        font.pixelSize: 9 * Theme.fontScale
                     }
                 }
 
+                // Smaller / larger text.
                 Rectangle {
-                    width: parent.width
-                    height: 1
-                    color: Theme.border
-                    opacity: 0.8
-                }
+                    id: sizePill
 
-                Text {
-                    id: articleTitle
-                    width: parent.width
-                    text: card.articlePost && card.articlePost.title
-                        ? card.articlePost.title : (FeedData.article.title || "Article")
-                    wrapMode: Text.Wrap
-                    maximumLineCount: -1
-                    elide: Text.ElideNone
-                    color: Theme.text
-                    font.family: Feeds.needsPersianFont(text) ? Theme.persianFont : Theme.font
-                    font.pixelSize: 15 * Theme.fontScale
-                    font.weight: Font.DemiBold
-                }
+                    anchors { right: browserButton.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                    width: 64
+                    height: 28
+                    radius: 9
+                    color: Theme.surface
+                    visible: !FeedData.articleLoading && FeedData.articleError === ""
 
-                Item {
-                    id: articleContentArea
-                    width: parent.width
-                    height: parent.height - 34 - 1 - articleTitle.height - 27
-
-                    Flickable {
-                        id: articleScroll
+                    Row {
                         anchors.fill: parent
-                        visible: !FeedData.articleLoading && FeedData.articleError === ""
-                        clip: true
-                        contentWidth: width
-                        contentHeight: articleText.implicitHeight + 20
-                        boundsBehavior: Flickable.StopAtBounds
-                        flickableDirection: Flickable.VerticalFlick
 
-                        Text {
-                            id: articleText
-                            x: 2
-                            y: 4
-                            width: articleScroll.width - 14
-                            text: FeedData.article.content
-                            textFormat: Text.PlainText
-                            wrapMode: Text.WordWrap
-                            color: Theme.text
-                            font.family: Theme.font
-                            font.pixelSize: 12 * Theme.fontScale
-                            lineHeight: 1.38
-                            lineHeightMode: Text.ProportionalHeight
-                        }
-                    }
+                        Item {
+                            width: parent.width / 2
+                            height: parent.height
+                            opacity: FeedData.readerSize > 0 ? 1 : 0.35
 
-                    Column {
-                        anchors.centerIn: parent
-                        width: parent.width - 32
-                        spacing: 10
-                        visible: FeedData.articleLoading
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 9
+                                color: smallerMouse.containsMouse && FeedData.readerSize > 0 ? Theme.surfaceHover : "transparent"
+                            }
 
-                        Icon {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            name: "retry"
-                            size: 24
-                            color: Theme.accent
+                            Text {
+                                anchors.centerIn: parent
+                                text: "A"
+                                color: Theme.text
+                                font.family: Theme.font
+                                font.pixelSize: 10 * Theme.fontScale
+                                font.weight: Font.DemiBold
+                            }
 
-                            RotationAnimation on rotation {
-                                from: 0
-                                to: 360
-                                duration: 900
-                                loops: Animation.Infinite
-                                running: FeedData.articleLoading
+                            MouseArea {
+                                id: smallerMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (FeedData.readerSize > 0)
+                                        FeedData.setSetting("readerSize", FeedData.readerSize - 1)
+                                }
                             }
                         }
 
-                        Text {
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            text: "Loading article\nExtracting readable text from the source"
-                            color: Theme.textMuted
-                            font.family: Theme.font
-                            font.pixelSize: 11 * Theme.fontScale
+                        Item {
+                            width: parent.width / 2
+                            height: parent.height
+                            opacity: FeedData.readerSize < 4 ? 1 : 0.35
+
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 9
+                                color: largerMouse.containsMouse && FeedData.readerSize < 4 ? Theme.surfaceHover : "transparent"
+                            }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "A"
+                                color: Theme.text
+                                font.family: Theme.font
+                                font.pixelSize: 15 * Theme.fontScale
+                                font.weight: Font.DemiBold
+                            }
+
+                            MouseArea {
+                                id: largerMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (FeedData.readerSize < 4)
+                                        FeedData.setSetting("readerSize", FeedData.readerSize + 1)
+                                }
+                            }
                         }
                     }
 
-                    Column {
+                    Rectangle {
                         anchors.centerIn: parent
-                        width: parent.width - 32
-                        spacing: 10
-                        visible: !FeedData.articleLoading && FeedData.articleError !== ""
+                        width: 1
+                        height: 14
+                        color: Theme.border
+                    }
+                }
 
-                        Icon {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            name: "globe"
-                            size: 24
-                            color: Theme.textMuted
+                IconButton {
+                    id: browserButton
+                    anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                    size: 30
+                    iconSize: 15
+                    tonal: true
+                    icon: "globe"
+                    enabled: !!card.articlePost && !!card.articlePost.link
+                    onClicked: FeedData.openExternal(card.articlePost)
+                }
+            }
+
+            // ---- reading progress ----
+            Rectangle {
+                id: progressTrack
+
+                anchors { top: readerBar.bottom; topMargin: 8 }
+                width: parent.width
+                height: 2
+                radius: 1
+                color: Theme.border
+
+                Rectangle {
+                    width: parent.width * articleReader.progress
+                    height: parent.height
+                    radius: 1
+                    color: Theme.accent
+                    visible: FeedData.articleError === "" && !FeedData.articleLoading
+
+                    Behavior on width { NumberAnimation { duration: 90 } }
+                }
+            }
+
+            // ---- the page ----
+            Item {
+                id: articleContentArea
+
+                anchors { top: progressTrack.bottom; topMargin: 4; bottom: parent.bottom }
+                width: parent.width
+
+                Flickable {
+                    id: articleScroll
+
+                    anchors.fill: parent
+                    visible: !FeedData.articleLoading && FeedData.articleError === ""
+                    clip: true
+                    contentWidth: width
+                    contentHeight: pageColumn.height + 28
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.VerticalFlick
+
+                    NumberAnimation {
+                        id: scrollAnim
+                        target: articleScroll
+                        property: "contentY"
+                        duration: 170
+                        easing.type: Easing.OutCubic
+                    }
+
+                    Column {
+                        id: pageColumn
+
+                        // Leaves a gutter for the scrollbar.
+                        width: articleScroll.width - 14
+                        spacing: 0
+
+                        // Lead image, shown once it has loaded, with rounded corners.
+                        Item {
+                            id: hero
+
+                            readonly property bool wanted: FeedData.readerImages && FeedData.article.image !== ""
+                            width: parent.width
+                            height: heroImage.status === Image.Ready ? Math.round(width * 0.52) + 14 : 0
+                            visible: height > 0
+                            opacity: heroImage.status === Image.Ready ? 1 : 0
+
+                            Behavior on opacity { NumberAnimation { duration: 260 } }
+
+                            Image {
+                                id: heroImage
+                                width: parent.width
+                                height: Math.round(parent.width * 0.52)
+                                visible: false
+                                source: hero.wanted ? FeedData.article.image : ""
+                                fillMode: Image.PreserveAspectCrop
+                                sourceSize.width: 900
+                                asynchronous: true
+                                smooth: true
+                                mipmap: true
+                            }
+
+                            Item {
+                                id: heroMask
+                                width: heroImage.width
+                                height: heroImage.height
+                                visible: false
+                                layer.enabled: true
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: 14
+                                }
+                            }
+
+                            MultiEffect {
+                                width: heroImage.width
+                                height: heroImage.height
+                                source: heroImage
+                                maskEnabled: true
+                                maskSource: heroMask
+                                maskThresholdMin: 0.5
+                                maskSpreadAtMin: 1.0
+                            }
+
+                            Rectangle {
+                                width: heroImage.width
+                                height: heroImage.height
+                                radius: 14
+                                color: "transparent"
+                                border.width: 1
+                                border.color: Theme.border
+                            }
                         }
+
+                        // Byline: date and reading time (the source is in the top bar).
+                        Flow {
+                            id: byline
+
+                            readonly property bool rtl: card.articleRtl
+                            width: parent.width
+                            spacing: 7
+                            layoutDirection: rtl ? Qt.RightToLeft : Qt.LeftToRight
+
+                            Text {
+                                id: dateText
+                                text: card.articleDate
+                                color: Theme.textMuted
+                                font.family: byline.rtl ? Theme.persianFont : Theme.font
+                                font.pixelSize: 10 * Theme.fontScale
+                            }
+
+                            Text {
+                                text: "\u00B7"
+                                visible: dateText.text !== "" && minutesText.text !== ""
+                                color: Theme.textMuted
+                                font.family: Theme.font
+                                font.pixelSize: 10 * Theme.fontScale
+                            }
+
+                            Text {
+                                id: minutesText
+                                text: card.articleReadTime
+                                color: Theme.textMuted
+                                font.family: byline.rtl ? Theme.persianFont : Theme.font
+                                font.pixelSize: 10 * Theme.fontScale
+                            }
+                        }
+
+                        Item { width: 1; height: 8 }
 
                         Text {
+                            id: articleTitle
+
                             width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
+                            text: card.articleHeadline
                             wrapMode: Text.Wrap
-                            text: FeedData.articleError
-                            color: Theme.textMuted
-                            font.family: Theme.font
-                            font.pixelSize: 11 * Theme.fontScale
+                            maximumLineCount: -1
+                            elide: Text.ElideNone
+                            horizontalAlignment: card.articleRtl ? Text.AlignRight : Text.AlignLeft
+                            color: Theme.text
+                            font.family: Feeds.needsPersianFont(text) ? Theme.persianFont : Theme.font
+                            font.pixelSize: Math.round(articleReader.bodySize * (Feeds.needsPersianFont(text) ? 1.12 : 1.1))
+                            font.weight: Font.DemiBold
+                            lineHeight: Feeds.needsPersianFont(text) ? 1.6 : 1.28
+                            lineHeightMode: Text.ProportionalHeight
                         }
 
-                        Button {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            implicitHeight: 32
-                            kind: "tonal"
-                            label: "Open original article"
-                            icon: "globe"
-                            enabled: !!card.articlePost && !!card.articlePost.link
-                            onClicked: FeedData.openExternal(card.articlePost)
+                        Item {
+                            width: parent.width
+                            height: 3 + 20
+
+                            Rectangle {
+                                x: card.articleRtl ? parent.width - width : 0
+                                y: 12
+                                width: 38
+                                height: 3
+                                radius: 1.5
+                                color: Theme.accent
+                            }
                         }
+
+                        // The article, one block at a time.
+                        Repeater {
+                            model: card.articleBlocks
+
+                            delegate: Item {
+                                id: blk
+
+                                required property var modelData
+                                required property int index
+
+                                readonly property string kind: modelData.type || "p"
+                                readonly property string blockText: modelData.text || ""
+                                readonly property bool isHead: kind === "heading"
+                                readonly property bool isQuote: kind === "quote"
+                                readonly property bool isList: kind === "li"
+                                readonly property bool isCode: kind === "pre"
+                                readonly property bool rtl: !isCode && Feeds.isRtl(blockText)
+                                readonly property bool fa: Feeds.needsPersianFont(blockText)
+                                // Persian glyphs sit small in their line box, so
+                                // they get a little more size and much more leading.
+                                readonly property real base: articleReader.bodySize * (fa ? 1.07 : 1)
+                                readonly property real mt: isHead ? (index === 0 ? 0 : 14) : (isQuote || isCode ? 4 : 0)
+                                readonly property real mb: isHead ? 6 : isList ? 7 : (isQuote || isCode ? 14 : (fa ? 15 : 12))
+                                readonly property real innerV: isQuote ? 10 : isCode ? 9 : 0
+                                readonly property real padStart: isQuote ? 18 : isList ? 20 : isCode ? 12 : 0
+                                readonly property real padEnd: isQuote ? 12 : isCode ? 12 : 0
+
+                                width: pageColumn.width
+                                height: mt + innerV * 2 + txt.height + mb
+
+                                // Quote and code backgrounds.
+                                Loader {
+                                    active: blk.isQuote || blk.isCode
+                                    sourceComponent: Rectangle {
+                                        x: 0
+                                        y: blk.mt
+                                        width: blk.width
+                                        height: txt.height + blk.innerV * 2
+                                        radius: 10
+                                        color: blk.isCode ? "#33000000" : Theme.surface
+                                        border.width: blk.isCode ? 1 : 0
+                                        border.color: Theme.border
+
+                                        Rectangle {
+                                            visible: blk.isQuote
+                                            x: blk.rtl ? parent.width - width - 6 : 6
+                                            y: 8
+                                            width: 3
+                                            height: parent.height - 16
+                                            radius: 1.5
+                                            color: Theme.accent
+                                            opacity: 0.8
+                                        }
+                                    }
+                                }
+
+                                // List bullet.
+                                Loader {
+                                    active: blk.isList
+                                    sourceComponent: Rectangle {
+                                        x: blk.rtl ? blk.width - 12 : 6
+                                        y: txt.y + txt.font.pixelSize * txt.lineHeight * 0.6 - 2.5
+                                        width: 5
+                                        height: 5
+                                        radius: 2.5
+                                        color: Theme.accent
+                                    }
+                                }
+
+                                Text {
+                                    id: txt
+
+                                    x: blk.rtl ? blk.padEnd : blk.padStart
+                                    y: blk.mt + blk.innerV
+                                    width: blk.width - blk.padStart - blk.padEnd
+                                    text: blk.blockText
+                                    textFormat: Text.PlainText
+                                    wrapMode: blk.isCode ? Text.WrapAnywhere : Text.WordWrap
+                                    horizontalAlignment: blk.rtl ? Text.AlignRight : Text.AlignLeft
+                                    color: blk.isQuote ? Theme.textMuted : Theme.text
+                                    font.family: blk.isCode ? "monospace"
+                                        : blk.fa ? Theme.persianFont : Theme.font
+                                    font.pixelSize: Math.round(blk.isHead
+                                            ? blk.base * (modelData.level === 1 ? 1.12 : modelData.level === 2 ? 1.06 : 1.0)
+                                        : blk.isCode ? blk.base * 0.86
+                                        : blk.base)
+                                    font.weight: blk.isHead ? Font.Bold : Font.Normal
+                                    font.italic: blk.isQuote && !blk.fa
+                                    lineHeight: blk.isHead ? (blk.fa ? 1.55 : 1.3)
+                                        : blk.isCode ? 1.35
+                                        : blk.fa ? 1.9 : 1.55
+                                    lineHeightMode: Text.ProportionalHeight
+                                }
+                            }
+                        }
+
+                        // Footer: where it came from, and a way out to the page.
+                        Item { width: 1; height: 10; visible: card.articleBlocks.length > 0 }
+
+                        Rectangle {
+                            visible: card.articleBlocks.length > 0
+                            width: parent.width
+                            height: 1
+                            color: Theme.border
+                        }
+
+                        Item { width: 1; height: 14 }
+
+                        Column {
+                            visible: card.articleBlocks.length > 0
+                            width: parent.width
+                            spacing: 10
+
+                            Text {
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideMiddle
+                                visible: text !== ""
+                                text: FeedData.article.author
+                                color: Theme.textMuted
+                                font.family: Feeds.needsPersianFont(text) ? Theme.persianFont : Theme.font
+                                font.pixelSize: 10 * Theme.fontScale
+                            }
+
+                            Button {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                implicitHeight: 32
+                                kind: "tonal"
+                                label: "Open original"
+                                icon: "globe"
+                                enabled: !!card.articlePost && !!card.articlePost.link
+                                onClicked: FeedData.openExternal(card.articlePost)
+                            }
+                        }
+                    }
+                }
+
+                // Fades the text out at the bottom edge.
+                Rectangle {
+                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                    height: 26
+                    visible: articleScroll.visible && articleReader.progress < 0.995
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: Theme.alpha(Theme.bg, 0) }
+                        GradientStop { position: 1; color: Theme.bg }
+                    }
+                }
+
+                SchedulerScrollBar {
+                    flickable: articleScroll
+                    visible: needed && articleScroll.visible
+                    anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+                    topMargin: 2
+                    bottomMargin: 2
+                }
+
+                // Back to the top, once well down the page.
+                Rectangle {
+                    id: toTop
+
+                    anchors { right: parent.right; rightMargin: 14; bottom: parent.bottom; bottomMargin: 12 }
+                    width: 34
+                    height: 34
+                    radius: 17
+                    color: "#2C2C2E"
+                    border.width: 1
+                    border.color: Theme.border
+                    opacity: articleScroll.visible && articleScroll.contentY > 420 ? 1 : 0
+                    visible: opacity > 0.01
+
+                    Behavior on opacity { NumberAnimation { duration: 160 } }
+
+                    IconButton {
+                        anchors.centerIn: parent
+                        size: 34
+                        iconSize: 15
+                        icon: "chevronup"
+                        onClicked: card.scrollArticleTo(0)
+                    }
+                }
+
+                // ---- loading: a skeleton of the page to come ----
+                Column {
+                    id: skeleton
+
+                    anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 6 }
+                    spacing: 11
+                    visible: FeedData.articleLoading
+
+                    Rectangle { width: parent.width; height: Math.round(parent.width * 0.36); radius: 14; color: Theme.surfaceHover; opacity: articleReader.pulse }
+                    Rectangle { width: parent.width * 0.32; height: 8; radius: 4; color: Theme.surfaceHover; opacity: articleReader.pulse }
+                    Rectangle { width: parent.width * 0.92; height: 18; radius: 6; color: Theme.surfaceHover; opacity: articleReader.pulse }
+                    Rectangle { width: parent.width * 0.64; height: 18; radius: 6; color: Theme.surfaceHover; opacity: articleReader.pulse }
+                    Item { width: 1; height: 4 }
+                    Repeater {
+                        model: [1, 0.97, 0.99, 0.9, 1, 0.55]
+
+                        delegate: Rectangle {
+                            required property real modelData
+                            width: skeleton.width * modelData
+                            height: 9
+                            radius: 4.5
+                            color: Theme.surfaceHover
+                            opacity: articleReader.pulse
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        topPadding: 6
+                        horizontalAlignment: Text.AlignHCenter
+                        text: FeedData.useLightpanda ? "Rendering the page with Lightpanda"
+                            : "Extracting readable text from the source"
+                        color: Theme.textMuted
+                        font.family: Theme.font
+                        font.pixelSize: 10 * Theme.fontScale
+                    }
+                }
+
+                // ---- could not load ----
+                Column {
+                    anchors.centerIn: parent
+                    width: parent.width - 32
+                    spacing: 12
+                    visible: !FeedData.articleLoading && FeedData.articleError !== ""
+
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 52
+                        height: 52
+                        radius: 18
+                        color: Theme.surface
+
+                        Icon {
+                            anchors.centerIn: parent
+                            name: "globe"
+                            size: 24
+                            strokeWidth: 1.8
+                            color: Theme.textMuted
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        text: FeedData.articleError
+                        color: Theme.textMuted
+                        font.family: Theme.font
+                        font.pixelSize: 11 * Theme.fontScale
+                    }
+
+                    Button {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        implicitHeight: 32
+                        kind: "tonal"
+                        label: "Open original article"
+                        icon: "globe"
+                        enabled: !!card.articlePost && !!card.articlePost.link
+                        onClicked: FeedData.openExternal(card.articlePost)
                     }
                 }
             }

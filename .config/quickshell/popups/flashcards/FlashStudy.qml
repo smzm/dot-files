@@ -844,17 +844,7 @@ Item {
                     }
                 }
 
-                // Soft edges when a long card scrolls.
-                Rectangle {
-                    anchors { left: parent.left; right: parent.right; top: parent.top; topMargin: 42 }
-                    height: 18
-                    opacity: scroller.contentY > 2 ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: 160 } }
-                    gradient: Gradient {
-                        GradientStop { position: 0; color: "#292930" }
-                        GradientStop { position: 1; color: "#00292930" }
-                    }
-                }
+                // Soft edge when the end of a long card scrolls.
                 Rectangle {
                     anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
                     height: 26

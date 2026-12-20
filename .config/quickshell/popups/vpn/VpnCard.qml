@@ -517,7 +517,7 @@ Rectangle {
             }
             Rectangle {
                 anchors.fill: parent
-                radius: parent.radius
+                radius: 11
                 opacity: bar.ready ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: 220 } }
                 gradient: Gradient {
@@ -1504,7 +1504,7 @@ Rectangle {
                         text: card.proxyKind === "https"
                             ? "TLS certificate verification is on. CONNECT carries TCP only; UDP is blocked, never sent direct.\nSystem-wide by default; split and app bypass rules still apply."
                             : "SOCKS5 has no TLS (logins are plaintext). UDP needs server support and a relay on the same IP.\nSystem-wide by default; split and app bypass rules still apply."
-                        color: Theme.subtext
+                        color: Theme.textMuted
                         font.pixelSize: 9 * Theme.fontScale
                         wrapMode: Text.WordWrap
                     }

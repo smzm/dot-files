@@ -161,8 +161,10 @@ PACKAGES=(
     "2|xdg-desktop-portal|pacman|Desktop integration portal framework||"
     "2|xdg-desktop-portal-hyprland|pacman|XDG desktop portal backend for Hyprland||"
     "2|xdg-desktop-portal-gtk|pacman|GTK XDG desktop portal backend||"
+    "2|xdg-utils|pacman|Desktop integration utilities (xdg-open)||"
     "2|dex|pacman|Program to generate and execute DesktopEntry files of type Application||"
 
+    "2|polkit|pacman|Authorization for the VPN firewall helper||"
     "2|hyprpolkitagent|pacman|Polkit authentication agent for Hyprland||"
     "2|hyprpicker|pacman|Color picker for Hyprland and Wayland||"
     "2|hyprsunset|An application to enable a blue-light filter on Hyprland||"
@@ -174,7 +176,9 @@ PACKAGES=(
     "2|qt5-wayland|pacman|Wayland platform plugin for Qt5||"
     "2|qt6-wayland|pacman|Wayland platform plugin for Qt6||"
     "2|qt6ct|pacman|Qt6 configuration utility||"
-
+    "2|qt6-multimedia|pacman|Classes for audio, video, radio and camera functionality||"
+    "2|qt6-multimedia-ffmpeg|pacman|FFmpeg backend for Qt6 Multimedia (video player)||"
+    "2|qt6-svg|pacman|SVG support for Qt6 (flags and icons)||"
 
     # ═════════════════════════════════════════════════════════════
     # Desktop Essentials
@@ -223,23 +227,30 @@ PACKAGES=(
     # quickshell
     # Section 4
     # ═════════════════════════════════════════════════════════════
-    "4|quickshell|pacman|Flexible toolkit for making desktop shells with QtQuick||"
+    "4|quickshell|pacman|Flexible toolkit for making desktop shells with QtQuick|config:.config/quickshell=>~/.config/quickshell|"
 
-    "4|qt6-multimedia|pacman|Classes for audio, video, radio and camera functionality||"
+
+    "4|libnotify|pacman|notify-send||"
     "4|inotify-tools|pacman|Filesystem event monitoring utilities||"
     "4|python-mutagen|pacman|An audio metadata tag reader and writer (python library)||"
     "4|python-setuptools|pacman|Python package build and installation utilities||"
     "4|playerctl|pacman|Command-line MPRIS media player controller|config:.config/systemd/user/playerctl.service=>~/.config/systemd/user/playerctl.service|command:systemctl --user daemon-reload && systemctl --user enable --now playerctl.service"
     "4|brightnessctl|pacman|Backlight and brightness control utility||"
     "4|geoip|pacman|GeoIP database and lookup utilities||"
+    "4|nftables|pacman|Firewall backend for the VPN kill switch||"
 
     "4|atomicparsley|pacman|Command line program for reading, parsing and setting metadata in MPEG-4 files||"
 
+    "4|hicolor-icon-theme|pacman|Fallback icon theme for tray and dock||"
     "4|curl|pacman|Command-line HTTP and data transfer utility||"
     "4|awk|pacman|Text processing language and utility||"
     "4|coreutils|pacman|Core GNU command-line utilities||"
     "4|jq|pacman|Command-line JSON processor||"
     "4|bc|pacman|Arbitrary precision calculator||"
+    "4|sing-box|pacman|Proxy engine for VPN proxy profiles||"
+    "4|zenity|pacman|File chooser dialogs||"
+    "4|gnupg|pacman|GNU Privacy Guard (password manager card)||"
+    "4|pass|pacman|Standard Unix password manager (creates the store with pass init)||"
 
     # ═════════════════════════════════════════════════════════════
     # Fonts
@@ -256,6 +267,7 @@ PACKAGES=(
     "5|otf-font-awesome|pacman|Font Awesome WOFF2 icon font||"
     "5|inter-font|pacman|Inter UI font||"
     "5|fontconfig|None|Font aliases and settings|config:.config/fontconfig=>~/.config/fontconfig|command:fc-cache -f"
+    "5|ttf-vazirmatn|pacman|Persian font used by the bar||"
 
 
     # ═════════════════════════════════════════════════════════════
@@ -377,6 +389,7 @@ PACKAGES=(
     "9|file-roller|pacman|Archive manager||"
 
     "9|zen-browser-bin|aur|Privacy-focused Firefox-based web browser||"
+    "9|lightpanda-bin|aur|Headless browser for rendering feed articles||"
 
     "9|telegram-desktop|pacman|Telegram desktop client||"
     "9|gnome-calculator|pacman|GNOME calculator application||"

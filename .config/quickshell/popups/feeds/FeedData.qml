@@ -31,7 +31,8 @@ Singleton {
     property string articlePostId: ""
     property string articleError: ""
     property bool articleLoading: false
-    property var article: ({ title: "", url: "", content: "" })
+    // `engine` is "lightpanda" or "direct"; `note` says why Lightpanda was skipped.
+    property var article: emptyArticle()
     property string pendingArticleId: ""
     property string articleRequestId: ""
 
@@ -53,6 +54,12 @@ Singleton {
     readonly property bool iconFollowsText: settings.iconFollowsText !== false
     // Posts scrolled past in the list are marked read.
     readonly property bool markOnScroll: settings.markOnScroll === true
+    // Render articles with Lightpanda (when it is installed).
+    readonly property bool useLightpanda: settings.useLightpanda !== false
+    // Reader text size step (0 to 4) and whether the lead image is shown.
+    readonly property int readerSize: settings.readerSize !== undefined
+        ? Math.max(0, Math.min(4, settings.readerSize)) : 2
+    readonly property bool readerImages: settings.readerImages !== false
 
     // ---- derived ----
     readonly property var feedMap: {
@@ -158,11 +165,18 @@ Singleton {
         enqueue(["read-all", target])
     }
 
+    function emptyArticle(title, url) {
+        return {
+            title: title || "", url: url || "", content: "", engine: "", note: "",
+            blocks: [], image: "", author: "", site: "", minutes: 0
+        }
+    }
+
     function open(post) {
         articlePostId = post.id
         articleError = ""
         articleLoading = true
-        article = ({ title: post.title || "Article", url: post.link || "", content: "" })
+        article = emptyArticle(post.title || "Article", post.link || "")
         if (!post.link) {
             pendingArticleId = ""
             articleLoading = false
@@ -203,7 +217,15 @@ Singleton {
         article = {
             title: data.title || article.title,
             url: data.url || article.url,
-            content: data.content || ""
+            content: data.content || "",
+            engine: data.engine || "",
+            note: data.note || "",
+            blocks: Array.isArray(data.blocks) && data.blocks.length > 0
+                ? data.blocks : Feeds.paragraphs(data.content),
+            image: data.image || "",
+            author: data.author || "",
+            site: data.site || "",
+            minutes: data.minutes || 0
         }
     }
 
