@@ -267,7 +267,6 @@ PACKAGES=(
     "5|otf-font-awesome|pacman|Font Awesome WOFF2 icon font||"
     "5|inter-font|pacman|Inter UI font||"
     "5|fontconfig|None|Font aliases and settings|config:.config/fontconfig=>~/.config/fontconfig|command:fc-cache -f"
-    "5|ttf-vazirmatn|pacman|Persian font used by the bar||"
 
 
     # ═════════════════════════════════════════════════════════════
