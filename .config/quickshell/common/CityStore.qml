@@ -137,10 +137,15 @@ Singleton {
             systemZoneProcess.running = true
     }
 
+    UserFile {
+        id: userFile
+        name: "cities.json"
+    }
+
     FileView {
         id: file
 
-        path: Quickshell.shellPath("cities.json")
+        path: userFile.path
 
         // Write the adapter back whenever a city or timezone is changed.
         onAdapterUpdated: writeAdapter()

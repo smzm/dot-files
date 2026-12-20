@@ -190,7 +190,6 @@ mount /dev/nvme0n1p1 /mnt/windows-efi
 └── windows-efi
     └── (Windows EFI)
 ```
-- In grub installation procedure don't forget about enabling `os-probe` and use `--efi-directory=/boot` in grub installation command.
  
 
 Check mounting points whether they were created successfully:
@@ -414,6 +413,7 @@ if you don't want to add other os to the grub, just mount boot partition and ins
 ```
 grub-install --target=x86_64-efi --bootloader-id=GRUB --efi-directory=/boot/efi --recheck --removable
 ```
+- In dual boot (windows+arch) installation procedure don't forget about enabling `os-probe` and use `--efi-directory=/boot` in above command.
 
 - Then run command below to install grub.
 

@@ -14,6 +14,7 @@
 //   caret  caret offset inside src, or -1 when the block is only displayed
 //   pal    { text, muted, accent, bg, codeBg, markBg } as "#rrggbb" strings
 //   opts   { links: true }        wrap [text](url) in a real link
+//          { scale: 1.2 }          enlarge headings along with the body text
 //          { dropTrailing: true } leave out the empty last line that follows
 //                                 a final newline (display only)
 
@@ -283,7 +284,7 @@ function toHtml(src, caret, pal, opts) {
         m = /^(#{1,6})([ \t]+)(.*)$/.exec(line)
         if (m) {
             var level = m[1].length
-            var hs = { b: true, size: HEADING_SIZES[level - 1] }
+            var hs = { b: true, size: Math.round(HEADING_SIZES[level - 1] * (opts.scale || 1)) }
             var mlen = m[1].length + m[2].length
             var shown = onLine
             var mk = shown

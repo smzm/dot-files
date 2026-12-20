@@ -182,7 +182,7 @@ TestCase {
         compare(SchedulerData.calls.length, 0)
     }
 
-    function test_cross_needs_two_clicks_and_confirms_once() {
+    function test_trash_needs_two_clicks_and_confirms_once() {
         var card = makeCard()
         var page = openProject(card, "p1")
         var t = taskCard(page, "t0")
@@ -216,7 +216,7 @@ TestCase {
         compare(m.opacity, 1)
     }
 
-    function test_menu_remove_arms_the_cross_and_keeps_it_for_the_countdown() {
+    function test_menu_remove_arms_the_trash_and_keeps_it_for_the_countdown() {
         var card = makeCard()
         var page = openProject(card, "p1")
         var t = taskCard(page, "t0")
@@ -266,6 +266,67 @@ TestCase {
         compare(SchedulerData.calls.length, count)
     }
 
+    function test_new_project_can_use_a_custom_palette_colour() {
+        var card = makeCard()
+        card.openNewProject()
+        settle(card)
+        var page = find(card, function (o) { return o.selectedColor !== undefined && o.submit !== undefined })
+        verify(page)
+        var picker = find(page, function (o) { return o.setColor !== undefined && o.applyColor !== undefined })
+        verify(picker)
+        compare(picker.value, "#5e6ad2")
+        compare(page.selectedColor, "#5e6ad2")
+        verify(!picker.expanded)
+        clickText(page, "Custom")
+        verify(picker.expanded, "the custom colour controls open from the palette")
+        var hex = find(picker, function (o) { return o.maximumLength === 7 && o.text !== undefined })
+        verify(hex)
+        hex.text = "#FF8800"
+        picker.commitHex()
+        compare(picker.value, "#ff8800")
+        compare(page.selectedColor, "#ff8800")
+        verify(picker.custom, "a colour of one's own is not one of the presets")
+        var name = find(page, function (o) { return o.maximumLength === 120 && o.text !== undefined })
+        verify(name)
+        name.text = "Palette project"
+        clickText(page, "Create project")
+        compare(lastCall().name, "createProject")
+        compare(lastCall().args, ["Palette project", "", "#ff8800"])
+    }
+
+    function test_project_update_sheet_can_change_the_colour() {
+        var card = makeCard()
+        card.openProjects()
+        settle(card)
+        var list = find(card, function (o) { return o.openProjectMenu !== undefined })
+        var menu = menuOf(card)
+        var pc = find(list, function (o) { return o.proj !== undefined && o.proj && o.proj.id === "p1" && o.armRemove !== undefined })
+        mouseClick(pc, 150, 30, Qt.RightButton)
+        tryVerify(function () { return menu.opened })
+        menu.close(); menu.triggered("update")
+        var sheet = sheetOf(list)
+        verify(sheet.opened)
+        var picker = find(sheet, function (o) { return o.setColor !== undefined && o.applyColor !== undefined })
+        verify(picker)
+        verify(sheet.hasColor)
+        compare(picker.value, "#5e6ad2")
+        var panel = find(sheet, function (o) { return o.objectName === "editSheetPanel" })
+        verify(panel)
+        var foldedHeight = panel.height
+        clickText(sheet, "Custom")
+        verify(picker.expanded)
+        tryVerify(function () { return panel.height > foldedHeight }, 1000) // the sheet makes room for the picker
+        var hex = find(picker, function (o) { return o.maximumLength === 7 && o.text !== undefined })
+        hex.text = "#12ab34"
+        picker.commitHex()
+        compare(picker.value, "#12ab34")
+        compare(sheet.itemColor, "#12ab34")
+        clickText(sheet, "Save")
+        compare(lastCall().name, "updateItem")
+        compare(lastCall().args, ["project", "p1", "Alpha", "first", 60, "#12ab34"])
+        verify(!sheet.opened)
+    }
+
     function test_update_sheet_shows_failure_and_stays_open() {
         var card = makeCard()
         var page = openProject(card, "p1")
@@ -292,7 +353,7 @@ TestCase {
         verify(!page.selecting)
     }
 
-    function test_projects_list_menu_cross_and_edit() {
+    function test_projects_list_menu_trash_and_edit() {
         var card = makeCard()
         card.openProjects()
         settle(card)
@@ -870,5 +931,313 @@ TestCase {
         SchedulerData.dayBox = ({})
         tryVerify(function () { return Math.abs(p.sheet.height - 312) < 1 }, 2000)
         p.box.close()
+    }
+
+    // ------------------------------------------------------------------
+    // Add to timeline: projects first, then one layer deeper at a time.
+
+    function timelinePicker(card) {
+        return find(card, function (o) { return o.openAt !== undefined && o.openForBlock !== undefined })
+    }
+
+    function test_add_to_timeline_opens_on_projects_without_kind_tabs() {
+        var card = makeCard()
+        var picker = timelinePicker(card)
+        verify(picker)
+        picker.openAt(540, 30)
+        tryVerify(function () { return picker.opened })
+        compare(picker.mode, "add")
+        compare(picker.path.length, 0)
+        compare(picker.entries.length, 2)
+        compare(picker.entries.map(function (e) { return e.kind }), ["project", "project"])
+        compare(picker.entries.map(function (e) { return e.name }), ["Alpha", "Cold"])
+        // No Tasks / Modules / Projects switch at the top of the sheet.
+        compare(all(picker, function (o) { return o.text === "Tasks" || o.text === "Modules" }).length, 0)
+        compare(picker.locationText, "Projects")
+        compare(all(picker, function (o) { return o.objectName === "pickerDrill" && o.visible }).length, 2)
+        picker.close()
+    }
+
+    function test_add_to_timeline_drills_into_a_project_then_a_module() {
+        var card = makeCard()
+        var picker = timelinePicker(card)
+        picker.openAt(540, 30)
+        wait(320)
+        // Clicking the ">" icon on the Alpha row opens that project only.
+        var drills = all(picker, function (o) { return o.objectName === "pickerDrill" && o.visible })
+        compare(drills.length, 2)
+        var area = find(drills[0], function (o) { return o.clicked !== undefined })
+        verify(area)
+        mouseClick(area, area.width / 2, area.height / 2)
+        compare(picker.path.length, 1)
+        compare(picker.path[0].id, "p1")
+        compare(picker.locationText, "Alpha")
+        compare(picker.entries.map(function (e) { return e.kind }), ["task", "task", "module"])
+        compare(picker.entries.map(function (e) { return e.ref }).sort(), ["m1", "t0", "t00"])
+        // One layer deeper into the module: only its sub-module and task.
+        picker.enter(picker.entries.filter(function (e) { return e.ref === "m1" })[0])
+        compare(picker.path.length, 2)
+        compare(picker.locationText, "Alpha  \u203a  Mod")
+        compare(picker.entries.map(function (e) { return e.ref }), ["m2", "t1"])
+        // Choosing the sub-module schedules just that module at the picked time.
+        picker.choose(picker.entries[0])
+        compare(lastCall().name, "scheduleItem")
+        compare(lastCall().args, [day(0), "module", "m2", 540, 60])
+        verify(!picker.opened)
+
+        // Back from a module to its project, and from there to the projects.
+        picker.openAt(570, 30)
+        picker.enter(picker.entries[0])
+        picker.enter(picker.entries.filter(function (e) { return e.ref === "m1" })[0])
+        compare(picker.path.length, 2)
+        var back = find(picker, function (o) { return o.objectName === "pickerBack" })
+        compare(back.visible, true)
+        var backArea = find(back, function (o) { return o.clicked !== undefined })
+        mouseClick(backArea, backArea.width / 2, backArea.height / 2)
+        compare(picker.path.length, 1)
+        picker.goBack(0)
+        compare(picker.path.length, 0)
+        compare(picker.entries.length, 2)
+        picker.close()
+    }
+
+    function test_add_to_timeline_schedules_a_project_or_task_from_the_current_level() {
+        var card = makeCard()
+        var picker = timelinePicker(card)
+        picker.openAt(600, 30)
+        picker.choose(picker.entries[0])
+        compare(lastCall().args, [day(0), "project", "p1", 600, 60])
+        verify(!picker.opened)
+
+        picker.openAt(600, 30)
+        picker.enter(picker.entries[0])
+        var task = picker.entries.filter(function (e) { return e.ref === "t0" })[0]
+        picker.choose(task)
+        compare(lastCall().args, [day(0), "task", "t0", 600, 60])
+        verify(!picker.opened)
+    }
+
+    function test_a_task_row_at_the_end_layer_has_a_back_button() {
+        var card = makeCard()
+        var picker = timelinePicker(card)
+        picker.openAt(540, 30)
+        wait(320)
+        compare(all(picker, function (o) { return o.objectName === "pickerBackRow" && o.visible }).length, 0)
+        picker.enter(picker.entries[0])
+        picker.enter(picker.entries.filter(function (e) { return e.ref === "m1" })[0])
+        compare(picker.path.map(function (x) { return x.id }), ["p1", "m1"])
+        // The sub-module row has ">" (go deeper); the task row has "<" (go back).
+        var drills = all(picker, function (o) { return o.objectName === "pickerDrill" && o.visible })
+        var backs = all(picker, function (o) { return o.objectName === "pickerBackRow" && o.visible })
+        compare(drills.length, 1)
+        compare(backs.length, 1)
+        var area = find(backs[0], function (o) { return o.clicked !== undefined })
+        verify(area)
+        mouseClick(area, area.width / 2, area.height / 2)
+        compare(picker.path.map(function (x) { return x.id }), ["p1"])
+        compare(picker.entries.map(function (e) { return e.ref }).sort(), ["m1", "t0", "t00"])
+        picker.close()
+    }
+
+    function test_ctrl_z_undoes_the_last_change_but_not_text_editing() {
+        var card = makeCard()
+        var page = openProject(card, "p1")
+        card.forceActiveFocus()
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        tryVerify(function () { return lastCall() && lastCall().name === "undo" })
+        compare(lastCall().args, [])
+        compare(SchedulerData.notice, "Undone")
+
+        // A focused field keeps its own Ctrl+Z for undoing typing.
+        var count = SchedulerData.calls.length
+        var menu = menuOf(card)
+        mouseClick(taskCard(page, "t0"), 120, 30, Qt.RightButton)
+        tryVerify(function () { return menu.opened })
+        menu.close(); menu.triggered("update")
+        var sheet = sheetOf(page)
+        verify(sheet.opened)
+        var name = find(sheet, function (o) { return o.maximumLength === 160 && o.text !== undefined })
+        name.forceActiveFocus()
+        tryVerify(function () { return name.activeFocus && card.inputFocused }, 1000)
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(SchedulerData.calls.length, count)
+    }
+
+    function test_grip_can_reorder_tasks_and_modules() {
+        var card = makeCard()
+        var page = openProject(card, "p1")
+        var t0 = taskCard(page, "t0")
+        var t00 = taskCard(page, "t00")
+        var m1 = moduleCard(page, "m1")
+        var mg = find(m1, function (o) { return o.objectName === "rowGrip" })
+        var tg = find(t0, function (o) { return o.objectName === "rowGrip" })
+        verify(mg && tg, "module and task rows have a grip")
+        // No grip, and no drag, until the item is selected.
+        verify(!tg.visible)
+        page.beginDrag("task", "t0", "Top task", t0.y + 5, 400)
+        verify(!page.dragging)
+        page.enterSelection("task", "t0")
+        tryVerify(function () { return tg.visible }, 1000)
+
+        // Combined child order on this page: m1 = 0, t0 = 1, t00 = 2.
+        compare(page.itemIndex("module", "m1"), 0)
+        compare(page.itemIndex("task", "t0"), 1)
+        compare(page.itemIndex("task", "t00"), 2)
+        compare(page.dropIndexAtY(t0.y + t0.height + 5), 2)
+
+        page.enterSelection("task", "t0")
+        page.beginDrag("task", "t0", "Top task",
+                       t00.y + t00.height + 5, 400)
+        verify(page.dragging)
+        compare(page.dropIndex, 3)
+        page.commitDrag()
+        verify(!page.dragging)
+        compare(lastCall().name, "moveItem")
+        compare(lastCall().args, ["task", "t0", "project", "p1", 3])
+
+        // A module can only land among the modules: dragging it past the tasks
+        // clamps to the end of the module section. A task above the modules
+        // clamps to the first task slot.
+        compare(page.dropIndexAtY(m1.y + 5, "task"), 1)
+        page.enterSelection("module", "m1")
+        page.beginDrag("module", "m1", "Mod",
+                       t00.y + t00.height + 5, 500)
+        compare(page.dropIndex, 1)
+        // It is the only module, so that is where it already is.
+        var count = SchedulerData.calls.length
+        page.commitDrag()
+        compare(SchedulerData.calls.length, count)
+
+        // Dropping back in the same place does nothing.
+        page.enterSelection("task", "t0")
+        page.beginDrag("task", "t0", "Top task", t0.y + 20, 300)
+        compare(page.dropIndex, 1)
+        page.commitDrag()
+        compare(SchedulerData.calls.length, count)
+
+        // Cancelling a held item never touches the data.
+        page.enterSelection("task", "t00")
+        page.beginDrag("task", "t00", "Second task", 10, 200)
+        verify(page.dragging)
+        page.cancelDrag()
+        verify(!page.dragging)
+        compare(SchedulerData.calls.length, count)
+
+        // Frozen projects cannot be reordered.
+        var frozen = openProject(card, "p3")
+        compare(all(taskCard(frozen, "t8"), function (o) { return o.objectName === "rowGrip" && o.visible }).length, 0)
+    }
+
+    function test_mouse_drag_by_grip_moves_the_item_to_the_pointer() {
+        var card = makeCard()
+        var page = openProject(card, "p1")
+        var t0 = taskCard(page, "t0")
+        var t00 = taskCard(page, "t00")
+        var grip = find(t0, function (o) { return o.objectName === "rowGrip" })
+        verify(grip, "the row has a grip")
+        var start = grip.mapToItem(page, grip.width / 2, grip.height / 2)
+        var below = t00.mapToItem(page, 100, t00.height / 2 + 8)
+        page.enterSelection("task", "t0")
+        // Grab the grip and move the pointer past the second task.
+        mouseMove(grip, grip.width / 2, grip.height / 2)
+        tryVerify(function () { return grip.visible }, 1000)
+        mousePress(grip, grip.width / 2, grip.height / 2, Qt.LeftButton)
+        mouseMove(grip, grip.width / 2, grip.height / 2 + 12, 10, Qt.LeftButton)
+        verify(page.dragging, "dragging started")
+        var line = find(page, function (o) { return o.objectName === "dropLine" })
+
+        mouseMove(grip, grip.width / 2 + (below.x - start.x),
+                  grip.height / 2 + (below.y - start.y), 10, Qt.LeftButton)
+        compare(page.dropIndex, 3, "the drop gap follows the pointer")
+        verify(line && line.visible, "the insertion line shows the target gap")
+        var lineAtRow = line.mapToItem(page, 0, 0)
+        var t00Bottom = t00.mapToItem(page, 0, t00.height).y
+        verify(Math.abs(lineAtRow.y - t00Bottom) < 8,
+               "drop line sits at the gap after the target row: " + lineAtRow.y + " vs " + t00Bottom)
+
+        mouseRelease(grip, grip.width / 2 + (below.x - start.x),
+                     grip.height / 2 + (below.y - start.y), Qt.LeftButton)
+        verify(!page.dragging)
+        compare(lastCall().name, "moveItem")
+        compare(lastCall().args, ["task", "t0", "project", "p1", 3])
+
+        // Dragging the second task upward lands it before the first task.
+        var g2 = find(t00, function (o) { return o.objectName === "rowGrip" })
+        var s2 = g2.mapToItem(page, g2.width / 2, g2.height / 2)
+        var above = t0.mapToItem(page, 100, t0.height / 2 - 4)
+        page.enterSelection("task", "t00")
+        mouseMove(g2, g2.width / 2, g2.height / 2)
+        tryVerify(function () { return g2.visible })
+        mousePress(g2, g2.width / 2, g2.height / 2, Qt.LeftButton)
+        mouseMove(g2, g2.width / 2 + (above.x - s2.x),
+                  g2.height / 2 + (above.y - s2.y), 10, Qt.LeftButton)
+        compare(page.dropIndex, 1)
+        mouseRelease(g2, g2.width / 2 + (above.x - s2.x),
+                     g2.height / 2 + (above.y - s2.y), Qt.LeftButton)
+        compare(lastCall().args, ["task", "t00", "project", "p1", 1])
+    }
+
+    function test_dropping_on_a_module_or_parent_chip_relocates() {
+        var card = makeCard()
+        var page = openProject(card, "p1")
+        var t0 = taskCard(page, "t0")
+        var m1 = moduleCard(page, "m1")
+
+        page.enterSelection("task", "t0")
+        page.beginDrag("task", "t0", "Top task", m1.y + m1.height / 2, 400)
+        compare(page.dropDest.id, "m1")
+        compare(page.dropIndex, -1)
+        page.commitDrag()
+        compare(lastCall().args, ["task", "t0", "module", "m1", 999999])
+
+        card.openModule("p1", "m1")
+        settle(card)
+        var inner = find(card, function (o) { return o.moduleId === "m1" && o.composerMode !== undefined })
+        compare(inner.moveTargets.length, 1)
+        var t1 = taskCard(inner, "t1")
+        inner.enterSelection("task", "t1")
+        inner.beginDrag("task", "t1", "Inner", t1.y + 5, 400)
+        wait(50)
+        var chips = find(inner, function (o) { return o.objectName === "moveOut" })
+        var at = chips.mapToItem(inner, chips.width / 2, chips.height / 2)
+        inner.moveDrag(0, at.y, at.x)
+        compare(inner.dropDest.id, "p1")
+        inner.commitDrag()
+        compare(lastCall().args, ["task", "t1", "project", "p1", 999999])
+    }
+
+    function test_dragging_near_the_bottom_scrolls_a_long_list() {
+        var many = [{ id: "p1", name: "Alpha", color: "#5e6ad2", tasks: [], modules: [] }]
+        for (var i = 0; i < 18; i++)
+            many[0].tasks.push({ id: "x" + i, name: "Task " + i, status: "todo", duration: 30 })
+        SchedulerData.reset(many)
+        var card = createTemporaryObject(cardComp, tc)
+        card.active = true
+        card.forceActiveFocus()
+        wait(50)
+        var page = openProject(card, "p1")
+        var flick = find(page, function (o) {
+            return o.flickableDirection !== undefined && o.contentHeight !== undefined })
+        verify(flick && flick.contentHeight > flick.height, "the list scrolls")
+        var first = taskCard(page, "x0")
+        var grip = find(first, function (o) { return o.objectName === "rowGrip" })
+        var start = grip.mapToItem(page, grip.width / 2, grip.height / 2)
+        var bottom = { x: start.x, y: flick.y + flick.height - 12 }
+        page.enterSelection("task", "x0")
+        mouseMove(grip, grip.width / 2, grip.height / 2)
+        tryVerify(function () { return grip.visible })
+        mousePress(grip, grip.width / 2, grip.height / 2, Qt.LeftButton)
+        mouseMove(grip, grip.width / 2, grip.height / 2 + 12, 10, Qt.LeftButton)
+        verify(page.dragging)
+        mouseMove(grip, grip.width / 2 + (bottom.x - start.x),
+                  grip.height / 2 + (bottom.y - start.y), 10, Qt.LeftButton)
+        tryVerify(function () { return flick.contentY > 5 }, 2000)
+        mouseRelease(grip, grip.width / 2 + (bottom.x - start.x),
+                     grip.height / 2 + (bottom.y - start.y), Qt.LeftButton)
+        verify(!page.dragging)
+        compare(lastCall().name, "moveItem")
+        compare(lastCall().args[0], "task")
+        compare(lastCall().args[1], "x0")
+        compare(lastCall().args[4] > 1, true)
     }
 }

@@ -32,6 +32,8 @@ TestCase {
         property var menus: []
         property var opened: []
         property var picked: null
+        property var overlay: null
+        property bool inputFocused: false
         function openMenu(src, x, y, items, handler) { menus = menus.concat([{ items: items, handler: handler }]) }
         function closeMenu() {}
         function openBlock(kind, ref) { opened = opened.concat([kind + ":" + ref]) }
@@ -48,6 +50,7 @@ TestCase {
         return out
     }
     function find(root, pred) { var r = walk(root, pred, []); return r.length ? r[0] : null }
+    function all(root, pred) { return walk(root, pred, []) }
 
     function makeTimeline(offsets) {
         SchedulerData.reset(fixture, schedFor(offsets || [0]))
@@ -642,7 +645,7 @@ TestCase {
     function bellCenter(tl, startMin, endMin) {
         var col = tl.frontCol
         var g = col.geomOf(startMin, endMin, 0, 1)
-        var r = col.bellRect(g)
+        var r = col.bellRect(g, col.blocks[0])
         return { x: r.x + r.size / 2, y: r.y + r.size / 2 }
     }
 
@@ -811,6 +814,134 @@ TestCase {
         var top = tl.flickable.contentY - tl.topPad
         var y = tl.yOf(600)
         verify(y >= top - 1 && y <= top + tl.flickable.height, "the block is in view afterwards")
+    }
+
+    // ---- name-only blocks and the ">" refinement button ----
+
+    function test_a_project_block_shows_only_its_name_and_a_drill_button() {
+        var rich = ([
+            { id: "p1", name: "Alpha", color: "#5e6ad2",
+              tasks: [ { id: "t0", name: "Write", status: "todo", duration: 60 } ],
+              modules: [
+                  { id: "m1", name: "Mod", tasks: [ { id: "t1", name: "Inner", status: "todo", duration: 45 } ],
+                    modules: [ { id: "m2", name: "Sub", tasks: [], modules: [] } ] }
+              ] }
+        ])
+        var s = {}
+        s[SchedulerUtils.keyForOffset(0)] = [{ id: "b1", kind: "project", ref: "p1", start: 600, dur: 120 }]
+        SchedulerData.reset(rich, s)
+        ctl.menus = []
+        ctl.opened = []
+        var tl = createTemporaryObject(tlComp, tc)
+        tl.controller = ctl
+        wait(150)
+        var col = tl.frontCol
+        var block = find(col, function (o) { return o.bid === "b1" && o.label !== undefined })
+        verify(block, "project block found")
+        compare(block.label, "Alpha")
+        // Only the name is drawn on the block: no time or duration line.
+        var texts = all(block, function (o) { return o.text !== undefined && o.text !== "" && o.visible })
+        compare(texts.map(function (o) { return o.text }), ["Alpha"])
+
+        var drill = find(block, function (o) { return o.objectName === "blockDrill" })
+        verify(drill && drill.visible)
+        var g = col.geomOf(600, 720, 0, 1)
+        var r = col.drillRect(g)
+        var hit = col.hitTest(r.x + r.size / 2, r.y + r.size / 2)
+        verify(hit && hit.zone === "drill", "the '>' button has its own hit zone")
+
+        var p = drill.mapToItem(col, drill.width / 2, drill.height / 2)
+        mouseClick(col, p.x, p.y, Qt.LeftButton)
+        var picker = find(tl, function (o) { return o.openAt !== undefined && o.openForBlock !== undefined })
+        verify(picker && picker.opened)
+        compare(picker.mode, "refine")
+        compare(picker.path.map(function (x) { return x.id }), ["p1"])
+        compare(picker.entries.map(function (e) { return e.ref }), ["m1", "t0"])
+        // Picking the module refines the same block without changing its time.
+        picker.choose(picker.entries.filter(function (e) { return e.ref === "m1" })[0])
+        compare(lastCall("retargetBlock").args, [SchedulerUtils.keyForOffset(0), "b1", "module", "m1"])
+        verify(!picker.opened)
+    }
+
+    function test_a_past_module_block_keeps_its_bell_alongside_the_drill_button() {
+        var rich = ([
+            { id: "p1", name: "Alpha", color: "#5e6ad2", tasks: [],
+              modules: [ { id: "m1", name: "Mod",
+                  tasks: [ { id: "t1", name: "Inner", status: "todo", duration: 45 } ],
+                  modules: [] } ] }
+        ])
+        var pastKey = SchedulerUtils.keyForOffset(-1)
+        var s = {}
+        s[pastKey] = [{ id: "b1", kind: "module", ref: "m1", start: 600, dur: 60 }]
+        SchedulerData.reset(rich, s)
+        ctl.menus = []
+        ctl.opened = []
+        var tl = createTemporaryObject(tlComp, tc)
+        tl.controller = ctl
+        tl.dayOffset = -1
+        tryCompare(tl, "sliding", false, 2000)
+        var col = tl.frontCol
+        verify(col.isPastDay)
+        var block = find(col, function (o) { return o.bid === "b1" && o.label !== undefined })
+        verify(block && block.showDrill && block.showBell, "both buttons stay on the block")
+        var g = col.geomOf(600, 660, 0, 1)
+        var dr = col.drillRect(g)
+        var br = col.bellRect(g, col.blocks[0])
+        compare(col.hitTest(dr.x + dr.size / 2, dr.y + dr.size / 2).zone, "drill")
+        compare(col.hitTest(br.x + br.size / 2, br.y + br.size / 2).zone, "bell")
+        // Bring the 10:00 block into the flickable's viewport before clicking.
+        var cy = Math.max(0, tl.topPad + tl.yOf(600) - 200)
+        var bx = br.x + br.size / 2
+        var by = br.y + br.size / 2
+        tl.flickable.contentY = cy
+        wait(50)
+        mouseClick(col, bx, by, Qt.LeftButton)
+        compare(lastCall("setBlockNotify").args[2], true)
+        compare(find(tl, function (o) { return o.openAt !== undefined && o.openForBlock !== undefined && o.opened }), null)
+    }
+
+    function test_a_task_block_shows_a_back_chevron_to_change_its_item() {
+        var rich = ([
+            { id: "p1", name: "Alpha", color: "#5e6ad2",
+              tasks: [ { id: "t0", name: "Write", status: "todo", duration: 60 } ],
+              modules: [ { id: "m1", name: "Mod",
+                  tasks: [ { id: "t1", name: "Inner", status: "todo", duration: 45 },
+                           { id: "t2", name: "Other", status: "todo", duration: 45 } ],
+                  modules: [] } ] }
+        ])
+        var s = {}
+        s[SchedulerUtils.keyForOffset(0)] = [{ id: "b1", kind: "task", ref: "t1", start: 600, dur: 45 }]
+        SchedulerData.reset(rich, s)
+        ctl.menus = []
+        ctl.opened = []
+        var tl = createTemporaryObject(tlComp, tc)
+        tl.controller = ctl
+        wait(150)
+        var col = tl.frontCol
+        var block = find(col, function (o) { return o.bid === "b1" && o.label !== undefined })
+        verify(block)
+        // At the last layer the ">" disappears and "<" steps back up.
+        compare(find(block, function (o) { return o.objectName === "blockDrill" }), null)
+        var back = find(block, function (o) { return o.objectName === "blockBack" })
+        verify(back && back.visible)
+        var g = col.geomOf(600, 645, 0, 1)
+        var r = col.drillRect(g)
+        compare(col.hitTest(r.x + r.size / 2, r.y + r.size / 2).zone, "drill")
+        var cy = Math.max(0, tl.topPad + tl.yOf(600) - 200)
+        var p = back.mapToItem(col, back.width / 2, back.height / 2)
+        tl.flickable.contentY = cy
+        wait(50)
+        mouseClick(col, p.x, p.y, Qt.LeftButton)
+        var picker = find(tl, function (o) { return o.openAt !== undefined && o.openForBlock !== undefined })
+        verify(picker && picker.opened)
+        compare(picker.mode, "refine")
+        verify(picker.refiningBack)
+        compare(picker.path.map(function (x) { return x.id }), ["p1", "m1"])
+        compare(picker.entries.map(function (e) { return e.ref }).sort(), ["t1", "t2"])
+        // Choosing another task keeps the day and time of the block.
+        picker.choose(picker.entries.filter(function (e) { return e.ref === "t2" })[0])
+        compare(lastCall("retargetBlock").args, [SchedulerUtils.keyForOffset(0), "b1", "task", "t2"])
+        verify(!picker.opened)
     }
 
 }

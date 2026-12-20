@@ -2,24 +2,63 @@
 
 import Quickshell
 import Quickshell.Io
+import Quickshell.Services.Mpris
 import "bar"
 import "dock"
 import "popups/media"
+import "popups/feeds"
 import "popups/pass"
 import "popups/reminders"
 import "popups/scheduler"
+import "common"
+import "popups/media/PauseAll.js" as PauseAll
 
 ShellRoot {
-    // Global media keys. Saved files played in the popup run in the shell's
-    // own engine (or mpv) and are not published over MPRIS, so playerctl
-    // cannot see them. When the popup is playing a saved file the key goes to
-    // it; otherwise it is handed to playerctl exactly as before, so browsers
-    // and other MPRIS players behave as they always did.
+    // Global media keys. The reader's players and saved files played in the
+    // popup are not published over MPRIS, so playerctl cannot see them.
+    // toggle pauses everything that is playing, from any source, and pressing
+    // it again resumes the same ones. next and previous go to the popup when it
+    // is playing a saved file, and to playerctl otherwise.
     //   qs ipc call media toggle | next | previous
     IpcHandler {
+        id: mediaKeys
+
         target: "media"
-        function toggle(): void {
+
+        // What the last toggle paused.
+        property var held: []
+
+        function sources(): var {
+            const list = FeedData.players.map(p => ({
+                key: p, playing: p.mediaActive,
+                pause: () => p.mediaPause(), resume: () => p.mediaResume()
+            }))
             if (MediaData.offline)
+                list.push({
+                    key: "saved", playing: MediaData.playing,
+                    pause: () => MediaData.toggle(), resume: () => MediaData.toggle()
+                })
+            // Browsers and other players. playerctld only mirrors one of them.
+            Mpris.players.values
+                .filter(p => !p.dbusName.startsWith("org.mpris.MediaPlayer2.playerctld"))
+                .forEach(p => list.push({
+                    key: p, playing: p.isPlaying,
+                    pause: () => { if (p.canPause) p.pause() },
+                    resume: () => { if (p.canPlay) p.play() }
+                }))
+            return list
+        }
+
+        function toggle(): void {
+            const result = PauseAll.toggle(mediaKeys.sources(), mediaKeys.held)
+            mediaKeys.held = result.held
+            if (result.handled)
+                return
+            // Nothing playing and nothing remembered: resume the last one used.
+            const podcast = FeedData.activePlayer
+            if (podcast && FeedData.players.indexOf(podcast) >= 0 && podcast.positionMs > 0)
+                podcast.mediaResume()
+            else if (MediaData.offline)
                 MediaData.toggle()
             else
                 Quickshell.execDetached(["playerctl", "play-pause"])
@@ -47,9 +86,25 @@ ShellRoot {
         }
     }
 
+    // Redraw the scrolling-layout window dots. Add this to key bindings that
+    // change something Hyprland announces no event for:
+    //   qs ipc call windowdots refresh
+    IpcHandler {
+        target: "windowdots"
+        function refresh(): void {
+            ScrollDotsData.refresh()
+        }
+    }
+
     Variants {
         model: Quickshell.screens
         Bar {}
+    }
+
+    // Window dots at the bottom of a screen on a scrolling-layout workspace.
+    Variants {
+        model: Quickshell.screens
+        ScrollDotsOverlay {}
     }
 
     // The playing equalizer is a separate tiny window next to the bar. It has
@@ -132,5 +187,17 @@ ShellRoot {
     Variants {
         model: Quickshell.screens
         FullScreenVideo {}
+    }
+
+    // Podcast transcript attached to the bar, pinned from the feed reader.
+    Variants {
+        model: Quickshell.screens
+        TranscriptDock {}
+    }
+
+    // Full-screen tweet video from the feed reader.
+    Variants {
+        model: Quickshell.screens
+        FeedVideoFullscreen {}
     }
 }

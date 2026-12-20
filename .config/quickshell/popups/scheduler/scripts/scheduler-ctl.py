@@ -17,7 +17,8 @@ backup copy and timestamp contract intact.
 
 Item actions (menu, selection mode, bulk):
 
-    scheduler-ctl.py update-item <project|module|task> <id> <name> <desc> [duration]
+    scheduler-ctl.py update-item <project|module|task> <id> <name> <desc> [duration] [color]
+    scheduler-ctl.py update-item <project|module> <id> <name> <desc> <color>
     scheduler-ctl.py set-status <task|module|project> <id> <todo|doing|done>
     scheduler-ctl.py bulk-set-status <todo|doing|done> <kind:id> [<kind:id> ...]
     scheduler-ctl.py bulk-remove <kind:id> [<kind:id> ...]
@@ -25,6 +26,7 @@ Item actions (menu, selection mode, bulk):
 Timeline:
 
     scheduler-ctl.py schedule-item <YYYY-MM-DD> <task|module|project> <id> <start-minute> <duration>
+    scheduler-ctl.py retarget-block <YYYY-MM-DD> <block-id> <task|module|project> <id>
     scheduler-ctl.py set-sleep-open <1|0>
 
 Day storage (items that belong to a day but have no time on the timeline;
@@ -211,7 +213,44 @@ def normalize_state(state):
     return state
 
 
-def save_record(rec):
+UNDO_LIMIT = 12
+
+
+def undo_path():
+    return data_dir() / "undo.json"
+
+
+def read_undo():
+    path = undo_path()
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict) or not isinstance(data.get("stack"), list):
+        return []
+    return [s for s in data["stack"] if isinstance(s, dict)]
+
+
+def write_undo(stack):
+    directory = data_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    path = undo_path()
+    tmp = directory / (".undo-%s.tmp" % new_id())
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(
+            {"stack": stack[-UNDO_LIMIT:]},
+            handle,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+
+
+def save_record(rec, remember=True):
     state = normalize_state(rec["state"])
     now = int(time.time() * 1000)
     saved = max(now, int(rec.get("savedAt") or 0) + 1)
@@ -228,10 +267,12 @@ def save_record(rec):
         handle.write(payload)
         handle.flush()
         os.fsync(handle.fileno())
+    previous = None
     if target.exists():
         try:
             existing = json.loads(target.read_text())
             if isinstance(existing, dict):
+                previous = existing.get("state")
                 with open(backup_path(), "w", encoding="utf-8") as bak:
                     json.dump(existing, bak, ensure_ascii=False, separators=(",", ":"))
         except (OSError, ValueError):
@@ -245,6 +286,21 @@ def save_record(rec):
             os.close(dir_fd)
     except OSError:
         pass
+    # Keep the state that was just replaced so Ctrl+Z can bring it back.
+    if remember and isinstance(previous, dict):
+        write_undo(read_undo() + [previous])
+
+
+def cmd_undo(_args):
+    """undo: bring back the state from just before the last change."""
+    stack = read_undo()
+    if not stack:
+        return fail("Nothing to undo")
+    previous = stack.pop()
+    write_undo(stack)
+    rec = {"state": normalize_state(previous)}
+    save_record(rec, remember=False)
+    return emit({"ok": True, "undone": True}) or 0
 
 
 def find_project(state, project_id):
@@ -273,9 +329,10 @@ def find_task(modules, task_id, owner):
         for task in module.get("tasks") or []:
             if isinstance(task, dict) and task.get("id") == task_id:
                 return task, module
-            hit = find_task(module.get("modules"), task_id, owner)
-            if hit:
-                return hit
+        # A module with no direct tasks can still hold sub-modules with tasks.
+        hit = find_task(module.get("modules"), task_id, owner)
+        if hit:
+            return hit
     return None
 
 
@@ -337,6 +394,20 @@ def locate_task_owner(state, task_id):
         hit = find_task_owner_in(project.get("modules"), task_id)
         if hit:
             return project, hit[0], hit[1], hit[2]
+    return None
+
+
+def locate_item_owner(state, kind, ident):
+    """Return (project, list, index, item) for a task or module anywhere."""
+    if kind == "task":
+        return locate_task_owner(state, ident)
+    if kind == "module":
+        for project in state.get("projects", []):
+            if not isinstance(project, dict):
+                continue
+            hit = find_module_owner(project.get("modules"), ident)
+            if hit:
+                return project, hit[0], hit[1], hit[2]
     return None
 
 
@@ -721,7 +792,18 @@ def cmd_set_status(args):
     if covered == 0:
         return fail("There are no tasks in that %s to change" % kind)
     save_record(rec)
-    return emit({"ok": True, "id": ident, "status": status, "changed": changed, "tasks": covered}) or 0
+    return (
+        emit(
+            {
+                "ok": True,
+                "id": ident,
+                "status": status,
+                "changed": changed,
+                "tasks": covered,
+            }
+        )
+        or 0
+    )
 
 
 def cmd_bulk_set_status(args):
@@ -735,7 +817,18 @@ def cmd_bulk_set_status(args):
     if covered == 0 and skipped:
         return fail("Nothing changed: the items are frozen or no longer exist")
     save_record(rec)
-    return emit({"ok": True, "status": status, "changed": changed, "tasks": covered, "skipped": skipped}) or 0
+    return (
+        emit(
+            {
+                "ok": True,
+                "status": status,
+                "changed": changed,
+                "tasks": covered,
+                "skipped": skipped,
+            }
+        )
+        or 0
+    )
 
 
 def remove_targets(state, targets):
@@ -824,6 +917,18 @@ def cmd_update_item(args):
     if not name:
         return fail("A name is required")
     desc = args[3] if len(args) > 3 else None
+    # Projects and modules can also change their own colour. Accept both
+    # `... <desc> <color>` and the positional `... <desc> "" <color>` form.
+    color = ""
+    if kind != "task" and len(args) > 4:
+        if len(args) > 5:
+            color = str(args[5] or "").strip()
+        else:
+            candidate = str(args[4] or "").strip()
+            if candidate != "" and not re.match(r"^\d+(?:\.\d+)?$", candidate):
+                color = candidate
+    if color and not valid_color(color):
+        return fail("Color must look like #RRGGBB")
     rec = load_record()
     state = normalize_state(rec["state"])
     project = target_project(state, kind, ident)
@@ -839,15 +944,31 @@ def cmd_update_item(args):
         item = locate_task(state, ident)[1]
     item["name"] = name
     if desc is not None:
-        item["desc"] = str(desc).strip()[:1000] if kind == "task" else clean_text(desc, 400)
+        item["desc"] = (
+            str(desc).strip()[:1000] if kind == "task" else clean_text(desc, 400)
+        )
     if kind == "task" and len(args) > 4 and str(args[4]).strip() != "":
         try:
             duration = int(round(float(args[4]) / 5.0) * 5)
         except ValueError:
             return fail("Duration must be a number of minutes")
         item["duration"] = max(5, min(1440, duration))
+    if color:
+        item["color"] = color.lower()
     save_record(rec)
-    return emit({"ok": True, "id": ident, "kind": kind, "name": item["name"], "desc": item.get("desc", "")}) or 0
+    return (
+        emit(
+            {
+                "ok": True,
+                "id": ident,
+                "kind": kind,
+                "name": item["name"],
+                "desc": item.get("desc", ""),
+                "color": item.get("color", ""),
+            }
+        )
+        or 0
+    )
 
 
 # ---------------------------------------------------------------- settings
@@ -920,7 +1041,9 @@ def cmd_set_data_dir(args):
     if not str(raw).strip():
         settings.pop("dataDir", None)
         save_settings(settings)
-        return emit({"ok": True, "dataDir": str(default_data_dir()), "mode": "reset"}) or 0
+        return (
+            emit({"ok": True, "dataDir": str(default_data_dir()), "mode": "reset"}) or 0
+        )
 
     target = check_folder(raw)
     source = data_dir()
@@ -963,7 +1086,9 @@ def cmd_set_data_dir(args):
     else:
         settings["dataDir"] = str(target)
     save_settings(settings)
-    return emit({"ok": True, "dataDir": str(target), "mode": mode, "copied": copied}) or 0
+    return (
+        emit({"ok": True, "dataDir": str(target), "mode": mode, "copied": copied}) or 0
+    )
 
 
 def cmd_set_backup_dir(args):
@@ -997,7 +1122,6 @@ def cmd_set_sleep(args):
     state["sleep"] = sleep
     save_record(rec)
     return emit({"ok": True, "sleep": sleep}) or 0
-
 
 
 # ------------------------------------------------------------- timeline
@@ -1072,7 +1196,9 @@ def mark_scheduled(tasks):
 
 def cmd_schedule_item(args):
     if len(args) < 5:
-        return fail("Schedule needs a day, a kind, an id, a start minute and a duration")
+        return fail(
+            "Schedule needs a day, a kind, an id, a start minute and a duration"
+        )
     day, kind, ref = str(args[0]), str(args[1]), str(args[2])
     if not DAY_RE.match(day):
         return fail("Day must look like 2026-12-17")
@@ -1088,7 +1214,9 @@ def cmd_schedule_item(args):
     except ValueError:
         return fail("Start and duration must be numbers")
     if day < schedule_cutoff():
-        return fail("Days older than one month are not kept, so nothing can be scheduled there.")
+        return fail(
+            "Days older than one month are not kept, so nothing can be scheduled there."
+        )
     dur = max(5, min(1440, dur))
     start = max(0, min(start, 1440 - dur))  # keep the block inside the day
 
@@ -1109,14 +1237,29 @@ def cmd_schedule_item(args):
         and kind in NOTIFY_KINDS
         and (alarms.get("start") or alarms.get("end"))
     ):
-        block["notify"] = {"start": bool(alarms.get("start")), "end": bool(alarms.get("end"))}
+        block["notify"] = {
+            "start": bool(alarms.get("start")),
+            "end": bool(alarms.get("end")),
+        }
     blocks = state["sched"].get(day)
     if not isinstance(blocks, list):
         blocks = state["sched"][day] = []
     blocks.append(block)
     moved = mark_scheduled(tasks)
     save_record(rec)
-    return emit({"ok": True, "id": block["id"], "day": day, "start": start, "dur": dur, "moved": moved}) or 0
+    return (
+        emit(
+            {
+                "ok": True,
+                "id": block["id"],
+                "day": day,
+                "start": start,
+                "dur": dur,
+                "moved": moved,
+            }
+        )
+        or 0
+    )
 
 
 def block_ident(block):
@@ -1176,10 +1319,67 @@ def restore_unscheduled(state, tasks):
     return restored
 
 
+def cmd_retarget_block(args):
+    """retarget-block DAY BLOCK_ID KIND REF: point one timeline block at a more
+    specific task, module or project, keeping its day, start and duration."""
+    if len(args) < 4:
+        return fail("Retarget needs a day, a block, a kind and an id")
+    day, ident, kind, ref = str(args[0]), str(args[1]), str(args[2]), str(args[3])
+    if not DAY_RE.match(day):
+        return fail("Day must look like 2026-12-17")
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        return fail("That day does not exist")
+    if kind not in ("task", "module", "project"):
+        return fail("Only tasks, modules and projects can be scheduled")
+
+    rec = load_record()
+    state = normalize_state(rec["state"])
+    blocks, index = find_block(state, day, ident)
+    if blocks is None:
+        return fail("That block is no longer on the timeline")
+    block = blocks[index]
+    old_hit = resolve_schedulable(state, block.get("kind"), block.get("ref"))
+    if old_hit and old_hit[0].get("frozen"):
+        return fail("This project is frozen. Unfreeze it to change its blocks.")
+    hit = resolve_schedulable(state, kind, ref)
+    if not hit:
+        return fail("That %s no longer exists" % kind)
+    if hit[0].get("frozen"):
+        return fail("This project is frozen. Unfreeze it to schedule it.")
+
+    block["kind"] = kind
+    block["ref"] = ref
+    if kind not in NOTIFY_KINDS:
+        block.pop("notify", None)
+    moved = mark_scheduled(hit[1])
+    restored = restore_unscheduled(state, old_hit[1]) if old_hit else 0
+    save_record(rec)
+    return (
+        emit(
+            {
+                "ok": True,
+                "id": ident if block.get("id") else block_ident(block),
+                "day": day,
+                "kind": kind,
+                "ref": ref,
+                "start": block["start"],
+                "dur": block["dur"],
+                "moved": moved,
+                "restored": restored,
+            }
+        )
+        or 0
+    )
+
+
 def cmd_move_block(args):
     """move-block FROM_DAY BLOCK_ID TO_DAY START DUR: re-time and/or move one block."""
     if len(args) < 5:
-        return fail("Move needs a day, a block, a target day, a start minute and a duration")
+        return fail(
+            "Move needs a day, a block, a target day, a start minute and a duration"
+        )
     src, ident, dst = str(args[0]), str(args[1]), str(args[2])
     for day in (src, dst):
         if not DAY_RE.match(day):
@@ -1194,7 +1394,9 @@ def cmd_move_block(args):
     except ValueError:
         return fail("Start and duration must be numbers")
     if dst < schedule_cutoff():
-        return fail("Days older than one month are not kept, so nothing can be moved there.")
+        return fail(
+            "Days older than one month are not kept, so nothing can be moved there."
+        )
     dur = max(5, min(1440, dur))
     start = max(0, min(start, 1440 - dur))
 
@@ -1219,7 +1421,10 @@ def cmd_move_block(args):
         if not blocks:
             state["sched"].pop(src, None)
     save_record(rec)
-    return emit({"ok": True, "id": block["id"], "day": dst, "start": start, "dur": dur}) or 0
+    return (
+        emit({"ok": True, "id": block["id"], "day": dst, "start": start, "dur": dur})
+        or 0
+    )
 
 
 def cmd_remove_block(args):
@@ -1303,7 +1508,10 @@ def cmd_clear_day(args):
         if hit:
             restored += restore_unscheduled(state, hit[1])
     save_record(rec)
-    return emit({"ok": True, "day": day, "removed": len(removed), "restored": restored}) or 0
+    return (
+        emit({"ok": True, "day": day, "removed": len(removed), "restored": restored})
+        or 0
+    )
 
 
 def check_day(value):
@@ -1332,7 +1540,9 @@ def cmd_box_add(args):
     if kind not in ("task", "module", "project"):
         return fail("Only tasks, modules and projects can be stored")
     if day < today_key():
-        return fail("Day storage is for today and the days ahead, not for days that have passed.")
+        return fail(
+            "Day storage is for today and the days ahead, not for days that have passed."
+        )
     rec = load_record()
     state = normalize_state(rec["state"])
     hit = resolve_schedulable(state, kind, ref)
@@ -1345,8 +1555,15 @@ def cmd_box_add(args):
     if not isinstance(entries, list):
         entries = box[day] = []
     for entry in entries:
-        if isinstance(entry, dict) and entry.get("kind") == kind and entry.get("ref") == ref:
-            return emit({"ok": True, "id": entry.get("id"), "day": day, "duplicate": True}) or 0
+        if (
+            isinstance(entry, dict)
+            and entry.get("kind") == kind
+            and entry.get("ref") == ref
+        ):
+            return (
+                emit({"ok": True, "id": entry.get("id"), "day": day, "duplicate": True})
+                or 0
+            )
     entry = {"id": new_id(), "kind": kind, "ref": ref}
     entries.append(entry)
     save_record(rec)
@@ -1367,7 +1584,9 @@ def cmd_box_from_timeline(args):
     except ValueError as exc:
         return fail(str(exc))
     if day < today_key():
-        return fail("Day storage is for today and the days ahead, not for days that have passed.")
+        return fail(
+            "Day storage is for today and the days ahead, not for days that have passed."
+        )
 
     ident = str(args[1])
     rec = load_record()
@@ -1390,8 +1609,14 @@ def cmd_box_from_timeline(args):
     entries = box.get(day)
     if not isinstance(entries, list):
         entries = box[day] = []
-    entry = next((e for e in entries
-                  if isinstance(e, dict) and e.get("kind") == kind and e.get("ref") == ref), None)
+    entry = next(
+        (
+            e
+            for e in entries
+            if isinstance(e, dict) and e.get("kind") == kind and e.get("ref") == ref
+        ),
+        None,
+    )
     duplicate = entry is not None
     if not duplicate:
         entry = {"id": new_id(), "kind": kind, "ref": ref}
@@ -1404,8 +1629,19 @@ def cmd_box_from_timeline(args):
         state["sched"].pop(day, None)
     restored = restore_unscheduled(state, hit[1])
     save_record(rec)
-    return emit({"ok": True, "id": entry.get("id"), "blockId": ident,
-                 "day": day, "duplicate": duplicate, "restored": restored}) or 0
+    return (
+        emit(
+            {
+                "ok": True,
+                "id": entry.get("id"),
+                "blockId": ident,
+                "day": day,
+                "duplicate": duplicate,
+                "restored": restored,
+            }
+        )
+        or 0
+    )
 
 
 def cmd_box_remove(args):
@@ -1515,8 +1751,15 @@ def summarize(state):
         m, t = count_branch(project)
         modules += m
         tasks += t
-    blocks = sum(len(v) for v in (state.get("sched") or {}).values() if isinstance(v, list))
-    return {"projects": len(projects), "modules": modules, "tasks": tasks, "scheduled": blocks}
+    blocks = sum(
+        len(v) for v in (state.get("sched") or {}).values() if isinstance(v, list)
+    )
+    return {
+        "projects": len(projects),
+        "modules": modules,
+        "tasks": tasks,
+        "scheduled": blocks,
+    }
 
 
 def stamp():
@@ -1538,7 +1781,9 @@ def unique_path(directory, stem):
 
 def iso_ms(moment):
     """2026-12-06T06:39:16.336Z, the way the Scheduler app writes it."""
-    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (moment.microsecond // 1000)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (
+        moment.microsecond // 1000
+    )
 
 
 def file_summary(state):
@@ -1601,7 +1846,11 @@ def record_from_file(data):
         if data.get("app") != BACKUP_APP:
             raise ValueError("File is not a Scheduler backup")
         version = data.get("formatVersion")
-        if not isinstance(version, int) or isinstance(version, bool) or version > BACKUP_VERSION:
+        if (
+            not isinstance(version, int)
+            or isinstance(version, bool)
+            or version > BACKUP_VERSION
+        ):
             raise ValueError("Backup was made by a newer version")
         if not isinstance(data.get("data"), dict):
             raise ValueError("Backup has no Scheduler data")
@@ -1631,7 +1880,9 @@ def record_from_file(data):
 
 def made_at_ms(data, path):
     """When a backup was made, in ms: from the file, else its age on disk."""
-    stamp_text = data.get("exportedAt") if isinstance(data.get("exportedAt"), str) else None
+    stamp_text = (
+        data.get("exportedAt") if isinstance(data.get("exportedAt"), str) else None
+    )
     if stamp_text:
         try:
             moment = datetime.strptime(stamp_text, "%Y-%m-%dT%H:%M:%S.%fZ")
@@ -1651,7 +1902,9 @@ def cmd_backup(args):
     except ValueError as exc:
         return fail(str(exc))
     target = write_backup(rec, directory, "scheduler-backup-" + day_stamp())
-    return emit({"ok": True, "path": str(target), "summary": summarize(rec["state"])}) or 0
+    return (
+        emit({"ok": True, "path": str(target), "summary": summarize(rec["state"])}) or 0
+    )
 
 
 def cmd_list_backups(args):
@@ -1723,13 +1976,19 @@ def run_picker(folder):
             cmd += ["--file-filter=Backups | *.json"]
     elif shutil.which("kdialog"):
         cmd = ["kdialog", "--title", title]
-        cmd += ["--getexistingdirectory", start] if folder else ["--getopenfilename", start, "*.json"]
+        cmd += (
+            ["--getexistingdirectory", start]
+            if folder
+            else ["--getopenfilename", start, "*.json"]
+        )
     elif shutil.which("yad"):
         cmd = ["yad", "--file", "--title=" + title, "--filename=" + start]
         if folder:
             cmd.insert(2, "--directory")
     else:
-        return fail("No file chooser found. Install zenity or kdialog, or type the path.")
+        return fail(
+            "No file chooser found. Install zenity or kdialog, or type the path."
+        )
     result = subprocess.run(cmd, capture_output=True, text=True)
     chosen = result.stdout.strip()
     if result.returncode != 0 or not chosen:
@@ -1745,8 +2004,94 @@ def cmd_pick_file(_args):
     return run_picker(False)
 
 
+def cmd_move_item(args):
+    """move-item KIND ID TARGET_KIND TARGET_ID INDEX: grab one task or module
+    and reorder it among the children of a project or module (or move it into
+    another parent), keeping its identity, schedule and notifications."""
+    if len(args) < 5:
+        return fail("Move needs an item, a parent and a position")
+    kind, ident = str(args[0]), str(args[1])
+    target_kind, target_id = str(args[2]), str(args[3])
+    if kind not in ("task", "module"):
+        return fail("Only tasks and modules can be moved")
+    if target_kind not in ("project", "module"):
+        return fail("Items can only live in a project or a module")
+    try:
+        index = int(round(float(args[4])))
+    except ValueError:
+        return fail("Position must be a number")
+
+    rec = load_record()
+    state = normalize_state(rec["state"])
+    src = locate_item_owner(state, kind, ident)
+    if not src:
+        return fail("That %s no longer exists" % kind)
+    src_project, src_list, src_index, item = src
+    if target_kind == "project":
+        dst_project = find_project(state, target_id)
+        dst = dst_project
+    else:
+        hit = find_module_anywhere(state, target_id)
+        dst_project = hit[0] if hit else None
+        dst = hit[3] if hit else None
+    if dst is None:
+        return fail("That %s no longer exists" % target_kind)
+    if src_project.get("frozen") or dst_project.get("frozen"):
+        return fail("This project is frozen. Unfreeze it to move items.")
+    if kind == "module" and target_kind == "module":
+        inside, _ = collect_branch_ids(item)
+        if target_id in inside:
+            return fail("A module cannot be moved inside itself")
+
+    modules = dst.get("modules")
+    if not isinstance(modules, list):
+        modules = []
+        dst["modules"] = modules
+    tasks = dst.get("tasks")
+    if not isinstance(tasks, list):
+        tasks = []
+        dst["tasks"] = tasks
+
+    if kind == "module":
+        pos = max(0, min(index, len(modules)))
+        same = src_list is modules
+        if same and src_index < pos:
+            pos -= 1
+        src_list.pop(src_index)
+        pos = max(0, min(pos, len(modules)))
+        modules.insert(pos, item)
+        actual = pos
+    else:
+        base = len(modules)
+        pos = max(0, min(index - base, len(tasks)))
+        same = src_list is tasks
+        if same and src_index < pos:
+            pos -= 1
+        src_list.pop(src_index)
+        pos = max(0, min(pos, len(tasks)))
+        tasks.insert(pos, item)
+        actual = base + pos
+
+    save_record(rec)
+    return (
+        emit(
+            {
+                "ok": True,
+                "kind": kind,
+                "id": ident,
+                "parent": target_kind,
+                "parentId": target_id,
+                "index": actual,
+            }
+        )
+        or 0
+    )
+
+
 COMMANDS = {
     "create-project": cmd_create_project,
+    "move-item": cmd_move_item,
+    "undo": cmd_undo,
     "cycle-task": cmd_cycle_task,
     "add-task": cmd_add_task,
     "add-module": cmd_add_module,
@@ -1763,6 +2108,7 @@ COMMANDS = {
     "set-sleep": cmd_set_sleep,
     "set-sleep-open": cmd_set_sleep_open,
     "schedule-item": cmd_schedule_item,
+    "retarget-block": cmd_retarget_block,
     "move-block": cmd_move_block,
     "remove-block": cmd_remove_block,
     "set-block-notify": cmd_set_block_notify,

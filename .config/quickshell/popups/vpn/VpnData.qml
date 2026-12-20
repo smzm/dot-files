@@ -43,7 +43,9 @@ Singleton {
     readonly property var apps: data.apps || []
     readonly property var geo: data.geo || ({})
     readonly property string iface: data.iface || ""
-    readonly property bool connected: stateName === "connected"
+    // While switching servers the old tunnel is not reported as connected.
+    readonly property bool switching: starting && pendingUuid !== "" && pendingUuid !== (data.active || "")
+    readonly property bool connected: stateName === "connected" && !switching
     // The server a connect started from this card is aimed at. It is set the
     // moment the person asks, so the right row answers at once instead of
     // waiting for the next status check to report `wanted`.
@@ -184,7 +186,7 @@ Singleton {
         if (iface === "" || pingProc.running)
             return
         pingProc.sampled = iface
-        pingProc.command = [script, "probe", iface, data.gateway || ""]
+        pingProc.command = ["python3", script, "probe", iface, data.gateway || ""]
         pingProc.running = true
     }
 
@@ -200,7 +202,7 @@ Singleton {
             return
         if (force !== true && Date.now() - geoFailedAt < 20000)
             return
-        geoProc.command = [script, "geo", iface, data.ip || ""]
+        geoProc.command = ["python3", script, "geo", iface, data.ip || ""]
         geoProc.running = true
     }
 
@@ -214,11 +216,27 @@ Singleton {
         actionProc.reported = false
         actionProc.cancelled = false
         actionProc.secret = secret || ""
-        actionProc.command = [script].concat(args)
+        actionProc.command = ["python3", script].concat(args)
         actionProc.running = true
     }
 
+    // A server picked while another one is still connecting. It starts as
+    // soon as the old attempt has stopped.
+    property var queued: null
+
     function connectTo(uuid, user, password) {
+        if (busy !== "" && starting && !aborting && actionProc.running) {
+            // pendingUuid is always the latest choice, queued or running.
+            if (uuid === pendingUuid)
+                return
+            pendingUuid = uuid
+            // Stop the old helper only. A full "cancel" would also drop the
+            // kill switch for a moment; the new connect turns the old VPN off.
+            queued = { uuid: uuid, user: user, password: password }
+            actionProc.cancelled = true
+            actionProc.running = false
+            return
+        }
         act("Connecting", ["connect", uuid], user ? user + "\n" + password : "")
     }
     function addProxy(name, kind, host, port, user, password) {
@@ -235,11 +253,12 @@ Singleton {
     function abortConnect() {
         if (aborting || !connecting)
             return
+        queued = null
         aborting = true
         actionProc.cancelled = true
         busy = "Cancelling"
         clearError()
-        abortProc.command = [script, "cancel"]
+        abortProc.command = ["python3", script, "cancel"]
         abortProc.running = true
     }
     function setOption(key, value) {
@@ -266,7 +285,7 @@ Singleton {
     Process {
         id: statusProc
         property bool again: false
-        command: [root.script, "tick"]
+        command: ["python3", root.script, "tick"]
         stdout: StdioCollector {
             onStreamFinished: {
                 const d = root.parse(text)
@@ -342,7 +361,7 @@ Singleton {
     onProfilesChanged: updateServers()
     Process {
         id: serversProc
-        command: [root.script, "servers"]
+        command: ["python3", root.script, "servers"]
         stdout: StdioCollector { onStreamFinished: root.refresh() }
     }
 
@@ -361,6 +380,9 @@ Singleton {
         stdout: StdioCollector {
             onStreamFinished: {
                 const d = root.parse(text)
+                // A connect returns the new status, so the row is right at once.
+                if (d && d.status && !actionProc.cancelled)
+                    root.data = d.status
                 if (d && d.error && !actionProc.cancelled) {
                     actionProc.reported = true
                     root.fail(actionProc.title, d.error, d.detail)
@@ -370,12 +392,22 @@ Singleton {
         stderr: StdioCollector { id: actionErr }
         onExited: code => {
             // A cancel in progress owns `busy` until it has finished.
-            if (!root.aborting) {
+            // With another server queued, stay "Connecting" to it.
+            if (!root.aborting && !root.queued) {
                 root.busy = ""
                 root.pendingUuid = ""
             }
             root.refresh()
             root.geoFailedAt = 0
+            const next = root.queued
+            if (next) {
+                root.queued = null
+                Qt.callLater(() => {
+                    root.busy = ""
+                    root.connectTo(next.uuid, next.user, next.password)
+                })
+                return
+            }
             // The script died without saying why (it prints its own errors).
             Qt.callLater(() => {
                 if (code !== 0 && !actionProc.reported && !actionProc.cancelled)
@@ -443,7 +475,7 @@ Singleton {
     }
 
     Timer {
-        interval: root.active ? 2000 : 15000
+        interval: root.active ? 2000 : 30000
         running: root.connected
         repeat: true
         onTriggered: root.samplePing()

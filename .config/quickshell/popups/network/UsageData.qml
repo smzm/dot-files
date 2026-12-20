@@ -120,7 +120,7 @@ Singleton {
             return
         const args = queue.length ? queue[0] : ["tick"]
         queue = queue.slice(1)
-        proc.command = [Quickshell.shellPath("popups/network/scripts/usage-ctl.py")].concat(args)
+        proc.command = ["python3", Quickshell.shellPath("popups/network/scripts/usage-ctl.py")].concat(args)
         proc.running = true
     }
 

@@ -7,7 +7,7 @@
     "defaultsMigrated": true,
     "firstDayOfWeek": 6,
     "homeCity": "Asia/Tehran|Mashhad",
-    "showGregorianHolidays": true,
+    "showGregorianHolidays": false,
     "showJalaliCalendar": true,
     "showJalaliHolidays": true,
     "weatherCity": "Asia/Tehran|Mashhad"

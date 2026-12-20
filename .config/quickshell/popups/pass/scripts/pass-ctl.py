@@ -3,7 +3,8 @@
 store (https://www.passwordstore.org) directly with gpg, so everything you
 do in the card is also visible to the `pass` command, and the other way round.
 
-    status                      where the store is, whether gpg is there
+    status                      where the store is, whether gpg and its keys are there
+    init                        create the GPG key pair and/or the password store
     list                        entry names (no decryption)
     unlock                      check the master password
     meta                        user / url / otp of every entry (no password)
@@ -28,9 +29,20 @@ password travels only that way, never in the command line, so it cannot be
 seen with `ps`. Every answer is one line of JSON; a failure is
 {"error": "...", "detail": "..."} (exit code 0, the card shows it).
 
-The store is $PASSWORD_STORE_DIR or ~/.password-store. An entry is the
-usual pass layout: the first line is the password, then `key: value` lines
-(user, url), an `otpauth://` line (pass-otp compatible) and free notes.
+The store is $PASSWORD_STORE_DIR or ~/.password-store. Entries written by
+the card use the labelled layout below; older entries in the standard pass
+layout are still read and are converted on the next unlock.
+
+    USERNAME: me@example.com
+    ---
+    PASSWORD: the-password
+    ---
+    URL: https://example.com
+    ---
+    OTPAUTH: otpauth://totp/Example:me?secret=...&issuer=Example
+    ---
+    METADATA: any notes (one or more lines)
+    ---
 """
 
 import base64, concurrent.futures, hashlib, hmac, html, io, json, os, re, secrets, shutil, string, struct
@@ -153,6 +165,158 @@ def recipients(root, path):
         here = here.parent
 
 
+def parse_colon_keys(text):
+    """Parse `gpg --with-colons` output into primary key summaries."""
+    keys = []
+    current = None
+
+    def finish():
+        if current and current.get("fingerprint"):
+            keys.append(current)
+
+    for line in text.splitlines():
+        fields = line.split(":")
+        if not fields:
+            continue
+        kind = fields[0]
+        if kind in ("pub", "sec"):
+            finish()
+            current = {
+                "keyid": fields[4] if len(fields) > 4 else "",
+                "fingerprint": "",
+                "uid": "",
+                "email": "",
+                "capabilities": fields[11] if len(fields) > 11 else "",
+            }
+        elif kind == "fpr" and current is not None and not current["fingerprint"]:
+            current["fingerprint"] = fields[9] if len(fields) > 9 else ""
+        elif kind == "uid" and current is not None and not current["uid"]:
+            uid = fields[9] if len(fields) > 9 else ""
+            uid = uid.replace("\\x3a", ":").replace("\\x3c", "<").replace("\\x3e", ">")
+            current["uid"] = uid
+            match = re.search(r"<([^>]+)>", uid)
+            if match:
+                current["email"] = match.group(1)
+    finish()
+    return keys
+
+
+def gpg_list_keys(secret=False):
+    if not shutil.which("gpg"):
+        return []
+    kind = "--list-secret-keys" if secret else "--list-keys"
+    try:
+        r = subprocess.run(
+            ["gpg", "--batch", "--with-colons", kind],
+            capture_output=True,
+            env=ENV,
+            timeout=GPG_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if r.returncode != 0:
+        return []
+    return parse_colon_keys(r.stdout.decode(errors="replace"))
+
+
+def key_has_secret(recipient):
+    if not shutil.which("gpg") or not recipient:
+        return False
+    try:
+        r = subprocess.run(
+            ["gpg", "--batch", "--with-colons", "--list-secret-keys", str(recipient)],
+            capture_output=True,
+            env=ENV,
+            timeout=GPG_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0 and any(
+        line.startswith("sec:")
+        for line in r.stdout.decode(errors="replace").splitlines()
+    )
+
+
+def ensure_gpg_daemons():
+    """Wait for gpg-agent and keyboxd to be ready before inspecting keyrings.
+
+    With use-keyboxd (GnuPG 2.4+), a gpg call right after login can see an empty
+    key database while keyboxd is still starting, which makes a configured store
+    look as if its secret key is missing. gpgconf --launch waits for the sockets.
+    """
+    if not shutil.which("gpgconf"):
+        return
+    components = ["gpg-agent"]
+    try:
+        opts = subprocess.run(
+            ["gpgconf", "--list-options", "gpg"],
+            capture_output=True,
+            env=ENV,
+            timeout=5,
+        )
+        if any(
+            line.startswith("use_keyboxd:") and line.split(":")[8:9] == ["1"]
+            for line in opts.stdout.decode(errors="replace").splitlines()
+        ):
+            components.append("keyboxd")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    for component in components:
+        try:
+            subprocess.run(
+                ["gpgconf", "--launch", component],
+                capture_output=True,
+                env=ENV,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def store_status():
+    root = store_dir()
+    gpg_there = shutil.which("gpg") is not None
+    exists = root.is_dir()
+    # A check right after login can outrun a late-mounted home directory.
+    if not exists:
+        time.sleep(0.3)
+        exists = root.is_dir()
+    ids = recipients(root, root / "x.gpg") if exists else []
+    if gpg_there:
+        ensure_gpg_daemons()
+    secret_keys = gpg_list_keys(True) if gpg_there else []
+    public_keys = gpg_list_keys(False) if gpg_there else []
+    rec_info = [{"id": i, "secret": key_has_secret(i)} for i in ids] if ids else []
+    # Same startup race for keys: if every recipient looks secret-less, give
+    # gpg a brief moment and check once more before asking the card to show
+    # first-run setup.
+    if gpg_there and ids and not any(r["secret"] for r in rec_info):
+        time.sleep(0.3)
+        ensure_gpg_daemons()
+        secret_keys = gpg_list_keys(True)
+        public_keys = gpg_list_keys(False)
+        rec_info = [{"id": i, "secret": key_has_secret(i)} for i in ids]
+    return {
+        "store": str(root),
+        "exists": exists,
+        "gpg": gpg_there,
+        "gpgId": bool(ids),
+        "count": len(list_entries(root)),
+        "recipients": rec_info,
+        "keys": [
+            {
+                "fingerprint": k.get("fingerprint", ""),
+                "keyid": k.get("keyid", ""),
+                "uid": k.get("uid", ""),
+                "email": k.get("email", ""),
+            }
+            for k in secret_keys
+        ],
+        "secretKeyCount": len(secret_keys),
+        "publicKeyCount": len(public_keys),
+    }
+
+
 # -------------------------------------------------------------------- gpg
 
 
@@ -211,7 +375,125 @@ def gpg_problem(stderr):
 # ------------------------------------------------------------ entry format
 
 
+def otp_uris_in(text):
+    """Every otpauth:// URI in a line or block, in order, without duplicates."""
+    found = []
+    for match in re.finditer(r"otpauth://[^\s\"']+", text, flags=re.IGNORECASE):
+        uri = match.group(0).rstrip(",;)]}")
+        if uri and uri not in found:
+            found.append(uri)
+    return found
+
+
+def is_labelled_entry(text):
+    """True for the labelled, separator based entry layout written by the card."""
+    for line in text.split("\n"):
+        if line.strip() == "":
+            continue
+        return bool(
+            re.match(
+                r"^(?:USERNAME|PASSWORD|URL|OTPAUTH|METADATA)\s*:",
+                line,
+                flags=re.IGNORECASE,
+            )
+        )
+    return False
+
+
+def parse_labelled_entry(text):
+    """Parse the card's entry layout:
+
+        USERNAME: ...
+        ---
+        PASSWORD: ...
+        ---
+        URL: ...
+        ---
+        OTPAUTH: otpauth://...
+        ---
+        METADATA: notes (possibly several lines)
+        ---
+
+    Every field is optional when reading, and empty values are allowed. A
+    separator line ends a field. METADATA is normally last; blank lines and
+    literal `---` lines inside notes are kept by the trailing continuation
+    handling below.
+    """
+    user = url = password = ""
+    user_key, url_key = "USERNAME", "URL"
+    otps = []
+    notes_lines = []
+    current = None
+    last_field = None
+
+    field_re = re.compile(r"^(USERNAME|PASSWORD|URL|OTPAUTH|METADATA)\s*:(.*)$", re.I)
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+
+    for raw in lines:
+        line = raw[:-1] if raw.endswith("\r") else raw
+        if line.strip() == "---":
+            current = None
+            continue
+
+        m = field_re.match(line)
+        if current == "METADATA":
+            # Everything after METADATA belongs to the notes until a
+            # separator. This keeps note text that looks like a field name.
+            notes_lines.append(line)
+            continue
+        if m:
+            field = m.group(1).upper()
+            value = m.group(2)
+            if value[:1] in (" ", "\t"):
+                value = value[1:]
+            current = field
+            last_field = field
+            if field == "USERNAME":
+                user = value.strip()
+                user_key = m.group(1)
+            elif field == "PASSWORD":
+                password = value
+            elif field == "URL":
+                url = value.strip()
+                url_key = m.group(1)
+            elif field == "OTPAUTH":
+                candidate = value.strip()
+                # Accept the shorthand `OTPAUTH: //totp/...` as well.
+                if candidate.startswith("//"):
+                    candidate = "otpauth:" + candidate
+                for uri in otp_uris_in(candidate):
+                    if uri not in otps:
+                        otps.append(uri)
+            elif field == "METADATA":
+                notes_lines.append(value)
+            continue
+
+        if current == "METADATA" or (current is None and last_field == "METADATA"):
+            notes_lines.append(line)
+
+    while notes_lines and notes_lines[0].strip() == "":
+        notes_lines.pop(0)
+    while notes_lines and notes_lines[-1].strip() == "":
+        notes_lines.pop()
+    otp = otps[0] if otps else ""
+    return {
+        "password": password,
+        "user": user,
+        "userKey": user_key,
+        "url": url,
+        "urlKey": url_key,
+        "otp": otp,
+        "otps": otps,
+        "notes": "\n".join(notes_lines),
+    }
+
+
 def parse_entry(text):
+    if is_labelled_entry(text):
+        return parse_labelled_entry(text)
+
     lines = text.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
@@ -222,18 +504,13 @@ def parse_entry(text):
     otps = []
     legacy_otp = {}
 
-    # pass-otp normally writes a bare otpauth:// line, but passff and other
-    # integrations also use `otp: otpauth://...` or
-    # `otpauth: otpauth://...`. Some stores contain more than one URI because
-    # `pass otp append` can add tokens to an existing entry. Look for URIs on
-    # every line, including line one (a standalone OTP entry).
+    # The legacy layout is the normal pass format: password on line one,
+    # `user:` / `url:` / bare `otpauth://` lines, then notes. pass-otp and
+    # passff also use `otp:` or `otpauth:` prefixes, and some stores contain
+    # more than one URI because `pass otp append` adds tokens. Look for URIs
+    # on every line, including line one (a standalone OTP entry).
     def find_otp_uris(line):
-        found = []
-        for match in re.finditer(r"otpauth://[^\s\"']+", line, flags=re.IGNORECASE):
-            uri = match.group(0).rstrip(",;)]}")
-            if uri and uri not in found:
-                found.append(uri)
-        return found
+        return otp_uris_in(line)
 
     if lines:
         first_uris = find_otp_uris(lines[0])
@@ -337,21 +614,45 @@ def parse_entry(text):
 
 
 def build_entry(e):
-    lines = [e.get("password", "").replace("\n", "")]
-    if e.get("user"):
-        lines.append(
-            "%s: %s" % (e.get("userKey") or "user", e["user"].replace("\n", " "))
-        )
-    if e.get("url"):
-        lines.append("%s: %s" % (e.get("urlKey") or "url", e["url"].replace("\n", " ")))
+    """Write the labelled, separator based entry layout used by the card."""
+
+    def one_line(value):
+        return str(value or "").replace("\r", "").replace("\n", " ")
+
     otps = []
-    for uri in [e.get("otp", "")] + list(e.get("extraOtps", []) or []):
+    candidates = (
+        [e.get("otp", "")]
+        + list(e.get("extraOtps", []) or [])
+        + list(e.get("otps", []) or [])
+    )
+    for uri in candidates:
         uri = str(uri or "").strip().replace("\n", "")
         if re.match(r"^otpauth://", uri, flags=re.IGNORECASE) and uri not in otps:
             otps.append(uri)
-    lines.extend(otps)
-    if e.get("notes", "").strip():
-        lines.append(e["notes"].rstrip("\n"))
+
+    notes = str(e.get("notes", "") or "").replace("\r\n", "\n").replace("\r", "\n")
+    notes = notes.rstrip("\n")
+    meta_lines = notes.split("\n") if notes.strip() else []
+
+    lines = [
+        "USERNAME: " + one_line(e.get("user", "")),
+        "---",
+        "PASSWORD: " + one_line(e.get("password", "")),
+        "---",
+        "URL: " + one_line(e.get("url", "")),
+        "---",
+    ]
+    if otps:
+        for uri in otps:
+            lines.extend(["OTPAUTH: " + uri, "---"])
+    else:
+        lines.extend(["OTPAUTH: ", "---"])
+    if meta_lines:
+        lines.append("METADATA: " + meta_lines[0])
+        lines.extend(meta_lines[1:])
+    else:
+        lines.append("METADATA: ")
+    lines.append("---")
     return "\n".join(lines) + "\n"
 
 
@@ -660,11 +961,49 @@ def read_icon_index():
     return data if isinstance(data, dict) else {}
 
 
+def safe_icon_filename(fname):
+    return (
+        isinstance(fname, str)
+        and fname not in ("", ".", "..", ICON_INDEX_NAME)
+        and "/" not in fname
+        and "\\" not in fname
+        and "\x00" not in fname
+    )
+
+
+def write_icon_index(index):
+    try:
+        cache = icon_cache_dir()
+        cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = cache / (ICON_INDEX_NAME + ".tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            json.dump(index, fh)
+        os.chmod(tmp, 0o600)
+        os.replace(str(tmp), str(cache / ICON_INDEX_NAME))
+    except OSError:
+        pass
+
+
+def unlink_icon_files(fnames):
+    if not fnames:
+        return
+    cache = icon_cache_dir()
+    for fname in fnames:
+        if not safe_icon_filename(fname):
+            continue
+        try:
+            (cache / fname).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def update_icon_index(urls_by_name, drop_missing=True):
     """Remember which cached icon file belongs to which entry name, so the
     list can show icons before any entry is decrypted. Only file names of
     cache files are stored (the host is hashed), and the file is private."""
     index = read_icon_index()
+    old_files = set(v for v in index.values() if isinstance(v, str))
     for name, url in urls_by_name.items():
         info = icon_site(url) if isinstance(url, str) else None
         f = cached_icon_file(info[0]) if info else None
@@ -672,16 +1011,27 @@ def update_icon_index(urls_by_name, drop_missing=True):
             index[name] = f.name
         elif drop_missing:
             index.pop(name, None)
-    try:
-        cache = icon_cache_dir()
-        cache.mkdir(parents=True, exist_ok=True)
-        tmp = cache / (ICON_INDEX_NAME + ".tmp")
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            json.dump(index, fh)
-        os.replace(str(tmp), str(cache / ICON_INDEX_NAME))
-    except OSError:
-        pass
+    write_icon_index(index)
+    # When an entry no longer uses a site (or its URL changed), remove the
+    # old cached image unless another entry still points at the same file.
+    unlink_icon_files(old_files - set(index.values()))
+
+
+def cleanup_icon_cache(root):
+    """Forget icons of entries removed from the store and delete their cached
+    files when no remaining entry still uses the same site."""
+    index = read_icon_index()
+    entries = set(list_entries(root)) if root.is_dir() else set()
+    kept = {}
+    for name, fname in index.items():
+        if name in entries and safe_icon_filename(fname):
+            kept[name] = fname
+    dropped = set(fname for fname in index.values() if isinstance(fname, str)) - set(
+        kept.values()
+    )
+    if kept != index:
+        write_icon_index(kept)
+    unlink_icon_files(dropped)
 
 
 def cmd_icon_index(_args):
@@ -692,7 +1042,11 @@ def cmd_icon_index(_args):
         index = read_icon_index()
         for name in list_entries(root):
             fname = index.get(name)
-            if isinstance(fname, str) and "/" not in fname and (cache / fname).is_file():
+            if (
+                isinstance(fname, str)
+                and "/" not in fname
+                and (cache / fname).is_file()
+            ):
                 icons[name] = str(cache / fname)
     out({"icons": icons})
     return 0
@@ -739,7 +1093,6 @@ def cmd_favicons(_args):
     return 0
 
 
-
 # ------------------------------------------------------------ pass backups
 
 PASS_BACKUP_FORMAT = "quickshell-pass-backup"
@@ -783,7 +1136,9 @@ def store_recipients(root):
 
 def gpg_export(args, data=None):
     cmd = ["gpg", "--batch", "--quiet", "--yes"] + args
-    return subprocess.run(cmd, input=data, capture_output=True, env=ENV, timeout=GPG_TIMEOUT)
+    return subprocess.run(
+        cmd, input=data, capture_output=True, env=ENV, timeout=GPG_TIMEOUT
+    )
 
 
 def export_public_keys(ids):
@@ -802,17 +1157,30 @@ def export_public_keys(ids):
 
 def export_secret_keys(ids, passphrase):
     if not passphrase:
-        raise BackupError("Password required", "Enter the master password to back up the private key")
+        raise BackupError(
+            "Password required", "Enter the master password to back up the private key"
+        )
     attempts = [ids, []] if ids else [[]]
     last = None
     for keys in attempts:
         cmd = [
-            "gpg", "--batch", "--quiet", "--yes",
-            "--pinentry-mode", "loopback", "--passphrase-fd", "0",
+            "gpg",
+            "--batch",
+            "--quiet",
+            "--yes",
+            "--pinentry-mode",
+            "loopback",
+            "--passphrase-fd",
+            "0",
             "--export-secret-keys",
         ] + keys
-        r = subprocess.run(cmd, input=(passphrase + "\n").encode(), capture_output=True,
-                           env=ENV, timeout=GPG_TIMEOUT)
+        r = subprocess.run(
+            cmd,
+            input=(passphrase + "\n").encode(),
+            capture_output=True,
+            env=ENV,
+            timeout=GPG_TIMEOUT,
+        )
         if r.returncode == 0 and r.stdout:
             return r.stdout
         last = r
@@ -833,7 +1201,9 @@ def export_ownertrust():
 def write_private_file(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, tmp = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".tmp", dir=str(path.parent))
+    fd, tmp = tempfile.mkstemp(
+        prefix="." + path.name + ".", suffix=".tmp", dir=str(path.parent)
+    )
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
@@ -869,8 +1239,33 @@ def zip_info(name, mode, directory=False):
     return info
 
 
+def collect_store_icons(root):
+    """Cached website icons referenced by the current store entries.
+
+    Only icons whose entry is still in the store are included, so unrelated
+    cache files are never pulled into a backup. Returns (index, files)."""
+    entries = set(list_entries(root))
+    cache = icon_cache_dir()
+    index = read_icon_index()
+    selected = {}
+    files = {}
+    for name, fname in index.items():
+        if name not in entries or not safe_icon_filename(fname):
+            continue
+        path = cache / fname
+        try:
+            if not path.is_file() or path.stat().st_size <= 0:
+                continue
+            selected[name] = fname
+            if fname not in files:
+                files[fname] = path.read_bytes()
+        except OSError:
+            continue
+    return selected, files
+
+
 def build_backup_zip(passphrase, root=None, include_keys=True):
-    """Return (zip bytes, summary) for the store and its GPG keys."""
+    """Return (zip bytes, summary) for the store, its icons and GPG keys."""
     root = Path(root) if root is not None else store_dir()
     if not root.is_dir():
         raise BackupError("No password store", "Expected one at %s" % root)
@@ -882,7 +1277,9 @@ def build_backup_zip(passphrase, root=None, include_keys=True):
         here = Path(dirpath)
         rel_dir = here.relative_to(root).as_posix()
         if rel_dir != ".":
-            store_items.append((rel_dir + "/", b"", (here.stat().st_mode & 0o777) or 0o700, True))
+            store_items.append(
+                (rel_dir + "/", b"", (here.stat().st_mode & 0o777) or 0o700, True)
+            )
         for name in sorted(files):
             path = here / name
             if path.is_symlink() or not path.is_file():
@@ -899,6 +1296,12 @@ def build_backup_zip(passphrase, root=None, include_keys=True):
             store_items.append((rel, raw, mode or 0o600, False))
     if len(store_items) > MAX_PASS_ENTRIES:
         raise BackupError("The password store has too many files to back up")
+
+    selected_icons, icon_files = collect_store_icons(root)
+    for raw in icon_files.values():
+        total += len(raw)
+        if total > MAX_PASS_BACKUP:
+            raise BackupError("The password store is too large to back up")
 
     ids = store_recipients(root)
     if include_keys:
@@ -917,6 +1320,7 @@ def build_backup_zip(passphrase, root=None, include_keys=True):
         "storeName": root.name,
         "entries": len(entries),
         "folders": len(folders),
+        "icons": len(icon_files),
         "recipients": len(ids),
         "publicKey": bool(public),
         "privateKey": bool(private),
@@ -924,14 +1328,17 @@ def build_backup_zip(passphrase, root=None, include_keys=True):
     summary = {
         "entries": len(entries),
         "folders": len(folders),
+        "icons": len(icon_files),
         "publicKey": bool(public),
         "privateKey": bool(private),
     }
 
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(zip_info("manifest.json", 0o600),
-                    json.dumps(manifest, ensure_ascii=False).encode("utf-8"))
+        zf.writestr(
+            zip_info("manifest.json", 0o600),
+            json.dumps(manifest, ensure_ascii=False).encode("utf-8"),
+        )
         for rel, raw, mode, is_dir in store_items:
             zf.writestr(zip_info("password-store/" + rel, mode, is_dir), raw)
         if public:
@@ -940,6 +1347,13 @@ def build_backup_zip(passphrase, root=None, include_keys=True):
             zf.writestr(zip_info("keys/private.asc", 0o600), private)
         if ownertrust:
             zf.writestr(zip_info("keys/ownertrust.txt", 0o600), ownertrust)
+        if selected_icons:
+            zf.writestr(
+                zip_info("icons/" + ICON_INDEX_NAME, 0o600),
+                json.dumps(selected_icons, ensure_ascii=False).encode("utf-8"),
+            )
+        for fname, raw in sorted(icon_files.items()):
+            zf.writestr(zip_info("icons/" + fname, 0o600), raw)
     return buffer.getvalue(), summary
 
 
@@ -957,6 +1371,7 @@ def parse_backup_zip(data):
         manifest = None
         store = []
         keys = {}
+        icons = {}
         for info in infos:
             name = info.filename
             if "\\" in name or name.startswith("/"):
@@ -981,13 +1396,20 @@ def parse_backup_zip(data):
                 store.append((rel, raw, mode, is_dir))
             elif parts[0] == "keys" and len(parts) == 2:
                 keys[parts[1]] = raw
-        if not isinstance(manifest, dict) or manifest.get("format") != PASS_BACKUP_FORMAT:
+            elif parts[0] == "icons" and len(parts) == 2:
+                icons[parts[1]] = raw
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get("format") != PASS_BACKUP_FORMAT
+        ):
             raise ValueError("That file is not a password backup")
         if int(manifest.get("version") or 0) > PASS_BACKUP_VERSION:
-            raise ValueError("This backup was made by a newer version of the password card")
+            raise ValueError(
+                "This backup was made by a newer version of the password card"
+            )
         if not store and "private.asc" not in keys and "public.asc" not in keys:
             raise ValueError("The backup has no password data in it")
-        return manifest, store, keys
+        return manifest, store, keys, icons
 
 
 def import_backup_keys(keys):
@@ -1003,21 +1425,96 @@ def import_backup_keys(keys):
             continue
         r = subprocess.run(
             ["gpg", "--batch", "--quiet", "--yes", "--import"],
-            input=raw, capture_output=True, env=ENV, timeout=GPG_TIMEOUT,
+            input=raw,
+            capture_output=True,
+            env=ENV,
+            timeout=GPG_TIMEOUT,
         )
         if r.returncode != 0:
             msg = r.stderr.decode(errors="replace").strip().splitlines()
-            raise ValueError("Could not import the backup keys" + (": " + msg[-1] if msg else ""))
+            raise ValueError(
+                "Could not import the backup keys" + (": " + msg[-1] if msg else "")
+            )
     trust = keys.get("ownertrust.txt")
     if trust:
         subprocess.run(
             ["gpg", "--batch", "--quiet", "--yes", "--import-ownertrust"],
-            input=trust, capture_output=True, env=ENV, timeout=GPG_TIMEOUT,
+            input=trust,
+            capture_output=True,
+            env=ENV,
+            timeout=GPG_TIMEOUT,
         )
 
 
+def restore_backup_icons(icons, entries):
+    """Restore cached site icons from a backup into the local cache."""
+    if not icons:
+        # An older backup has no icons: forget any local mapping that might
+        # belong to a previous store entry with the same name.
+        index = read_icon_index()
+        entry_set = set(entries)
+        kept = {name: fname for name, fname in index.items() if name not in entry_set}
+        if kept != index:
+            write_icon_index(kept)
+        return 0
+    cache = icon_cache_dir()
+    try:
+        cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError:
+        return 0
+    restored = 0
+    for fname, raw in icons.items():
+        if not safe_icon_filename(fname):
+            continue
+        tmp = None
+        try:
+            fd, tmp = tempfile.mkstemp(
+                prefix="." + fname + ".", suffix=".tmp", dir=str(cache)
+            )
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, cache / fname)
+            restored += 1
+        except OSError:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+    raw_index = icons.get(ICON_INDEX_NAME)
+    parsed = {}
+    if raw_index is not None:
+        try:
+            parsed = json.loads(raw_index.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            parsed = {}
+        if not isinstance(parsed, dict):
+            parsed = {}
+    entry_set = set(entries)
+    kept = {}
+    for name, fname in parsed.items():
+        if (
+            name in entry_set
+            and safe_icon_filename(fname)
+            and (cache / fname).is_file()
+        ):
+            kept[name] = fname
+    # Drop mappings for restored entry names when the backup did not carry an
+    # icon for them; meta will rebuild them from the restored URLs if a cached
+    # local icon happens to exist.
+    if raw_index is None:
+        current = read_icon_index()
+        current.update(kept)
+        kept = current
+        for name in entry_set:
+            kept.pop(name, None)
+    write_icon_index(kept)
+    return restored
+
+
 def restore_backup_zip(data, passphrase="", make_safety=True, safety_dir=None):
-    manifest, store, keys = parse_backup_zip(data)
+    manifest, store, keys, backup_icons = parse_backup_zip(data)
     root = store_dir()
 
     safety = None
@@ -1029,14 +1526,20 @@ def restore_backup_zip(data, passphrase="", make_safety=True, safety_dir=None):
             has_any = False
         if has_any:
             if not passphrase:
-                safety_error = "Enter the master password to keep a copy of the current store"
+                safety_error = (
+                    "Enter the master password to keep a copy of the current store"
+                )
             else:
                 try:
                     try:
                         raw, _summary = build_backup_zip(passphrase, root)
                     except BackupError as e:
-                        if "No public GPG key" in (e.detail or "") or "No private GPG key" in (e.detail or ""):
-                            raw, _summary = build_backup_zip(passphrase, root, include_keys=False)
+                        if "No public GPG key" in (
+                            e.detail or ""
+                        ) or "No private GPG key" in (e.detail or ""):
+                            raw, _summary = build_backup_zip(
+                                passphrase, root, include_keys=False
+                            )
                         else:
                             raise
                     target = unique_backup_path(
@@ -1083,9 +1586,11 @@ def restore_backup_zip(data, passphrase="", make_safety=True, safety_dir=None):
 
     entries = list_entries(root)
     folders = list_folders(root)
+    restored_icons = restore_backup_icons(backup_icons, entries)
     summary = {
         "entries": len(entries),
         "folders": len(folders),
+        "icons": restored_icons,
         "publicKey": bool(keys.get("public.asc")),
         "privateKey": bool(keys.get("private.asc")),
     }
@@ -1102,13 +1607,19 @@ def cmd_backup(_args):
         raw, summary = build_backup_zip(passphrase, root)
     except BackupError as e:
         return fail(e.title, e.detail)
-    directory = Path(inp.get("dir")).expanduser() if inp.get("dir") else default_backup_dir()
+    directory = (
+        Path(inp.get("dir")).expanduser() if inp.get("dir") else default_backup_dir()
+    )
     try:
-        target = unique_backup_path(directory, "pass-backup-" + time.strftime("%Y%m%d-%H%M%S"))
+        target = unique_backup_path(
+            directory, "pass-backup-" + time.strftime("%Y%m%d-%H%M%S")
+        )
         write_private_file(target, raw)
     except OSError as e:
         return fail("Could not save the backup", str(e))
-    out({"ok": True, "path": str(target), "dir": str(target.parent), "summary": summary})
+    out(
+        {"ok": True, "path": str(target), "dir": str(target.parent), "summary": summary}
+    )
     return 0
 
 
@@ -1134,42 +1645,57 @@ def cmd_restore(_args):
         )
     except ValueError as e:
         return fail("Could not restore the backup", str(e))
-    out({
-        "ok": True,
-        "restored": result["summary"],
-        "safetyBackup": result["safetyBackup"],
-        "safetyError": result["safetyError"],
-    })
+    out(
+        {
+            "ok": True,
+            "restored": result["summary"],
+            "safetyBackup": result["safetyBackup"],
+            "safetyError": result["safetyError"],
+        }
+    )
     return 0
 
 
 def cmd_list_backups(_args):
     inp = read_input()
-    directory = Path(inp.get("dir")).expanduser() if inp.get("dir") else default_backup_dir()
+    directory = (
+        Path(inp.get("dir")).expanduser() if inp.get("dir") else default_backup_dir()
+    )
     found = []
     if directory.is_dir():
         for path in directory.glob("*.zip"):
-            if not (path.name.startswith("pass-backup-") or path.name.startswith("pre-restore-")):
+            if not (
+                path.name.startswith("pass-backup-")
+                or path.name.startswith("pre-restore-")
+            ):
                 continue
             try:
                 with zipfile.ZipFile(path) as zf:
                     manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
-                if not isinstance(manifest, dict) or manifest.get("format") != PASS_BACKUP_FORMAT:
+                if (
+                    not isinstance(manifest, dict)
+                    or manifest.get("format") != PASS_BACKUP_FORMAT
+                ):
                     continue
             except Exception:
                 continue
-            found.append({
-                "path": str(path),
-                "name": path.name,
-                "createdAtMs": int(manifest.get("createdAtMs") or path.stat().st_mtime * 1000),
-                "auto": path.name.startswith("pre-restore-"),
-                "summary": {
-                    "entries": int(manifest.get("entries") or 0),
-                    "folders": int(manifest.get("folders") or 0),
-                    "publicKey": bool(manifest.get("publicKey")),
-                    "privateKey": bool(manifest.get("privateKey")),
-                },
-            })
+            found.append(
+                {
+                    "path": str(path),
+                    "name": path.name,
+                    "createdAtMs": int(
+                        manifest.get("createdAtMs") or path.stat().st_mtime * 1000
+                    ),
+                    "auto": path.name.startswith("pre-restore-"),
+                    "summary": {
+                        "entries": int(manifest.get("entries") or 0),
+                        "folders": int(manifest.get("folders") or 0),
+                        "icons": int(manifest.get("icons") or 0),
+                        "publicKey": bool(manifest.get("publicKey")),
+                        "privateKey": bool(manifest.get("privateKey")),
+                    },
+                }
+            )
     found.sort(key=lambda b: b["createdAtMs"], reverse=True)
     out({"ok": True, "dir": str(directory), "backups": found[:30]})
     return 0
@@ -1187,13 +1713,19 @@ def run_picker(folder):
             cmd += ["--file-filter=Password backups | *.zip"]
     elif shutil.which("kdialog"):
         cmd = ["kdialog", "--title", title]
-        cmd += ["--getexistingdirectory", start] if folder else ["--getopenfilename", start, "*.zip"]
+        cmd += (
+            ["--getexistingdirectory", start]
+            if folder
+            else ["--getopenfilename", start, "*.zip"]
+        )
     elif shutil.which("yad"):
         cmd = ["yad", "--file", "--title=" + title, "--filename=" + start]
         if folder:
             cmd.insert(2, "--directory")
     else:
-        return fail("No file chooser found", "Install zenity or kdialog, or type the path.")
+        return fail(
+            "No file chooser found", "Install zenity or kdialog, or type the path."
+        )
     result = subprocess.run(cmd, capture_output=True, text=True)
     chosen = result.stdout.strip()
     if result.returncode != 0 or not chosen:
@@ -1215,14 +1747,131 @@ def cmd_pick_file(_args):
 
 
 def cmd_status(_args):
+    out(store_status())
+    return 0
+
+
+def cmd_init(_args):
+    """Create the GPG key pair and/or the password store from the card."""
+    inp = read_input()
+    if not shutil.which("gpg"):
+        return fail("gpg is not installed")
     root = store_dir()
+    mode = str(inp.get("mode") or "generate").strip().lower()
+    existing_ids = recipients(root, root / "x.gpg") if root.is_dir() else []
+    # Never replace a store that already has entries or configured keys.
+    if existing_ids and list_entries(root):
+        return fail(
+            "Store already set up",
+            "This password store already has keys and entries.",
+        )
+    if mode not in ("generate", "existing"):
+        return fail("Unknown setup mode")
+    generated = False
+    key_uid = ""
+    if mode == "generate":
+        name = str(inp.get("name") or "").strip()
+        email = str(inp.get("email") or "").strip()
+        passphrase = str(inp.get("passphrase") or "")
+        if not name:
+            return fail("Your name is needed", "Enter a name for the new GPG key.")
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+            return fail(
+                "Check the email address", "Use an address like you@example.com."
+            )
+        if len(passphrase) < 6:
+            return fail(
+                "Choose a master password",
+                "Use at least 6 characters so the key can be protected.",
+            )
+        for key in gpg_list_keys(True):
+            if email.lower() in (key.get("uid") or "").lower():
+                return fail(
+                    "A key already exists",
+                    "There is already a secret key for %s. Use that key instead."
+                    % email,
+                )
+        uid = "%s <%s>" % (name, email)
+        try:
+            r = subprocess.run(
+                [
+                    "gpg",
+                    "--batch",
+                    "--pinentry-mode",
+                    "loopback",
+                    "--passphrase-fd",
+                    "0",
+                    "--quick-gen-key",
+                    uid,
+                    "default",
+                    "default",
+                    "never",
+                ],
+                input=(passphrase + "\n").encode(),
+                capture_output=True,
+                env=ENV,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            return fail("gpg timed out", "Creating the key took too long.")
+        if r.returncode != 0:
+            err = r.stderr.decode(errors="replace").strip()
+            return fail(
+                "Could not create the key",
+                err.splitlines()[-1] if err else "gpg refused to create the key.",
+            )
+        matches = [
+            k
+            for k in gpg_list_keys(True)
+            if email.lower() in (k.get("uid") or "").lower()
+            or email.lower() == (k.get("email") or "").lower()
+        ]
+        if not matches:
+            return fail(
+                "Could not find the new key",
+                "gpg created a key but it could not be listed afterwards.",
+            )
+        key = matches[0]
+        recipient = key.get("fingerprint") or key.get("keyid")
+        key_uid = key.get("uid") or uid
+        generated = True
+    else:
+        wanted = str(inp.get("recipient") or "").strip()
+        if not wanted:
+            return fail("Choose a key", "Select one of your GPG keys first.")
+        matches = [
+            k
+            for k in gpg_list_keys(True)
+            if wanted
+            in (
+                k.get("fingerprint", ""),
+                k.get("keyid", ""),
+                k.get("email", ""),
+                k.get("uid", ""),
+            )
+        ]
+        if not matches:
+            return fail(
+                "Key not found",
+                "No secret key matches that choice. Choose another key.",
+            )
+        key = matches[0]
+        recipient = key.get("fingerprint") or key.get("keyid")
+        key_uid = key.get("uid") or recipient
+
+    try:
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(root, 0o700)
+        write_private(root / ".gpg-id", (recipient + "\n").encode())
+    except OSError as e:
+        return fail("Could not create the password store", str(e))
     out(
         {
+            "ok": True,
             "store": str(root),
-            "exists": root.is_dir(),
-            "gpg": shutil.which("gpg") is not None,
-            "gpgId": bool(recipients(root, root / "x.gpg")) if root.is_dir() else False,
-            "count": len(list_entries(root)),
+            "recipient": recipient,
+            "generated": generated,
+            "uid": key_uid,
         }
     )
     return 0
@@ -1239,43 +1888,31 @@ def cmd_list(_args):
     return 0
 
 
-def cmd_unlock(_args):
-    inp = read_input()
-    pw = inp.get("passphrase", "")
-    root = store_dir()
-    if not shutil.which("gpg"):
-        return fail("gpg is not installed")
-    if not root.is_dir():
-        return fail("No password store", "Expected one at %s" % root)
-    entries = list_entries(root)
-    if not pw:
-        return fail("wrong", "Enter the password")
-    if not entries:
-        out({"ok": True, "entries": [], "folders": list_folders(root)})
-        return 0
-    # A password gpg-agent still remembers would be accepted whatever was
-    # typed, so make it forget first: then only a matching key passphrase can
-    # decrypt an entry. Stores can have different .gpg-id values in different
-    # folders, so try every entry until one is successfully decrypted.
-    subprocess.run(["gpgconf", "--reload", "gpg-agent"], capture_output=True, env=ENV)
-    first_problem = None
-    for name in entries:
-        r = decrypt(entry_path(root, name), pw)
-        if r.returncode == 0:
-            out({"ok": True, "entries": entries, "folders": list_folders(root)})
-            return 0
-        if first_problem is None:
-            first_problem = gpg_problem(r.stderr)
-    code, msg = first_problem or ("gpg", "No entry could be decrypted")
-    return fail(code, msg)
+def codes_for_meta(meta):
+    """Compute live TOTP codes for every OTP token in a meta map."""
+    codes = {}
+    nxt = None
+    for name, item in meta.items():
+        for index, account in enumerate(item.get("otps") or []):
+            cid = "%s::otp:%d" % (name, index)
+            uri = account.get("uri") if isinstance(account, dict) else ""
+            try:
+                code, period, left = totp(uri)
+            except Exception as exc:
+                codes[cid] = {"error": str(exc)}
+                continue
+            codes[cid] = {"code": code, "period": period, "left": round(left, 3)}
+            nxt = left if nxt is None else min(nxt, left)
+    return codes, (nxt if nxt is not None else 30)
 
 
-def cmd_meta(_args):
-    inp = read_input()
-    pw = inp.get("passphrase", "")
-    root = store_dir()
+def scan_store(root, pw, migrate=False):
+    """Decrypt all entries once and return meta, errors, live codes and the
+    delay until the next code rotates. With migrate=True, entries still in
+    the legacy pass layout are re-encrypted once in the labelled layout."""
     meta = {}
     errors = []
+    changed = []
     names = list_entries(root)
 
     def work(name):
@@ -1287,20 +1924,37 @@ def cmd_meta(_args):
     # Every entry is its own gpg process, so decrypting them side by side is
     # much faster than one after another on a store of a few hundred entries.
     workers = max(1, min(6, os.cpu_count() or 2, len(names)))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        results = dict(pool.map(work, names))
+    if names:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            results = dict(pool.map(work, names))
+    else:
+        results = {}
 
     for name in names:
         r = results[name]
         if isinstance(r, Exception) or r.returncode != 0:
-            code, msg = ("gpg", str(r)) if isinstance(r, Exception) else gpg_problem(r.stderr)
+            code, msg = (
+                ("gpg", str(r)) if isinstance(r, Exception) else gpg_problem(r.stderr)
+            )
             # Unlock already verified the passphrase against the store's
             # first entry. A later entry can use another .gpg-id (and thus a
             # different key/passphrase), so record that failure per entry
             # instead of hiding the entire OTP index or relocking the card.
             errors.append({"name": name, "error": code, "detail": msg})
             continue
-        e = parse_entry(r.stdout.decode(errors="replace"))
+        text = r.stdout.decode(errors="replace")
+        e = parse_entry(text)
+        if migrate and not is_labelled_entry(text):
+            path = entry_path(root, name)
+            ids = recipients(root, path)
+            if ids:
+                data, _problem = encrypt_bytes(ids, build_entry(e).encode())
+                if data is not None:
+                    try:
+                        write_private(path, data)
+                        changed.append(path)
+                    except OSError:
+                        pass
         item = {"user": e["user"], "url": e["url"], "hasPassword": e["password"] != ""}
         if e["otps"]:
             accounts = []
@@ -1317,10 +1971,74 @@ def cmd_meta(_args):
                 account=accounts[0]["account"],
             )
         meta[name] = item
+    if changed:
+        git_commit(root, "Convert entries to labelled layout", changed)
     # Refresh the entry -> icon index from what is already cached (no network),
     # so the next popup open can show the icons straight away.
     update_icon_index({n: m.get("url") or "" for n, m in meta.items()})
-    out({"meta": meta, "errors": errors})
+    codes, nxt = codes_for_meta(meta)
+    return meta, errors, codes, nxt
+
+
+def cmd_unlock(_args):
+    inp = read_input()
+    pw = inp.get("passphrase", "")
+    root = store_dir()
+    if not shutil.which("gpg"):
+        return fail("gpg is not installed")
+    if not root.is_dir():
+        return fail("No password store", "Expected one at %s" % root)
+    entries = list_entries(root)
+    if not pw:
+        return fail("wrong", "Enter the password")
+    if not entries:
+        out(
+            {
+                "ok": True,
+                "entries": [],
+                "folders": list_folders(root),
+                "meta": {},
+                "errors": [],
+                "codes": {},
+                "next": 30,
+            }
+        )
+        return 0
+    # A password gpg-agent still remembers would be accepted whatever was
+    # typed, so make it forget first: then only a matching key passphrase can
+    # decrypt an entry. Stores can have different .gpg-id values in different
+    # folders, so scan all entries once: any successfully decrypted entry
+    # proves the password, and the same scan already produces the metadata and
+    # live OTP codes the card needs next (no extra helper round trips).
+    subprocess.run(["gpgconf", "--reload", "gpg-agent"], capture_output=True, env=ENV)
+    meta, errors, codes, nxt = scan_store(root, pw, migrate=True)
+    if not meta:
+        if errors:
+            code = errors[0].get("error") or "gpg"
+            msg = errors[0].get("detail") or "No entry could be decrypted"
+        else:
+            code, msg = "gpg", "No entry could be decrypted"
+        return fail(code, msg)
+    out(
+        {
+            "ok": True,
+            "entries": entries,
+            "folders": list_folders(root),
+            "meta": meta,
+            "errors": errors,
+            "codes": codes,
+            "next": nxt,
+        }
+    )
+    return 0
+
+
+def cmd_meta(_args):
+    inp = read_input()
+    pw = inp.get("passphrase", "")
+    root = store_dir()
+    meta, errors, codes, nxt = scan_store(root, pw)
+    out({"meta": meta, "errors": errors, "codes": codes, "next": nxt})
     return 0
 
 
@@ -1466,6 +2184,7 @@ def cmd_remove(args):
         return fail("Not found", "There is no entry called %s" % args[0])
     path.unlink()
     prune_empty(root, path.parent)
+    cleanup_icon_cache(root)
     git_commit(root, "Remove %s" % clean_name(args[0]), [path])
     out({"ok": True})
     return 0
@@ -1499,6 +2218,7 @@ def cmd_folder(_args):
             return fail("Not found", "There is no folder called %s" % name)
         shutil.rmtree(path)
         prune_empty(root, path.parent)
+        cleanup_icon_cache(root)
         git_commit(root, "Remove folder %s" % name, [path])
         out({"ok": True})
         return 0
@@ -1548,6 +2268,7 @@ def cmd_move(_args):
         new_ids = recipients(root, new_dir / "moved.gpg")
         affected = []
         if not (old_dir / ".gpg-id").is_file():
+
             def collect(dirpath):
                 if dirpath != old_dir and (dirpath / ".gpg-id").is_file():
                     return
@@ -1719,6 +2440,7 @@ def cmd_forget(_args):
 
 COMMANDS = {
     "status": cmd_status,
+    "init": cmd_init,
     "list": cmd_list,
     "unlock": cmd_unlock,
     "meta": cmd_meta,

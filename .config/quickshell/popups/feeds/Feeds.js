@@ -136,12 +136,123 @@ function initial(text) {
     return s.length ? s.charAt(0).toUpperCase() : "?"
 }
 
-// Used only while the locally cached favicon is not available yet. The
-// Python feed helper prefers a site's declared icon and stores it locally.
-function faviconUrl(feed) {
-    if (!feed)
+// Paragraph blocks from plain text, one per line. The script normally sends
+// typed blocks; this covers an answer that only has flat text.
+function paragraphs(text) {
+    var out = []
+    var parts = (text || "").split(/\n+/)
+    for (var i = 0; i < parts.length; i++) {
+        var t = parts[i].replace(/^\s+|\s+$/g, "")
+        if (t !== "")
+            out.push({ type: "p", text: t })
+    }
+    return out
+}
+
+// "example.com" from an address.
+function host(url) {
+    return (url || "").replace(/^[a-z]+:\/\/(www\.)?/i, "").split(/[\/?#]/)[0]
+}
+
+// "4:05" or "1:02:03" from seconds.
+function clock(seconds) {
+    var total = Math.max(0, Math.floor(Number(seconds) || 0))
+    var h = Math.floor(total / 3600)
+    var m = Math.floor((total % 3600) / 60)
+    var s = total % 60
+    var ss = s < 10 ? "0" + s : String(s)
+    if (h > 0) {
+        var mm = m < 10 ? "0" + m : String(m)
+        return h + ":" + mm + ":" + ss
+    }
+    return m + ":" + ss
+}
+
+// The transcript segment playing at `seconds`, or -1 before the first one.
+// Transcript segments are ordered by start time.
+function activeSegment(segments, seconds) {
+    if (!segments || segments.length === 0)
+        return -1
+    var at = Number(seconds) || 0
+    var found = -1
+    for (var i = 0; i < segments.length; i++) {
+        if (Number(segments[i].start) <= at)
+            found = i
+        else
+            break
+    }
+    return found
+}
+
+// The word being spoken at `seconds` inside a segment's word timings, or -1
+// before the first word / between words.
+function activeWord(words, seconds) {
+    if (!words || words.length === 0)
+        return -1
+    var at = Number(seconds) || 0
+    var found = -1
+    for (var i = 0; i < words.length; i++) {
+        var start = Number(words[i].start)
+        if (!isFinite(start))
+            start = 0
+        if (start <= at)
+            found = i
+        else
+            break
+    }
+    if (found < 0)
+        return -1
+    var end = Number(words[found].end)
+    if (isFinite(end) && end > 0 && at >= end)
+        return -1
+    return found
+}
+
+function escapeHtml(text) {
+    return String(text == null ? "" : text)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+}
+
+// Rich-text markup for a segment's words, with the current word carrying a
+// plain highlight background and every other word appearing as normal text.
+function wordMarkup(words, activeIndex, highlight) {
+    if (!words || words.length === 0)
         return ""
-    var url = feed.site || feed.url || ""
-    var match = /^(https?:\/\/[^/]+)/i.exec(url)
-    return match ? match[1] + "/favicon.ico" : ""
+    var out = ""
+    var color = highlight || "#0A84FF"
+    for (var i = 0; i < words.length; i++) {
+        var word = words[i] || {}
+        var raw = String(word.text == null ? "" : word.text)
+        if (raw === "\n" || raw === "\n\n") {
+            out += raw
+            continue
+        }
+        if (out !== "" && !word.join && out.charAt(out.length - 1) !== "\n")
+            out += " "
+        var escaped = escapeHtml(raw)
+        if (i === activeIndex)
+            out += '<span style="background-color:' + color
+                + ';color:#ffffff;">' + escaped + "</span>"
+        else
+            out += escaped
+    }
+    return out.replace(/\n/g, "<br/>")
+}
+
+// The line a lyric view should show as current. Once the last word of the
+// active line has been heard it is the next line, without waiting through the
+// pause for that line to start.
+function lyricLine(segments, activeIndex, seconds) {
+    if (!segments || activeIndex < 0 || activeIndex >= segments.length - 1)
+        return activeIndex
+    var segment = segments[activeIndex]
+    var words = segment.words || []
+    var last = words.length > 0 ? words[words.length - 1] : null
+    var end = Number(last && last.end > 0 ? last.end : segment.end)
+    // A short beat lets the last word finish fading in.
+    return end > Number(segment.start) && seconds >= end + 0.15
+        ? activeIndex + 1 : activeIndex
 }

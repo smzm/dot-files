@@ -19,7 +19,7 @@ PanelWindow {
     readonly property var button: BarState.schedulerFor(modelData.name)
     readonly property real windowWidth: 392
     // Centre of the icon and the bar-local edge from which the card grows.
-    readonly property real iconX: button ? button.x + button.width / 2 : modelData.width / 2
+    readonly property real iconX: button ? button.x + button.shiftX + button.width / 2 : modelData.width / 2
     readonly property real iconTop: button ? button.y : 6
     readonly property real iconBottom: button ? button.y + button.height : Theme.barHeight - 6
     readonly property real edgeMargin: BarState.bottomDocked

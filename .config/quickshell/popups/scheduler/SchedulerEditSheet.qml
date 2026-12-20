@@ -2,11 +2,12 @@ import QtQuick
 import "SchedulerUtils.js" as SchedulerUtils
 import "../../common"
 
-// "Update" sheet for a project, module or task: name, description and (for a
-// task) duration. Fill its page (anchors.fill: parent, high z); it is inert
-// until openFor() is called. A click on the dimmed area, Escape or Cancel
-// closes it. While open it registers itself as the card's `overlay`, so the
-// card's Escape handling closes it before navigating back.
+// "Update" sheet for a project, module or task: name, description, a project's
+// colour palette and (for a task) duration. Fill its page (anchors.fill:
+// parent, high z); it is inert until openFor() is called. A click on the dimmed
+// area, Escape or Cancel closes it. While open it registers itself as the
+// card's `overlay`, so the card's Escape handling closes it before navigating
+// back.
 Item {
     id: root
 
@@ -17,17 +18,21 @@ Item {
     property string kind: "task"
     property string itemId: ""
     property int duration: 60
+    property string itemColor: SchedulerUtils.COLORS[0]
     property bool submitting: false
 
-    readonly property bool typing: nameField.activeFocus || descField.activeFocus || durationChips.typing
+    readonly property bool typing: nameField.activeFocus || descField.activeFocus
+        || durationChips.typing || (hasColor && colorPicker.typing)
     readonly property bool isTask: kind === "task"
+    readonly property bool hasColor: kind === "project"
+    readonly property var activeTint: hasColor ? itemColor : tint
     readonly property string kindLabel: kind === "project" ? "project" : kind === "module" ? "module" : "task"
 
     anchors.fill: parent
     visible: opened || fade.running
     enabled: opened
 
-    function openFor(itemKind, id, name, desc, minutes) {
+    function openFor(itemKind, id, name, desc, minutes, color) {
         if (!id)
             return
         SchedulerData.actionError = ""
@@ -35,6 +40,14 @@ Item {
         itemId = id
         duration = minutes > 0 ? minutes : 60
         submitting = false
+        let n = SchedulerUtils.normalizeHex(color, "")
+        if (n === "" && itemKind === "project") {
+            const project = SchedulerUtils.findProject(SchedulerData.projects, id)
+            n = SchedulerUtils.normalizeHex(project ? project.color : "", "")
+        }
+        itemColor = n !== "" ? n : SchedulerUtils.COLORS[0]
+        if (itemKind === "project")
+            colorPicker.setColor(itemColor)
         nameField.text = name || ""
         descField.text = desc || ""
         opened = true
@@ -63,7 +76,8 @@ Item {
         if (name === "" || submitting)
             return
         submitting = true
-        SchedulerData.updateItem(kind, itemId, name, descField.text, duration, ok => {
+        SchedulerData.updateItem(kind, itemId, name, descField.text, duration,
+            root.hasColor ? root.itemColor : "", ok => {
             root.submitting = false
             if (ok)
                 root.close()
@@ -99,13 +113,15 @@ Item {
 
     Rectangle {
         id: sheet
+        objectName: "editSheetPanel"
         x: 12
         width: parent.width - 24
-        height: root.isTask ? 190 : 154
+        height: root.isTask ? 190
+            : root.hasColor ? 127 + colorPicker.implicitHeight + 52 : 170
         radius: 16
         color: "#FF1C1C1E"
         border.width: 1
-        border.color: root.opened ? SchedulerUtils.colorAlpha(root.tint, 0.6) : Theme.alpha(Theme.text, 0.1)
+        border.color: root.opened ? SchedulerUtils.colorAlpha(root.activeTint, 0.6) : Theme.alpha(Theme.text, 0.1)
         opacity: root.opened ? 1 : 0
         y: parent.height - height - 12 + (root.opened ? 0 : height + 24)
 
@@ -126,7 +142,7 @@ Item {
                 name: "edit"
                 size: 13
                 strokeWidth: 2.1
-                color: SchedulerUtils.lighten(root.tint, 0.25)
+                color: SchedulerUtils.lighten(root.activeTint, 0.25)
             }
             Text {
                 font.hintingPreference: Font.PreferDefaultHinting
@@ -165,7 +181,7 @@ Item {
             color: Theme.surface
             border.width: 1
             border.color: SchedulerData.actionError !== "" ? Theme.critical
-                : nameField.activeFocus ? SchedulerUtils.lighten(root.tint, 0.1) : Theme.alpha(Theme.text, 0.1)
+                : nameField.activeFocus ? SchedulerUtils.lighten(root.activeTint, 0.1) : Theme.alpha(Theme.text, 0.1)
             Behavior on border.color { ColorAnimation { duration: 120 } }
 
             TextInput {
@@ -207,7 +223,7 @@ Item {
             radius: 10
             color: Theme.surface
             border.width: 1
-            border.color: descField.activeFocus ? SchedulerUtils.lighten(root.tint, 0.1) : Theme.alpha(Theme.text, 0.1)
+            border.color: descField.activeFocus ? SchedulerUtils.lighten(root.activeTint, 0.1) : Theme.alpha(Theme.text, 0.1)
             Behavior on border.color { ColorAnimation { duration: 120 } }
 
             TextInput {
@@ -239,6 +255,16 @@ Item {
                 font.family: Theme.font
                 font.pixelSize: 12 * Theme.fontScale
             }
+        }
+
+        // Project colour palette (presets plus a custom colour).
+        SchedulerColorPicker {
+            id: colorPicker
+            visible: root.hasColor
+            x: 14
+            y: 127
+            width: parent.width - 28
+            onPicked: color => root.itemColor = color
         }
 
         // Task duration

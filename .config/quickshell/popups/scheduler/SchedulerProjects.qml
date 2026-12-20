@@ -68,7 +68,7 @@ Item {
     }
 
     // Right-click on a project card: Update, Change status, Remove. Remove
-    // only arms the card's cross, so it still asks before deleting.
+    // only arms the card's trash button, so it still asks before deleting.
     function openProjectMenu(project, card, x, y) {
         if (!controller || !project)
             return
@@ -95,7 +95,8 @@ Item {
         ]
         controller.openMenu(card, x, y, items, id => {
             if (id === "update")
-                editSheet.openFor("project", project.id, project.name, project.desc, 0)
+                editSheet.openFor("project", project.id, project.name, project.desc, 0,
+                    project.color || SchedulerUtils.COLORS[0])
             else if (id === "remove")
                 card.armRemove()
             else if (id.indexOf("status:") === 0)
@@ -136,7 +137,7 @@ Item {
                         // The same colour, lightened where needed so text and
                         // icons stay readable on the dark theme.
                         readonly property color readableTint: SchedulerUtils.readable(tint)
-                        // HoverHandler, not the MouseArea: the cross on top would
+                        // HoverHandler, not the MouseArea: the trash button on top would
                         // steal the MouseArea's hover and make it flicker.
                         readonly property bool hovered: cardHover.hovered
                         property bool removing: false
@@ -376,7 +377,7 @@ Item {
                             }
                         }
 
-                        // The only way to remove a project: a cross that asks first.
+                        // The only way to remove a project: a trash button that asks first.
                         SchedulerDeleteButton {
                             id: projectDelete
                             anchors { right: parent.right; top: parent.top; rightMargin: 9; topMargin: 8 }

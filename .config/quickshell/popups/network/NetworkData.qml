@@ -59,7 +59,7 @@ Singleton {
         if (!active || currentName === "" || pingProc.running)
             return
         pingProc.sampled = currentName
-        pingProc.command = [script, "ping", currentName, current.gateway || ""]
+        pingProc.command = ["python3", script, "ping", currentName, current.gateway || ""]
         pingProc.running = true
     }
 
@@ -69,7 +69,7 @@ Singleton {
         busy = label
         error = ""
         actionProc.secret = secret || ""
-        actionProc.command = [script].concat(args)
+        actionProc.command = ["python3", script].concat(args)
         actionProc.running = true
     }
 
@@ -79,7 +79,7 @@ Singleton {
 
     Process {
         id: statusProc
-        command: [root.script, "status"]
+        command: ["python3", root.script, "status"]
         stdout: StdioCollector {
             onStreamFinished: {
                 const d = root.parse(text)
@@ -130,7 +130,7 @@ Singleton {
 
     // Once per boot, re-applies what was switched off before the reboot.
     Process {
-        command: [root.script, "reconcile"]
+        command: ["python3", root.script, "reconcile"]
         running: true
         onExited: root.refresh()
     }

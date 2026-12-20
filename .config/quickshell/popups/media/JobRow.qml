@@ -20,6 +20,16 @@ Rectangle {
     radius: 14
     color: Theme.surface
 
+    // Height of two status lines for the current font. Hidden from layout;
+    // the status text reserves exactly this much whether it wraps or not.
+    Text {
+        id: statusLineProbe
+        visible: false
+        text: "Ag\nAg"
+        font.family: Theme.font
+        font.pixelSize: 10 * Theme.fontScale
+    }
+
     Column {
         anchors {
             left: parent.left; leftMargin: 14
@@ -52,11 +62,16 @@ Rectangle {
                     : root.going ? Theme.accent : "#8E8E93"
 
                 Behavior on width { NumberAnimation { duration: 200 } }
+                Behavior on color { ColorAnimation { duration: 160 } }
             }
         }
 
+        // Keep two lines of space whether the status fits on one line or
+        // wraps, so changing between progress, queued and paused does not
+        // re-center and shift the title and progress bar.
         Text {
             width: parent.width
+            height: Math.ceil(statusLineProbe.implicitHeight)
             text: MediaData.jobStatus(root.job)
             color: root.phase === "error" ? Theme.holiday
                 : root.asking ? Theme.accent : Theme.textMuted
@@ -65,6 +80,9 @@ Rectangle {
             elide: Text.ElideRight
             font.family: Theme.font
             font.pixelSize: 10 * Theme.fontScale
+            verticalAlignment: Text.AlignTop
+
+            Behavior on color { ColorAnimation { duration: 160 } }
         }
     }
 

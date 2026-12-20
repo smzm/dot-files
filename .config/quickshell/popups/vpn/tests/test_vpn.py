@@ -5,6 +5,8 @@ Nothing here needs root, NetworkManager or a network: the firewall text and
 routing commands are built as plain data, and external programs are mocked.
 """
 
+import time
+import threading
 import contextlib
 import importlib.util
 import io
@@ -1186,13 +1188,13 @@ class LoginTests(unittest.TestCase):
             self.assertTrue(s["profiles"]["u1"]["authSaved"])
             self.assertEqual(s["last"], "u1")
 
-    def test_a_failed_connection_does_not_count_as_a_saved_login(self):
+    def test_the_login_is_kept_after_a_failure_that_is_not_about_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             _, error, s = self.connect(
                 tmp, ("alice", "secret"), up_error="Timed out", last="u-previous"
             )
             self.assertEqual(error, "Timed out")
-            self.assertFalse(s["profiles"]["u1"].get("authSaved"))
+            self.assertTrue(s["profiles"]["u1"]["authSaved"])
             self.assertEqual(s["last"], "u-previous")
 
     def test_wrong_password_asks_again_and_shows_the_reason(self):
@@ -2600,7 +2602,7 @@ class LeakProtectionTests(unittest.TestCase):
                 "endpoint": "",
             }
 
-            def broken_snapshot(s, force=False):
+            def broken_snapshot(s, force=False, quick=False):
                 s["fwError"] = (
                     "nft: syntax error. All traffic is blocked until this is fixed"
                 )
@@ -2613,6 +2615,7 @@ class LeakProtectionTests(unittest.TestCase):
                 patch.object(ctl, "endpoint_ips", return_value=[]),
                 patch.object(ctl, "prepare_split", return_value=False),
                 patch.object(ctl, "scan_active", return_value={}),
+                patch.object(ctl, "active_vpns", return_value=[]),
                 patch.object(ctl, "snapshot", side_effect=broken_snapshot),
                 patch.object(ctl, "failure_lines", return_value=[]),
                 patch.object(
@@ -3443,6 +3446,87 @@ class CancelConnectTests(unittest.TestCase):
         with patch.object(ctl, "cmd_cancel", return_value={"ok": True}) as cancel:
             self.assertEqual(ctl.main(["cancel"]), {"ok": True})
         cancel.assert_called_once()
+
+
+class SwitchServerTests(unittest.TestCase):
+    def test_every_other_vpn_is_stopped_before_returning(self):
+        active = [["old1", "old2", "new"], ["old2", "new"], ["new"]]
+        with (
+            patch.object(ctl, "active_vpns", side_effect=active),
+            patch.object(ctl, "run", return_value=(0, "", "")) as run,
+            patch.object(ctl.time, "sleep"),
+        ):
+            ctl.down_others("new")
+        downed = [c.args[0][-1] for c in run.call_args_list]
+        self.assertEqual(downed, ["old1", "old2"])
+
+    def test_active_vpns_ignores_other_connections(self):
+        rows = [["a", "vpn"], ["b", "802-11-wireless"], ["c", "wireguard"]]
+        with patch.object(ctl, "table", return_value=rows):
+            self.assertEqual(ctl.active_vpns(), ["a", "c"])
+
+    def test_slow_dns_keeps_the_known_address(self):
+        release = threading.Event()
+        endpoint = {"host": "vpn.example", "ips": ["203.0.113.5"]}
+        with (
+            patch.object(ctl, "RESOLVE_WAIT", 0.05),
+            patch.object(ctl, "endpoint_ips", side_effect=lambda e: release.wait(5) and []),
+        ):
+            start = time.monotonic()
+            ctl.resolve_all([endpoint])
+        release.set()
+        self.assertLess(time.monotonic() - start, 1)
+        self.assertEqual(endpoint["ips"], ["203.0.113.5"])
+
+
+class StartOnBootTests(unittest.TestCase):
+    def test_a_selected_server_is_remembered_even_if_it_fails(self):
+        prof = {"uuid": "u2", "name": "x", "type": "openvpn", "needsAuth": True, "endpoint": ""}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "scan_profiles", return_value=[prof]),
+            patch.object(ctl, "stop_connect_runs"),
+            patch.object(ctl, "failure_lines", return_value=[]),
+            patch.object(ctl, "snapshot", return_value=([], {}, "", {})),
+        ):
+            with ctl.locked() as s:
+                s["last"] = "u1"
+            with self.assertRaises(RuntimeError):
+                ctl.cmd_connect("u2")
+            self.assertEqual((ctl.load()["selected"], ctl.load()["last"]), ("u2", "u1"))
+
+    def boot(self, act, current, info):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(ctl, "STATE", Path(tmp) / "vpn.json"),
+            patch.object(ctl, "read", return_value="new-boot"),
+            patch.object(ctl, "snapshot", return_value=([{"uuid": "u1"}, {"uuid": "u2"}], act, current, info)),
+            patch.object(ctl, "helper_version", return_value=ctl.HELPER_VERSION),
+            patch.object(ctl, "network_ready", return_value=True),
+            patch.object(ctl, "connect_runs", return_value=[]),
+            patch.object(ctl, "build_status", return_value={}),
+            patch.object(ctl.subprocess, "Popen") as popen,
+        ):
+            with ctl.locked() as s:
+                s.update(selected="u2", last="u1")
+                s["settings"]["autoconnect"] = True
+            ctl.cmd_tick()
+            return ctl.load(), popen.called
+
+    def test_boot_uses_the_selected_server(self):
+        s, started = self.boot({}, "", {})
+        self.assertEqual((s["wanted"], started), ("u2", True))
+
+    def test_boot_replaces_another_vpn_that_is_already_up(self):
+        info = {"state": "connected"}
+        s, started = self.boot({"u1": info}, "u1", info)
+        self.assertEqual((s["bootPending"], started), ("u2", True))
+
+    def test_a_half_made_tunnel_keeps_the_boot_request(self):
+        info = {"state": "connecting"}
+        s, _ = self.boot({"u2": info}, "u2", info)
+        self.assertEqual(s["bootPending"], "u2")
 
 
 if __name__ == "__main__":

@@ -26,14 +26,26 @@ QtObject {
     function removeProject(id, cb) { rec("removeProject", [id], cb) }
     function setStatus(k, id, s, cb) { rec("setStatus", [k, id, s], cb) }
     function bulkSetStatus(s, t, cb) { rec("bulkSetStatus", [s, t], cb) }
-    function updateItem(k, id, n, d, dur, cb) { rec("updateItem", [k, id, n, d, dur], cb) }
+    function updateItem(k, id, n, d, dur, color, cb) {
+        if (typeof color === "function") { cb = color; color = "" }
+        var a = [k, id, n, d, dur]
+        if (k !== "task" && color) a.push(color)
+        rec("updateItem", a, cb)
+    }
+    function moveItem(k, id, tk, tid, index, cb) { rec("moveItem", [k, id, tk, tid, index], cb) }
+    function undo(cb) { rec("undo", [], cb) }
     function cycleTask(id) { rec("cycleTask", [id]) }
     function addTask() {}
     function addModule() {}
-    function createProject() {}
+    function createProject(name, desc, color, cb) {
+        calls = calls.concat([{ name: "createProject", args: [name, desc, color] }])
+        if (cb) cb(nextOk ? "p1" : "")
+    }
     function setSleep() {}
     function setSleepOpen() {}
     function scheduleItem(day, kind, ref, start, dur, cb) { calls = calls.concat([{ name: "scheduleItem", args: [day, kind, ref, start, dur] }]); if (cb) cb({ ok: nextOk }) }
+    function retargetBlock(day, id, kind, ref, cb) { calls = calls.concat([{ name: "retargetBlock", args: [day, id, kind, ref] }]); if (cb) cb({ ok: nextOk }) }
+    function localDayKey() { return "2099-01-01" }
     function announce(t) { notice = t }
     function boxAdd(day, kind, ref, cb) { calls = calls.concat([{ name: "boxAdd", args: [day, kind, ref] }]); if (cb) cb({ ok: nextOk, duplicate: false }) }
     function pruneBox() {}

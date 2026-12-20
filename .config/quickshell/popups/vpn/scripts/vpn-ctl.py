@@ -35,6 +35,7 @@ SLICE = "qsvpn-bypass.slice"
 HELPER_VERSION = 11  # 11: proxy DNS-mark loop exemption, sing-box 1.14.x line; 10: fail-closed proxy lifecycle
 OLD_CIDR_LIMIT = 256  # what helper versions before 5 accepted in split.cidrs
 MAX_SPLIT_NETWORKS = 8192
+RESOLVE_WAIT = 2.0  # seconds, for a server whose addresses are already known
 LIST_TTL = 86400
 LIST_RETRY_TTL = 900
 LIST_MAX_DOMAINS = 64
@@ -246,6 +247,7 @@ def load():
         ("profiles", {}),
         ("wanted", ""),
         ("last", ""),
+        ("selected", ""),  # the person's latest pick: what Start on boot connects
         ("applied", ""),
         ("since", {}),
         ("geo", {}),
@@ -786,6 +788,29 @@ def endpoint_ips(e):
     return ips or e.get("ips", [])
 
 
+def resolve_all(endpoints):
+    """Look every server name up at once, before the firewall closes."""
+    if not endpoints:
+        return
+    found = {}
+    threads = [
+        threading.Thread(
+            target=lambda i=i, e=e: found.__setitem__(i, endpoint_ips(e)), daemon=True
+        )
+        for i, e in enumerate(endpoints)
+    ]
+    for t in threads:
+        t.start()
+    # With addresses from before, do not wait long: DNS through a dead tunnel
+    # can hang for many seconds. A first lookup gets all the time it needs.
+    known = all(e.get("ips") for e in endpoints)
+    deadline = time.monotonic() + RESOLVE_WAIT
+    for t in threads:
+        t.join(max(0, deadline - time.monotonic()) if known else None)
+    for i, e in enumerate(endpoints):
+        e["ips"] = found.get(i) or e.get("ips", [])
+
+
 def merge_endpoints(fresh, old):
     cache = {(e["host"], e["port"]): e.get("ips", []) for e in old}
     return [dict(e, ips=cache.get((e["host"], e["port"]), [])) for e in fresh]
@@ -793,17 +818,26 @@ def merge_endpoints(fresh, old):
 
 def scan_profiles(s):
     out, seen = [], set()
-    for uuid, name, kind in table("-f", "UUID,NAME,TYPE", "connection", "show"):
-        if kind not in ("vpn", "wireguard"):
-            continue
-        d = show(
+    rows = [
+        row for row in table("-f", "UUID,NAME,TYPE", "connection", "show")
+        if row[2] in ("vpn", "wireguard")
+    ]
+
+    def details(row):
+        return show(
             "-f",
             "connection.interface-name,connection.autoconnect,vpn.service-type,vpn.data",
             "connection",
             "show",
             "uuid",
-            uuid,
+            row[0],
         )
+
+    # One nmcli per profile: side by side, or a long server list makes every
+    # step of a switch slow.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        shown = list(pool.map(details, rows))
+    for (uuid, name, kind), d in zip(rows, shown):
         if kind == "vpn" and first(d, "vpn.service-type") != OVPN:
             continue
         if first(d, "connection.autoconnect").strip().lower() == "yes":
@@ -826,6 +860,7 @@ def scan_profiles(s):
                 "type": "openvpn" if kind == "vpn" else "wireguard",
                 "needsAuth": "password" in data.get("connection-type", "")
                 and not meta.get("authSaved"),
+                "hasLogin": "password" in data.get("connection-type", ""),
                 "endpoint": f"{eps[0]['host']}:{eps[0]['port']}" if eps else "",
                 "cc": meta.get("cc", ""),
                 "country": meta.get("country", ""),
@@ -877,6 +912,14 @@ def iface_with_ip(ip):
             if a.get("family") == "inet" and a.get("local") == ip:
                 return dev.get("ifname", "")
     return ""
+
+
+def active_vpns():
+    """Only the UUIDs of the active VPNs: cheap enough to poll."""
+    return [
+        uuid for uuid, kind in table("-f", "UUID,TYPE", "connection", "show", "--active")
+        if kind in ("vpn", "wireguard")
+    ]
 
 
 def scan_active():
@@ -1821,7 +1864,7 @@ def counters(iface):
     return (int(rx), int(tx)) if rx.isdigit() and tx.isdigit() else (0, 0)
 
 
-def snapshot(s, force=False):
+def snapshot(s, force=False, quick=False):
     profs = scan_profiles(s)
     act = scan_active()
     act.update(scan_proxy_active(s))
@@ -1852,7 +1895,7 @@ def snapshot(s, force=False):
         )
     if s["apps"] and not bypass_path():
         ensure_slice()
-    if (
+    if not quick and (
         s["domains"]
         or s["domainIps"]
         or any(
@@ -1963,7 +2006,7 @@ def cmd_tick():
             # Start-on-boot is a one-shot connection request. Keep it separate
             # from Auto-reconnect: turning Auto-reconnect off must not disable
             # the explicit request to connect once after the next boot.
-            boot_target = s["last"] if s["settings"]["autoconnect"] else ""
+            boot_target = (s["selected"] or s["last"]) if s["settings"]["autoconnect"] else ""
             s.update(
                 boot=boot,
                 applied="",
@@ -1980,11 +2023,12 @@ def cmd_tick():
             # Do not leave a stale wanted UUID or retry it forever.
             if s["wanted"] == boot_pending:
                 s["wanted"] = ""
-            if s["last"] == boot_pending:
-                s["last"] = ""
+            for key in ("last", "selected"):
+                if s[key] == boot_pending:
+                    s[key] = ""
             s["bootPending"] = ""
             boot_pending = ""
-        if boot_pending and current == boot_pending:
+        if boot_pending and current == boot_pending and info.get("state") == "connected":
             # NetworkManager may have brought the profile up independently.
             s["bootPending"] = ""
             boot_pending = ""
@@ -2027,7 +2071,7 @@ def cmd_tick():
         due = (2 if boot_pending == s["wanted"] else 5) * 2 ** min(s["fails"], 4)
         wants_vpn = bool(
             s["wanted"]
-            and not current
+            and (not current or (boot_pending == s["wanted"] and current != boot_pending))
             and not proxy_starting(s)
             and (s["settings"]["reconnect"] or boot_pending == s["wanted"])
             and not s["gaveUp"]
@@ -2041,7 +2085,14 @@ def cmd_tick():
             and not network_ready(strict=bool(boot_pending) and not s["ksOn"])
         )
         s["waitNet"] = waiting
-        if wants_vpn and not waiting and time.time() - s["tried"] >= due:
+        # A second `nmcli up` for the same server restarts its activation and
+        # fails the first one, so never retry while an attempt is running.
+        if (
+            wants_vpn
+            and not waiting
+            and time.time() - s["tried"] >= due
+            and not connect_runs(_processes(), os.getpid())
+        ):
             s["tried"] = time.time()
             subprocess.Popen(
                 [sys.executable, os.path.abspath(__file__), "reconnect"],
@@ -2473,6 +2524,39 @@ def cmd_servers():
     return {"ok": True, "updated": len(done)}
 
 
+def nm_escape(value):
+    """nmcli splits vpn.data and vpn.secrets at commas, so a comma or a
+    backslash inside a value must be escaped."""
+    return value.replace("\\", "\\\\").replace(",", "\\,")
+
+
+def down_others(uuid, wait=20):
+    """Turn off every other VPN. The requests don't wait (`-w 0`), so several
+    tunnels stop side by side; NetworkManager still lists one while it is
+    shutting down, so poll often until all are gone."""
+    end = time.monotonic() + wait
+    asked = {}
+    reason = ""
+    while True:
+        others = [u for u in active_vpns() if u != uuid]
+        if not others:
+            return
+        now = time.monotonic()
+        if now >= end:
+            raise VpnError("Could not turn off the previous VPN", reason)
+        for other in others:
+            # Ask again only if the first request seems to have been lost.
+            if other not in asked or now - asked[other] >= 2:
+                asked[other] = now
+                code, _, err = run(
+                    ["nmcli", "-w", "0", "connection", "down", "uuid", other],
+                    timeout=5,
+                )
+                if code != 0:
+                    reason = err
+        time.sleep(0.1)
+
+
 def store_credentials(uuid, user, password):
     """Keep the login in the NetworkManager profile (password-flags=0 means
     NetworkManager itself stores the password, root-only). The card only
@@ -2483,11 +2567,11 @@ def store_credentials(uuid, user, password):
         "uuid",
         uuid,
         "+vpn.data",
-        "username=" + user,
+        "username=" + nm_escape(user),
         "+vpn.data",
         "password-flags=0",
         "vpn.secrets",
-        "password=" + password,
+        "password=" + nm_escape(password),
     )
 
 
@@ -2571,23 +2655,48 @@ def prepare_split(uuid, kind, mode, forced=False, fallback_dns=False):
     network. Returns True for include mode."""
     include = mode == "include"
     never = "yes" if include else "no"
-    nm(
-        "connection",
-        "modify",
-        "uuid",
-        uuid,
-        "ipv4.never-default",
-        never,
-        "ipv6.never-default",
-        never,
-    )
-    for prop in ("ipv4.dns-priority", "ipv6.dns-priority"):
-        try:
-            # Negative: only this connection's DNS servers answer, so names are
-            # not asked of the local network behind the VPN's back.
-            nm("connection", "modify", "uuid", uuid, prop, "0" if include else "-100")
-        except RuntimeError:
-            pass  # a NetworkManager without that property
+    priority = "0" if include else "-100"
+    # One nmcli call for everything is much quicker than one per setting. An
+    # older NetworkManager rejects it as a whole, then set them one by one.
+    together = ["ipv4.never-default", never, "ipv6.never-default", never,
+                "ipv4.dns-priority", priority, "ipv6.dns-priority", priority]
+    if kind == "wireguard":
+        together += ["wireguard.ip4-auto-default-route", "no" if include else "default"]
+    try:
+        nm("connection", "modify", "uuid", uuid, *together)
+        quick = True
+    except RuntimeError:
+        quick = False
+    if not quick:
+        nm(
+            "connection",
+            "modify",
+            "uuid",
+            uuid,
+            "ipv4.never-default",
+            never,
+            "ipv6.never-default",
+            never,
+        )
+        for prop in ("ipv4.dns-priority", "ipv6.dns-priority"):
+            try:
+                # Negative: only this connection's DNS servers answer, so names are
+                # not asked of the local network behind the VPN's back.
+                nm("connection", "modify", "uuid", uuid, prop, priority)
+            except RuntimeError:
+                pass  # a NetworkManager without that property
+        if kind == "wireguard":
+            try:
+                nm(
+                    "connection",
+                    "modify",
+                    "uuid",
+                    uuid,
+                    "wireguard.ip4-auto-default-route",
+                    "no" if include else "default",
+                )
+            except RuntimeError:
+                pass  # older NetworkManager has no such property
     if fallback_dns and not include:
         # This server brought no DNS servers last time. With none, the guard
         # (which refuses plain DNS on every other interface) leaves the whole
@@ -2605,18 +2714,6 @@ def prepare_split(uuid, kind, mode, forced=False, fallback_dns=False):
                 )
         except RuntimeError:
             pass
-    if kind == "wireguard":
-        try:
-            nm(
-                "connection",
-                "modify",
-                "uuid",
-                uuid,
-                "wireguard.ip4-auto-default-route",
-                "no" if include else "default",
-            )
-        except RuntimeError:
-            pass  # older NetworkManager has no such property
     return include
 
 
@@ -2757,7 +2854,7 @@ def cmd_connect_proxy(uuid, profiling, creds, quiet):
                 s["proxyError"] = message
                 if quiet:
                     s["fails"] += 1
-                    s["gaveUp"] = s["fails"] >= 5
+                    s["gaveUp"] = s["fails"] >= 5 and (auth_fail or s.get("bootPending") != uuid)
             if auth_fail:
                 clear_proxy_credentials(uuid)
                 item = proxy_profile(s, uuid)
@@ -2773,7 +2870,20 @@ def cmd_connect_proxy(uuid, profiling, creds, quiet):
         raise VpnError(message, proxy_failure_detail(profile, "", use_creds))
 
 
+def timing(step, start):
+    """Add a line to the timing log of the latest connect."""
+    with contextlib.suppress(OSError):
+        with open(STATE.parent / "vpn-timing.log", "a") as log:
+            log.write(f"{time.monotonic() - start:7.2f}s  {step}\n")
+
+
 def cmd_connect(uuid, creds=None, quiet=False):
+    start = time.monotonic()
+    with contextlib.suppress(OSError):
+        (STATE.parent / "vpn-timing.log").unlink()
+    if not quiet:
+        # A new choice by the person replaces any attempt still running.
+        stop_connect_runs()
     with locked() as s:
         if quiet and (
             s["wanted"] != uuid
@@ -2791,33 +2901,39 @@ def cmd_connect(uuid, creds=None, quiet=False):
         if prof is None:
             raise RuntimeError("That server no longer exists")
         is_proxy = prof["type"] in PROXY_TYPES
+        if not quiet:
+            s.update(selected=uuid, bootPending="")
         if is_proxy:
             # The lock is released before the proxy connection starts.
             proxy_check = dict(prof)
         else:
             mode = effective_split(s)["mode"]
             forced = bool(s["profiles"].get(uuid, {}).get("forced"))
-            s.update(wanted=uuid, tried=time.time())
+            s.update(wanted=uuid, tried=time.time(), proxyStarting=False,
+                     proxyError="", proxyBootstrap={})
             if not quiet:
                 s.update(fails=0, gaveUp=False, bootPending="")
-            for e in s["profiles"].setdefault(uuid, {}).get("endpoints", []):
-                e["ips"] = endpoint_ips(e)  # resolved now, before the firewall closes
+            resolve_all(s["profiles"].setdefault(uuid, {}).get("endpoints", []))
             no_dns = bool(s["profiles"][uuid].get("noDns"))
+    timing("state read and server names resolved", start)
     if is_proxy:
         return cmd_connect_proxy(uuid, proxy_check, creds, quiet)
     try:
         if creds and creds[0] and creds[1]:
             store_credentials(uuid, *creds)
+            # Saved from the first try. A rejected login clears this again.
+            with locked() as s:
+                s["profiles"].setdefault(uuid, {})["authSaved"] = True
         elif prof["needsAuth"] and not creds:
             raise RuntimeError("This server needs a user name and password")
         forced = prepare_split(uuid, prof["type"], mode, forced, no_dns)
         with locked() as s:
             s["profiles"].setdefault(uuid, {})["forced"] = forced
-        for other in scan_active():
-            if other != uuid:
-                run(["nmcli", "connection", "down", "uuid", other])
+        timing("profile prepared", start)
+        down_others(uuid)
+        timing("previous VPN stopped", start)
         with locked() as s:
-            profs, act, *_ = snapshot(s, force=True)  # kill switch first
+            snapshot(s, force=True, quick=True)  # kill switch first
             unprotected = (
                 s["fwError"]
                 if s["settings"]["killswitch"] != "off" and Path(HELPER).exists()
@@ -2827,8 +2943,10 @@ def cmd_connect(uuid, creds=None, quiet=False):
             # The helper is installed but could not load the kill switch: do not
             # start a tunnel that would leak the moment it drops.
             raise RuntimeError("Not connecting without the kill switch: " + unprotected)
+        timing("firewall updated", start)
         nm("-w", "30" if quiet else "45", "connection", "up", "uuid", uuid,
            timeout=45 if quiet else 60)
+        timing("new server connected", start)
     except RuntimeError as e:
         lines = failure_lines() if prof["type"] == "openvpn" else []
         hint = lines[-1][:160] if lines else ""
@@ -2836,7 +2954,9 @@ def cmd_connect(uuid, creds=None, quiet=False):
             if quiet:
                 if network_ready():  # a drop of the uplink itself is not the server's fault
                     s["fails"] += 1
-                    s["gaveUp"] = s["fails"] >= 5
+                    # A refused login is not retried forever (account lockout).
+                    bad_login = prof["needsAuth"] or bool(hint and AUTH_FAILURE.search(hint))
+                    s["gaveUp"] = s["fails"] >= 5 and (bad_login or s.get("bootPending") != uuid)
                 else:
                     s["tried"] = 0
             else:
@@ -2856,8 +2976,9 @@ def cmd_connect(uuid, creds=None, quiet=False):
         s.update(last=uuid, connMode=mode, fails=0, gaveUp=False)
         if s.get("bootPending") == uuid:
             s["bootPending"] = ""
-        snapshot(s, force=True)
-    return {"ok": True}
+        state = snapshot(s, force=True)
+        status = build_status(s, *state)
+    return {"ok": True, "status": status}
 
 
 def cmd_disconnect():
@@ -3125,6 +3246,8 @@ def remove_proxy(uid):
         s["profiles"].pop(uid, None)
         if s["last"] == uid:
             s["last"] = ""
+        if s["selected"] == uid:
+            s["selected"] = ""
         if s.get("bootPending") == uid:
             s["bootPending"] = ""
         if s["geo"].get("uuid") == uid:
@@ -3147,6 +3270,8 @@ def cmd_remove(uuid):
         s["profiles"].pop(uuid, None)
         if s["last"] == uuid:
             s["last"] = ""
+        if s["selected"] == uuid:
+            s["selected"] = ""
         if s.get("bootPending") == uuid:
             s["bootPending"] = ""
         snapshot(s, force=True)
@@ -3482,6 +3607,9 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    # A replaced attempt is ended with SIGTERM. Leaving as an exception lets
+    # subprocess.run() kill the nmcli it is waiting on, so none is orphaned.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         print(json.dumps(main(sys.argv[1:])))
     except VpnError as e:

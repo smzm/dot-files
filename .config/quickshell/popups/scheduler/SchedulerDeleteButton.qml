@@ -1,13 +1,15 @@
 import QtQuick
+import QtQuick.Shapes
 import "../../common"
 
-// A cross that deletes only after an animated confirmation.
+// A trash button that deletes only after an animated confirmation.
 //
-//   idle   : a small round cross (22 px).
+//   idle   : a small round trash icon (22 px).
 //   armed  : click it and it grows leftwards into a "Delete" pill with a tick
-//            and a shrinking countdown bar. Click the pill to confirm. It
-//            folds back by itself when the countdown runs out, or shortly
-//            after the pointer leaves it (`hoverCancelMs`).
+//            and a red ring growing around the icon as the countdown runs out.
+//            Click the pill to confirm. It folds back by itself when the
+//            countdown runs out, or shortly after the pointer leaves it
+//            (`hoverCancelMs`).
 //
 // The item keeps a fixed footprint of `size` x `size`: the pill overflows to
 // the left, so it can sit in a corner of a card without shifting layout.
@@ -151,7 +153,7 @@ Item {
             Behavior on opacity { NumberAnimation { duration: root.armed ? 200 : 80 } }
         }
 
-        // Cross (idle) and tick (armed) cross-fade in the same spot.
+        // Trash (idle) and tick (armed) cross-fade in the same spot.
         Item {
             id: glyph
             anchors { right: parent.right; verticalCenter: parent.verticalCenter }
@@ -160,8 +162,8 @@ Item {
 
             Icon {
                 anchors.centerIn: parent
-                name: "close"
-                size: root.size * 0.55
+                name: "trash"
+                size: root.size * 0.58
                 strokeWidth: 2.4
                 color: mouse.containsMouse ? Theme.critical : Theme.textMuted
                 opacity: root.armed ? 0 : 1
@@ -183,13 +185,34 @@ Item {
             }
         }
 
-        // Countdown bar along the bottom edge.
-        Rectangle {
-            anchors { left: parent.left; bottom: parent.bottom }
-            height: 2
-            width: parent.width * root.progress
-            color: Theme.alpha(Theme.critical, 0.7)
-            visible: root.armed && !root.busy
+    }
+
+    // The confirmation line grows as a red circle around the icon itself
+    // instead of a straight bar along the bottom of the pill.
+    Shape {
+        id: ring
+        objectName: "confirmRing"
+        anchors.fill: parent
+        opacity: root.armed && !root.busy ? 1 : 0
+        visible: opacity > 0.01
+        preferredRendererType: Shape.CurveRenderer
+        Behavior on opacity { NumberAnimation { duration: 120 } }
+
+        ShapePath {
+            strokeColor: Theme.critical
+            strokeWidth: 2
+            fillColor: "transparent"
+            capStyle: ShapePath.RoundCap
+            PathAngleArc {
+                id: confirmArc
+                objectName: "confirmArc"
+                centerX: root.size / 2
+                centerY: root.size / 2
+                radiusX: root.size / 2 - 1
+                radiusY: root.size / 2 - 1
+                startAngle: -90
+                sweepAngle: 360 * (1 - root.progress)
+            }
         }
     }
 

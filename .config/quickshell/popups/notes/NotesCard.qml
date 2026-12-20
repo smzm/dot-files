@@ -23,7 +23,7 @@ Rectangle {
     // never be altered by the styling.
     property bool richOk: true
     // The size of the note's text. Headings are sized from it in MarkdownLive.js.
-    readonly property real bodySize: 15
+    readonly property real bodySize: NoteData.fontSize
 
     // Colours handed to the Markdown renderer as plain "#rrggbb" strings.
     readonly property var palette: ({
@@ -162,7 +162,8 @@ Rectangle {
     }
 
     function html(source, caret, display) {
-        return MarkdownLive.toHtml(source, caret, palette, { links: display, dropTrailing: display })
+        return MarkdownLive.toHtml(source, caret, palette, { links: display, dropTrailing: display,
+                                                     scale: bodySize / NoteData.defaultFontSize })
     }
 
     function disableRich() {
@@ -521,6 +522,11 @@ Rectangle {
                         syncing = false
                     }
 
+                    Connections {
+                        target: card
+                        function onBodySizeChanged() { Qt.callLater(blockItem.restyle, true) }
+                    }
+
                     onIsEditingChanged: {
                         if (isEditing)
                             applySource(markdownSource, -1)
@@ -821,6 +827,30 @@ Rectangle {
             font.pixelSize: 11 * Theme.fontScale
             opacity: words === 0 ? 0 : 0.5
             Behavior on opacity { NumberAnimation { duration: 240 } }
+        }
+    }
+
+    // Ctrl + scroll changes the text size. It sits on top to see the wheel
+    // before the Flickable; clicks and plain scrolling pass through.
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.NoButton
+        // Touchpads send many small deltas: one step per full wheel notch.
+        property real wheelRest: 0
+        onWheel: wheel => {
+            if (!(wheel.modifiers & Qt.ControlModifier)) {
+                wheelRest = 0
+                wheel.accepted = false
+                return
+            }
+            wheelRest += wheel.angleDelta.y
+            const steps = Math.trunc(wheelRest / 120)
+            if (steps === 0)
+                return
+            wheelRest -= steps * 120
+            NoteData.zoom(steps)
+            // A smaller text may leave the view past the end of the note.
+            Qt.callLater(() => noteScroll.returnToBounds())
         }
     }
 }

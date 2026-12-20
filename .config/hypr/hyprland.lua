@@ -22,7 +22,7 @@
 hl.monitor({
 	output = "",
 	position = "0x0",
-	mode = "3440x1440@120Hz",
+	mode = "3440x1440@100Hz",
 	scale = "1.25",
 })
 
@@ -54,8 +54,8 @@ hl.on("hyprland.start", function()
 	hl.exec_cmd("hyprsunset")
 	hl.exec_cmd("qs -d")
 	hl.exec_cmd("waypaper --restore")
-	hl.exec_cmd("clipse -listen")
 	hl.exec_cmd("dex -a")
+	-- hl.exec_cmd("clipse -listen")
 end)
 
 -------------------------------
@@ -191,8 +191,8 @@ hl.config({
 		-- while this is false.
 		blur = {
 			enabled = true,
-			size = 10,
-			passes = 4,
+			size = 3,
+			passes = 3,
 			vibrancy = 0.6,
 			popups = true,
 			brightness = 1.12,
@@ -575,14 +575,14 @@ hl.layer_rule({
 	name = "blur-quickshell-lyric-pin",
 	match = { namespace = "quickshell-lyric-pin" },
 	blur = true,
-	ignore_alpha = 0.1,
+	ignore_alpha = 0.2,
 })
 
 hl.layer_rule({
 	name = "blur-quickshell-dock",
 	match = { namespace = "quickshell-dock" },
 	blur = true,
-	ignore_alpha = 0.1,
+	ignore_alpha = 0.2,
 })
 
 -- Hyprland-run windowrule
@@ -653,7 +653,7 @@ hl.window_rule({
 })
 
 -- Added by the Quickshell monitor widget
-hl.monitor({ output = "DP-3", mode = "3440x1440@144.00", position = "0x0", scale = 1.25 })
+hl.monitor({ output = "DP-3", mode = "3440x1440@120.00", position = "0x0", scale = 1.25 })
 
 -- Added by the Quickshell monitor widget (system text size for Qt apps)
 hl.env("QT_FONT_DPI", "96")

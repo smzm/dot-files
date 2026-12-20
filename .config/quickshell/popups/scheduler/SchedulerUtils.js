@@ -201,7 +201,7 @@ function projectProgress(project) {
 function moduleColor(chain, project) {
     if (chain && chain.length) {
         for (var i = chain.length - 1; i >= 0; i--)
-            if (chain[i].color)
+            if (chain[i] && chain[i].color)
                 return chain[i].color
     }
     return (project && project.color) || COLORS[0]
@@ -818,6 +818,85 @@ function lighten(color, amount) {
     return "#" + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)
 }
 
+// A #RRGGBB colour from whatever the palette or hex field produced. Accepts
+// an optional leading '#', three-digit shorthand and either case; returns
+// `fallback` (or "") when the text is not a colour.
+function normalizeHex(value, fallback) {
+    var s = String(value === undefined || value === null ? "" : value).trim().toLowerCase()
+    if (s === "")
+        return fallback === undefined ? "" : fallback
+    if (s.charAt(0) !== "#")
+        s = "#" + s
+    if (/^#[0-9a-f]{3}$/.test(s))
+        s = "#" + s.charAt(1) + s.charAt(1) + s.charAt(2) + s.charAt(2) + s.charAt(3) + s.charAt(3)
+    if (/^#[0-9a-f]{6}$/.test(s))
+        return s
+    return fallback === undefined ? "" : fallback
+}
+
+function hexToRgb(value) {
+    var n = normalizeHex(value, "")
+    if (n === "")
+        return null
+    var v = parseInt(n.slice(1), 16)
+    return { r: (v >> 16) & 255, g: (v >> 8) & 255, b: v & 255 }
+}
+
+function rgbToHsv(r, g, b) {
+    r = r / 255
+    g = g / 255
+    b = b / 255
+    var max = Math.max(r, g, b)
+    var min = Math.min(r, g, b)
+    var d = max - min
+    var h = 0
+    if (d !== 0) {
+        if (max === r)
+            h = ((g - b) / d) % 6
+        else if (max === g)
+            h = (b - r) / d + 2
+        else
+            h = (r - g) / d + 4
+        h *= 60
+        if (h < 0)
+            h += 360
+    }
+    return { h: h, s: max === 0 ? 0 : d / max, v: max }
+}
+
+function hsvToRgb(h, s, v) {
+    h = ((h % 360) + 360) % 360
+    s = Math.max(0, Math.min(1, s))
+    v = Math.max(0, Math.min(1, v))
+    var c = v * s
+    var x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+    var m = v - c
+    var r = 0, g = 0, b = 0
+    if (h < 60) { r = c; g = x }
+    else if (h < 120) { r = x; g = c }
+    else if (h < 180) { g = c; b = x }
+    else if (h < 240) { g = x; b = c }
+    else if (h < 300) { r = x; b = c }
+    else { r = c; b = x }
+    return {
+        r: Math.round((r + m) * 255),
+        g: Math.round((g + m) * 255),
+        b: Math.round((b + m) * 255)
+    }
+}
+
+function hexToHsv(value) {
+    var rgb = hexToRgb(value)
+    if (!rgb)
+        return null
+    return rgbToHsv(rgb.r, rgb.g, rgb.b)
+}
+
+function hsvToHex(h, s, v) {
+    var rgb = hsvToRgb(h, s, v)
+    return "#" + ((1 << 24) + (rgb.r << 16) + (rgb.g << 8) + rgb.b).toString(16).slice(1)
+}
+
 // Default length of a new block: a task's own duration (5 min steps, 5 min to
 // 24 h, 60 when unset); modules and projects get an hour.
 function blockDuration(kind, item) {
@@ -917,6 +996,98 @@ function taskEntry(task, project, chain, frozen) {
         frozen: frozen, done: task.status === "done",
         detail: durationLabel(blockDuration("task", task))
     }
+}
+
+// The drill-down path of the "Add to timeline" sheet. [] shows the projects;
+// the first step is { kind: "project", id, name } and every later step is a
+// { kind: "module", id, name } one level deeper. Only the direct children of
+// the last step are shown, so there is always exactly one kind of thing to add
+// at each level: a project at the root, or a module / sub-module / task inside.
+function pickerPathForItem(projects, kind, ref) {
+    var r = resolve(projects, kind, ref)
+    if (!r || !r.project)
+        return []
+    var path = [{ kind: "project", id: r.project.id, name: r.project.name || "Untitled" }]
+    for (var i = 0; i < r.chain.length; i++)
+        path.push({
+            kind: "module", id: r.chain[i].id,
+            name: r.chain[i].name || "Untitled module"
+        })
+    return path
+}
+
+function pickerPathEntries(projects, path, query, sched, dayKey) {
+    var steps = validList(path)
+    var list = validList(projects)
+    var q = String(query || "").trim().toLowerCase()
+    var out = []
+    var p = steps.length > 0 ? findProject(list, steps[0].id) : null
+    if (steps.length > 0 && !p)
+        steps = []
+
+    function push(entry) {
+        var hay = (entry.name + " " + entry.projectName + " " + entry.trail).toLowerCase()
+        if (q !== "" && hay.indexOf(q) < 0)
+            return
+        entry.scheduled = isScheduled(sched, dayKey, entry.kind, entry.ref) !== null
+        out.push(entry)
+    }
+
+    if (steps.length === 0) {
+        for (var i = 0; i < list.length; i++) {
+            var proj = list[i]
+            if (!proj)
+                continue
+            var frozenRoot = proj.frozen === true
+            var prog = projectProgress(proj)
+            push({
+                kind: "project", ref: proj.id, name: proj.name || "Untitled",
+                projectName: "", trail: "",
+                color: proj.color || COLORS[0], dur: 60, frozen: frozenRoot,
+                done: prog.n > 0 && prog.done === prog.n,
+                detail: prog.n > 0 ? prog.done + "/" + prog.n + " tasks" : "No tasks",
+                canExpand: true
+            })
+        }
+    } else {
+        var pname = p.name || "Untitled"
+        var frozen = p.frozen === true
+        var chain = []
+        var container = p
+        for (var s = 1; s < steps.length; s++) {
+            var hit = findModuleIn(validList(container.modules), steps[s].id, [])
+            if (!hit)
+                break
+            chain = hit.chain
+            container = hit.module
+        }
+        var mods = validList(container.modules)
+        for (var j = 0; j < mods.length; j++) {
+            var m = mods[j]
+            var mchain = chain.concat([m])
+            var mp = moduleProgress(m)
+            push({
+                kind: "module", ref: m.id, name: m.name || "Untitled module",
+                projectName: pname,
+                trail: chain.map(function (x) { return x.name || "" }).join(" \u203a "),
+                color: moduleColor(mchain, p), dur: 60, frozen: frozen,
+                done: mp.n > 0 && mp.done === mp.n,
+                detail: mp.n > 0 ? mp.done + "/" + mp.n + " tasks" : "No tasks",
+                canExpand: true
+            })
+        }
+        var tasks = validList(container.tasks)
+        for (var t = 0; t < tasks.length; t++) {
+            if (!tasks[t])
+                continue
+            var te = taskEntry(tasks[t], p, chain, frozen)
+            te.canExpand = false
+            push(te)
+        }
+    }
+    var open = out.filter(function (e) { return !e.done })
+    var finished = out.filter(function (e) { return e.done })
+    return open.concat(finished)
 }
 
 // Oldest day that can hold blocks: one calendar month back (Mar 31 -> Feb 28),
@@ -1122,4 +1293,26 @@ function syncIdModel(model, items) {
         else
             model.insert(j, { rid: want[j] })
     }
+}
+
+// The module a held row would move *into*, or "" when the pointer means
+// "reorder". `rows` are the module cards as { id, y, height }. A task can never
+// sit among the modules, so the whole card takes it. A held module reorders on
+// a card's top and bottom quarters and moves inside on its middle half.
+function dropIntoModule(rows, y, kind, dragId) {
+    for (var i = 0; i < rows.length; i++) {
+        var r = rows[i]
+        if (!r || y < r.y || y >= r.y + r.height)
+            continue
+        if (r.id === dragId)
+            return ""
+        var edge = kind === "module" ? r.height / 4 : 0
+        return y >= r.y + edge && y < r.y + r.height - edge ? r.id : ""
+    }
+    return ""
+}
+
+// The gap before an item, and the one right after it, leave it where it is.
+function isSamePlace(from, gap) {
+    return gap === from || gap === from + 1
 }

@@ -53,6 +53,9 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+# Loading scheduler-ctl.py below must not leave __pycache__ in the source folder.
+sys.dont_write_bytecode = True
+
 FORMAT = "quickshell-bar-backup"
 VERSION = 1
 MAX_FILE = 64 * 1024 * 1024

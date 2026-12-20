@@ -7,8 +7,8 @@ import QtQuick
 //
 // The master password is the passphrase of the GPG key behind the store. It
 // is asked once, checked by really decrypting an entry, and then kept in
-// memory only until the card is locked: by hand, or automatically a few
-// minutes after the card was last open. Locking also tells gpg-agent to
+// memory only until the card is locked: by hand, or automatically after
+// autoLockMinutes since the card was last open. Locking also tells gpg-agent to
 // forget the password, so a terminal `pass` asks for it again as well.
 //
 // The password goes to the helper on stdin (never on the command line, where
@@ -20,10 +20,31 @@ Singleton {
 
     readonly property string script: Quickshell.shellPath("popups/pass/scripts/pass-ctl.py")
 
-    // Minutes after the card closes before it locks itself.
-    readonly property int autoLockMinutes: 5
+    // Auto-lock choices shown in Settings. 0 means it stays unlocked until a
+    // manual lock or reboot. The chosen value lives in pass-settings.json.
+    readonly property var autoLockChoices: [
+        { minutes: 5, label: "5 min" },
+        { minutes: 15, label: "15 min" },
+        { minutes: 30, label: "30 min" },
+        { minutes: 60, label: "1 hour" },
+        { minutes: 240, label: "4 hours" },
+        { minutes: 720, label: "12 hours" },
+        { minutes: 0, label: "Never" }
+    ]
+    readonly property int defaultAutoLockMinutes: 60
+    // Minutes after the card closes before it locks itself (0 = never).
+    readonly property int autoLockMinutes: {
+        const m = settingsAdapter.autoLockMinutes
+        return (m === 0 || m >= 1) ? Math.round(m) : root.defaultAutoLockMinutes
+    }
     // Seconds a copied password stays on the clipboard.
     readonly property int clipboardSeconds: 45
+
+    function setAutoLockMinutes(minutes) {
+        const m = Math.max(0, Math.round(Number(minutes) || 0))
+        if (settingsAdapter.autoLockMinutes !== m)
+            settingsAdapter.autoLockMinutes = m
+    }
 
     // The card is open. Every screen has its own card, so they count in and
     // out instead of writing a flag that they could overwrite each other.
@@ -32,7 +53,17 @@ Singleton {
     property bool statusKnown: false
     property string store: ""
     property bool storeExists: true
+    property bool storeConfigured: false
+    property var storeRecipients: []      // [{ id, secret }]
+    property var keyList: []              // secret GPG keys usable as recipients
+    property int secretKeyCount: 0
+    property int publicKeyCount: 0
     property bool gpgMissing: false
+
+    // First-run setup (creating the GPG key pair and the password store).
+    property bool setupBusy: false
+    property string setupError: ""
+    property string setupErrorDetail: ""
 
     property bool unlocked: false
     property bool unlocking: false
@@ -96,6 +127,8 @@ Singleton {
     signal removed()
     signal generated(string password)
     signal structureChanged()
+    signal setupDone(var data)
+    signal statusUpdated()
 
     // -------------------------------------------------------------- helpers
 
@@ -124,28 +157,61 @@ Singleton {
 
     // ------------------------------------------------------------ lifecycle
 
-    Component.onCompleted: iconIndexJob.run(["icon-index"], {})
+    Component.onCompleted: refreshIconIndex()
 
     onActiveChanged: {
         if (active) {
             lockTimer.stop()
             if (!unlocked)
-                iconIndexJob.run(["icon-index"], {})
-            if (!statusKnown)
-                statusJob.run(["status"], {})
+                refreshIconIndex()
+            if (!unlocked)
+                refreshStatus()
             if (unlocked)
                 refreshFavicons()
         } else if (unlocked) {
-            lockTimer.restart()
             detail = null
+            if (autoLockMinutes > 0)
+                lockTimer.restart()
+            else
+                lockTimer.stop()
         }
     }
-    onCodesWantedChanged: {
-        if (codesWanted && unlocked)
-            refreshCodes()
-        else
-            otpTimer.stop()
+    onAutoLockMinutesChanged: {
+        if (unlocked && !active) {
+            if (autoLockMinutes > 0)
+                lockTimer.restart()
+            else
+                lockTimer.stop()
+        }
     }
+
+    function refreshStatus() {
+        if (statusJob.run(["status"], {}))
+            return
+        statusJob.again = true
+    }
+    function refreshIconIndex() {
+        if (iconIndexJob.run(["icon-index"], {}))
+            return
+        iconIndexJob.again = true
+    }
+
+    // Create the GPG key pair and/or the password store from the setup page.
+    function initStore(data) {
+        if (setupBusy)
+            return false
+        if (!initJob.run(["init"], data || ({})))
+            return false
+        setupBusy = true
+        setupError = ""
+        setupErrorDetail = ""
+        return true
+    }
+    function dismissSetupError() {
+        setupError = ""
+        setupErrorDetail = ""
+    }
+    onCodesWantedChanged: ensureCodes()
 
     function unlock(password) {
         if (unlocking || !password)
@@ -185,8 +251,27 @@ Singleton {
     // Lock after the card has been closed for a while.
     Timer {
         id: lockTimer
-        interval: root.autoLockMinutes * 60000
+        interval: Math.max(1, root.autoLockMinutes) * 60000
         onTriggered: root.lock()
+    }
+
+    // Persisted preferences (currently the auto-lock timeout). Lives in the
+    // shell state folder like the other cards' settings.
+    FileView {
+        id: settingsFile
+        path: Quickshell.statePath("pass-settings.json")
+        atomicWrites: true
+        printErrors: false
+        onAdapterUpdated: writeAdapter()
+        onLoadFailed: error => {
+            if (error === FileViewError.FileNotFound)
+                writeAdapter()
+        }
+
+        JsonAdapter {
+            id: settingsAdapter
+            property int autoLockMinutes: 60
+        }
     }
     Timer {
         id: errorTimer
@@ -283,6 +368,8 @@ Singleton {
             parts.push(s.entries + (s.entries === 1 ? " entry" : " entries"))
         if (s.folders !== undefined)
             parts.push(s.folders + (s.folders === 1 ? " folder" : " folders"))
+        if (s.icons)
+            parts.push(s.icons + (s.icons === 1 ? " website icon" : " website icons"))
         if (s.privateKey || s.publicKey)
             parts.push(s.privateKey ? "public + private keys" : "public key")
         return parts.join("  ·  ")
@@ -334,6 +421,7 @@ Singleton {
     }
     function afterRestore() {
         const pw = passphrase
+        refreshStatus()
         entries = []
         folders = []
         meta = ({})
@@ -395,6 +483,21 @@ Singleton {
         }
         return hosts
     }
+    function pruneFavicons() {
+        const live = ({})
+        for (const host of faviconHosts())
+            live[host] = true
+        const next = ({})
+        let changed = false
+        for (const host in favicons) {
+            if (live[host])
+                next[host] = favicons[host]
+            else
+                changed = true
+        }
+        if (changed)
+            favicons = next
+    }
     function refreshFavicons() {
         if (!unlocked)
             return
@@ -451,14 +554,75 @@ Singleton {
         if (!otpJob.run(["otp"], { items: items }))
             otpJob.again = true
     }
+    // Milliseconds until the earliest live code rotates, or -1 when the
+    // current set has no time-based codes (all errors / HOTP only).
+    function codeDelayMs() {
+        let best = -1
+        for (const id in codes) {
+            const c = codes[id]
+            if (!c || c.code === undefined || c.period === undefined)
+                continue
+            const ms = secondsLeft(id, Date.now()) * 1000
+            if (best < 0 || ms < best)
+                best = ms
+        }
+        return best
+    }
+    function armOtpTimer() {
+        if (!unlocked || !codesWanted)
+            return
+        const ms = codeDelayMs()
+        if (ms < 0) {
+            otpTimer.stop()
+            return
+        }
+        otpTimer.interval = Math.max(300, Math.max(0, ms) + 250)
+        otpTimer.restart()
+    }
+    function applyCodes(data) {
+        if (!data)
+            return
+        const now = Date.now()
+        const next = {}
+        for (const k in data) {
+            const c = data[k]
+            next[k] = c && c.error ? { error: c.error }
+                : { code: c.code, period: c.period, left: c.left, at: now }
+        }
+        codes = next
+        armOtpTimer()
+    }
+    // Show codes immediately when they are already known; only ask the
+    // helper again when nothing is cached or the cached code has expired.
+    function ensureCodes() {
+        if (!unlocked || !codesWanted) {
+            otpTimer.stop()
+            return
+        }
+        const count = Object.keys(codes).length
+        const delay = codeDelayMs()
+        if (count === 0) {
+            refreshCodes()
+            return
+        }
+        if (delay >= 0 && delay <= 0) {
+            refreshCodes()
+            return
+        }
+        if (delay < 0)
+            return
+        armOtpTimer()
+    }
     Timer {
         id: otpTimer
         onTriggered: root.refreshCodes()
     }
     onMetaChanged: {
-        if (codesWanted)
-            refreshCodes()
         if (unlocked) {
+            // Entries may have been removed or changed: forget cached icon
+            // paths that no longer belong to any current entry. While locked
+            // (meta becomes empty) the map is kept for a fast unlock.
+            pruneFavicons()
             faviconSignature = ""
             faviconRetries = 0
             faviconRetryTimer.stop()
@@ -487,7 +651,7 @@ Singleton {
         function run(args, data) {
             if (running)
                 return false
-            command = [root.script].concat(args)
+            command = ["python3", root.script].concat(args)
             payload = JSON.stringify(data || {})
             running = true
             return true
@@ -510,20 +674,57 @@ Singleton {
 
     Job {
         id: statusJob
+        onFinished: {
+            if (again) {
+                again = false
+                root.refreshStatus()
+            }
+        }
         onResult: d => {
             if (!d || d.error) {
                 root.fail("Password helper failed", d ? d.detail : "The helper did not answer. Is python3 installed?")
                 return
             }
-            root.statusKnown = true
+            // Update every field before announcing the new status: listeners
+            // must never see statusKnown=true with stale store/key defaults.
             root.store = d.store
             root.storeExists = d.exists
+            root.storeConfigured = !!d.gpgId
+            root.storeRecipients = d.recipients || []
+            root.keyList = d.keys || []
+            root.secretKeyCount = d.secretKeyCount || 0
+            root.publicKeyCount = d.publicKeyCount || 0
             root.gpgMissing = !d.gpg
+            root.statusKnown = true
+            root.statusUpdated()
+        }
+    }
+
+    Job {
+        id: initJob
+        onResult: d => {
+            root.setupBusy = false
+            if (!d || d.error) {
+                root.setupError = !d ? "The password helper did not answer"
+                    : String(d.error)
+                root.setupErrorDetail = d && d.detail ? String(d.detail) : ""
+                return
+            }
+            root.setupError = ""
+            root.setupErrorDetail = ""
+            root.refreshStatus()
+            root.setupDone(d)
         }
     }
 
     Job {
         id: iconIndexJob
+        onFinished: {
+            if (again) {
+                again = false
+                root.refreshIconIndex()
+            }
+        }
         onResult: d => {
             if (d && d.icons)
                 root.entryIcons = d.icons
@@ -543,8 +744,24 @@ Singleton {
             }
             root.entries = d.entries
             root.folders = d.folders || []
+            if (d.meta !== undefined) {
+                root.meta = d.meta
+                root.metaErrors = d.errors || []
+                root.metaReady = true
+                if (d.codes)
+                    root.applyCodes(d.codes)
+            }
             root.unlocked = true
-            root.loadMeta()
+            root.ensureCodes()
+            if (d.meta === undefined) {
+                root.loadMeta()
+            } else {
+                // The unlock answer already carried metadata and codes, so
+                // only the local icon maps need refreshing.
+                root.pruneFavicons()
+                root.refreshIconIndex()
+                root.refreshFavicons()
+            }
         }
     }
 
@@ -574,6 +791,9 @@ Singleton {
                 root.meta = d.meta
                 root.metaErrors = d.errors || []
                 root.metaReady = true
+                if (d.codes)
+                    root.applyCodes(d.codes)
+                root.refreshIconIndex()
             } else if (d && d.error === "wrong") {
                 // gpg-agent lost the password and the one we hold no longer fits.
                 root.lock()
@@ -685,7 +905,7 @@ Singleton {
             if (!d || !d.icons || !root.unlocked)
                 return
             root.favicons = Object.assign({}, root.favicons, d.icons)
-            iconIndexJob.run(["icon-index"], {})
+            root.refreshIconIndex()
             const missing = root.faviconHosts().some(host => !root.favicons[host])
             if (missing && root.unlocked && root.faviconRetries < 3) {
                 root.faviconRetries += 1
@@ -757,7 +977,7 @@ Singleton {
         function run(kind) {
             if (running)
                 return false
-            command = [root.script, kind === "folder" ? "pick-folder" : "pick-file"]
+            command = ["python3", root.script, kind === "folder" ? "pick-folder" : "pick-file"]
             running = true
             return true
         }
@@ -812,17 +1032,7 @@ Singleton {
         onResult: d => {
             if (!d || !d.codes)
                 return
-            const now = Date.now()
-            const next = {}
-            for (const k in d.codes) {
-                const c = d.codes[k]
-                next[k] = c.error ? { error: c.error } : { code: c.code, period: c.period, left: c.left, at: now }
-            }
-            root.codes = next
-            if (root.codesWanted && root.unlocked) {
-                otpTimer.interval = Math.max(300, Math.round(d.next * 1000) + 250)
-                otpTimer.restart()
-            }
+            root.applyCodes(d.codes)
         }
     }
 

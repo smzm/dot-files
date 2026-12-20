@@ -39,7 +39,9 @@ Rectangle {
 
         SequentialAnimation on breath {
             running: root.level >= 2
-            loops: Animation.Infinite
+            // A few breaths, then steady: an endless pulse repaints the whole
+            // bar at full frame rate just when the machine is already hot.
+            loops: 3
 
             NumberAnimation {
                 from: 0; to: 1; duration: 1100

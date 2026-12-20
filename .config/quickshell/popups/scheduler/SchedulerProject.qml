@@ -170,6 +170,9 @@ Item {
     function syncLists() {
         SchedulerUtils.syncIdModel(moduleIds, ready ? submodules : [])
         SchedulerUtils.syncIdModel(taskIds, ready ? tasks : [])
+        // The held item was removed or moved by someone else.
+        if (dragging && itemIndex(dragKind, dragId) < 0)
+            cancelDrag()
     }
     onSubmodulesChanged: syncLists()
     onTasksChanged: syncLists()
@@ -327,6 +330,329 @@ Item {
         selecting = true
     }
 
+    // ---- grab and relocate ----
+    // Right-click an item and choose Select to make it grabbable. Then drag it
+    // by its row or grip and drop it in a gap to
+    // reorder it, on a module card to move it inside, or on one of the parent
+    // chips (module pages) to move it out. The gap index is the combined child
+    // index (modules first, then tasks) that `move-item` expects.
+    property string dragKind: ""
+    property string dragId: ""
+    property string dragName: ""
+    property real dragPointerY: 0
+    property int dropIndex: -1
+    property real dragPointerX: 0
+    // Set while the held item is over another parent: { kind, id, name }.
+    property var dropDest: null
+    readonly property bool dragging: dragId !== ""
+    // Only the one item picked through right-click -> Select can be grabbed.
+    readonly property bool canDrag: canMutate && selecting && selectionCount === 1
+        && !composerOpen && !heroBody
+    function canDragItem(id) {
+        return canDrag && isSelected(id)
+    }
+    onCanDragChanged: if (!canDrag && dragging) cancelDrag()
+    // A drag left behind by a closed or swapped page would keep its timer going.
+    onVisibleChanged: if (!visible && dragging) cancelDrag()
+    // The card asks the owner of a drag to cancel it on Escape.
+    onDraggingChanged: if (controller) controller.dragOwner = dragging ? root : null
+
+    // Where a module page can send an item: the project, then each module
+    // above this one.
+    readonly property var moveTargets: {
+        if (!ready || !isModule)
+            return []
+        const out = [{ kind: "project", id: projectId, name: project.name || "Untitled project" }]
+        for (let i = 0; i < chain.length - 1; i++)
+            out.push({ kind: "module", id: chain[i].id, name: chain[i].name || "Untitled module" })
+        return out
+    }
+
+    function itemIndex(kind, id) {
+        const list = kind === "module" ? submodules : tasks
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && String(list[i].id) === id)
+                return kind === "module" ? i : submodules.length + i
+        }
+        return -1
+    }
+
+    // Which gap between the cards the pointer is over, in combined child order.
+    // A module can only land among the modules, a task only among the tasks, so
+    // the gap is clamped to that section and the insertion line matches the
+    // position the helper will actually use.
+    function dropIndexAtY(yInColumn, kind) {
+        for (let i = 0; i < moduleRepeater.count; i++) {
+            const it = moduleRepeater.itemAt(i)
+            if (it && yInColumn < it.y + it.height / 2)
+                return clampDrop(i, kind)
+        }
+        for (let i = 0; i < taskRepeater.count; i++) {
+            const it = taskRepeater.itemAt(i)
+            if (it && yInColumn < it.y + it.height / 2)
+                return clampDrop(moduleRepeater.count + i, kind)
+        }
+        return clampDrop(moduleRepeater.count + taskRepeater.count, kind)
+    }
+
+    function clampDrop(idx, kind) {
+        const mCount = moduleRepeater.count
+        if (kind === "module")
+            return Math.min(idx, mCount)
+        if (kind === "task")
+            return Math.max(idx, mCount)
+        return idx
+    }
+
+    // Where to draw the insertion line, in `flick`'s viewport coordinates.
+    function dropLineY(idx) {
+        const mCount = moduleRepeater.count
+        const tCount = taskRepeater.count
+        let yc = null
+        if (idx < mCount) {
+            const it = moduleRepeater.itemAt(idx)
+            if (it)
+                yc = it.y - 3
+        } else if (idx === mCount) {
+            if (tCount > 0) {
+                const it = taskRepeater.itemAt(0)
+                if (it)
+                    yc = it.y - 3
+            } else if (mCount > 0) {
+                const it = moduleRepeater.itemAt(mCount - 1)
+                if (it)
+                    yc = it.y + it.height + 3
+            }
+        } else {
+            const ti = idx - mCount
+            if (ti < tCount) {
+                const it = taskRepeater.itemAt(ti)
+                if (it)
+                    yc = it.y - 3
+            } else if (tCount > 0) {
+                const it = taskRepeater.itemAt(tCount - 1)
+                if (it)
+                    yc = it.y + it.height + 3
+            } else if (mCount > 0) {
+                const it = moduleRepeater.itemAt(mCount - 1)
+                if (it)
+                    yc = it.y + it.height + 3
+            }
+        }
+        if (yc === null)
+            yc = descBox.height + 20
+        return flick.y + listColumn.y + yc - flick.contentY
+    }
+
+    // Works out what releasing now would do: move into a module (dropDest),
+    // or land in a gap (dropIndex).
+    function aimAt(yInColumn) {
+        const rows = []
+        for (let i = 0; i < moduleRepeater.count; i++) {
+            const it = moduleRepeater.itemAt(i)
+            if (it)
+                rows.push({ id: it.rid, y: it.y, height: it.height })
+        }
+        const into = SchedulerUtils.dropIntoModule(rows, yInColumn, dragKind, dragId)
+        const module = into !== "" ? moduleById(into) : null
+        if (module) {
+            setDest({ kind: "module", id: into, name: module.name || "Untitled module" })
+            dropIndex = -1
+        } else {
+            setDest(null)
+            dropIndex = dropIndexAtY(yInColumn, dragKind)
+        }
+    }
+
+    // Only assigned on a real change: the drag timer aims many times a second.
+    function setDest(dest) {
+        if ((dest ? dest.id : "") !== (dropDest ? dropDest.id : ""))
+            dropDest = dest
+    }
+
+    function chipAt(x, y) {
+        for (let i = 0; i < chipRepeater.count; i++) {
+            const chip = chipRepeater.itemAt(i)
+            if (chip && chip.contains(chip.mapFromItem(root, x, y)))
+                return moveTargets[i]
+        }
+        return null
+    }
+
+    function beginDrag(kind, id, name, yInColumn, pointerY) {
+        if (!canDragItem(id))
+            return
+        dragKind = kind
+        dragId = id
+        dragName = name
+        dragPointerY = pointerY
+        dragPointerX = root.width / 2
+        flick.interactive = false
+        aimAt(yInColumn)
+    }
+
+    function moveDrag(yInColumn, pointerY, pointerX) {
+        if (!dragging)
+            return
+        dragPointerY = pointerY
+        if (pointerX !== undefined)
+            dragPointerX = pointerX
+        const chip = chipAt(dragPointerX, dragPointerY)
+        // Off the popup, or up on the header: releasing there changes nothing.
+        if (chip || dragPointerX < 0 || dragPointerX > root.width
+                || dragPointerY > root.height || dragPointerY < flick.y - 6) {
+            setDest(chip)
+            dropIndex = -1
+            return
+        }
+        // Edge scrolling while a row is held near the top or bottom.
+        const top = flick.y + 34
+        const bottom = flick.y + flick.height - 34
+        if (dragPointerY < top)
+            flick.contentY = Math.max(0, flick.contentY - (top - dragPointerY) / 3)
+        else if (dragPointerY > bottom)
+            flick.contentY = Math.min(Math.max(0, flick.contentHeight - flick.height),
+                                      flick.contentY + (dragPointerY - bottom) / 3)
+        aimAt(dragPointerY - flick.y + flick.contentY - listColumn.y)
+    }
+
+    function commitDrag() {
+        if (!dragging)
+            return
+        const kind = dragKind, id = dragId, name = dragName
+        const idx = dropIndex, dest = dropDest
+        const from = itemIndex(kind, id)
+        cancelDrag()
+        const moves = from >= 0
+            && (dest !== null || (idx >= 0 && !SchedulerUtils.isSamePlace(from, idx)))
+        if (!moves)
+            return
+        // One Select, one move.
+        exitSelection()
+        const done = ok => {
+            if (!ok)
+                SchedulerData.announce("Could not move that item")
+            else if (dest)
+                SchedulerData.announce("Moved " + name + " to " + dest.name + "  \u00b7  Ctrl+Z to undo")
+        }
+        if (dest)
+            // Past the end, so the helper appends it there.
+            SchedulerData.moveItem(kind, id, dest.kind, dest.id, 999999, done)
+        else
+            SchedulerData.moveItem(kind, id, isModule ? "module" : "project",
+                                   isModule ? moduleId : projectId, idx, done)
+    }
+
+    function cancelDrag() {
+        dragKind = ""
+        dragId = ""
+        dropIndex = -1
+        dropDest = null
+        dragScroll.stop()
+        flick.interactive = true
+    }
+
+    Timer {
+        id: dragScroll
+        interval: 45
+        repeat: true
+        running: root.dragging
+        onTriggered: root.moveDrag(0, root.dragPointerY)
+    }
+
+    // Presses on a row or its grip. Moving past `slop` lifts the item; a
+    // press that stays put is an ordinary click, reported by `tapped`.
+    component LiftArea: MouseArea {
+        id: lift
+        property string kind: ""
+        property string itemId: ""
+        property string itemName: ""
+        property real slop: 8
+        property point origin: Qt.point(0, 0)
+        property bool lifting: false
+        property bool moved: false
+        signal tapped(var mouse)
+
+        // Disabling the area that holds the pointer would drop the drag.
+        enabled: !root.dragging || lifting
+        preventStealing: root.canDragItem(itemId)
+        onPressed: mouse => {
+            moved = false
+            lifting = mouse.button === Qt.LeftButton && root.canDragItem(itemId)
+            origin = Qt.point(mouse.x, mouse.y)
+        }
+        onPositionChanged: mouse => {
+            if (!lifting)
+                return
+            const inColumn = lift.mapToItem(listColumn, mouse.x, mouse.y)
+            const inPage = lift.mapToItem(root, mouse.x, mouse.y)
+            if (!moved) {
+                if (Math.hypot(mouse.x - origin.x, mouse.y - origin.y) < slop)
+                    return
+                moved = true
+                root.beginDrag(kind, itemId, itemName, inColumn.y, inPage.y)
+            }
+            // Does nothing once the drag was cancelled with Escape.
+            root.moveDrag(inColumn.y, inPage.y, inPage.x)
+        }
+        onReleased: {
+            lifting = false
+            if (root.dragging && root.dragId === itemId)
+                root.commitDrag()
+        }
+        onCanceled: {
+            lifting = false
+            if (root.dragging && root.dragId === itemId)
+                root.cancelDrag()
+        }
+        onClicked: mouse => {
+            if (!moved)
+                lift.tapped(mouse)
+        }
+    }
+
+    // The grip on the selected row: it shows the row can be picked up, and
+    // lifts it with less travel than the row itself.
+    component DragGrip: Item {
+        id: grip
+        objectName: "rowGrip"
+        property string kind: ""
+        property string itemId: ""
+        property string itemName: ""
+        property bool cardHovered: false
+        property bool blocked: false
+        readonly property bool shown: root.canDragItem(itemId) && !blocked
+        readonly property bool lifted: root.dragging && root.dragId === grip.itemId
+
+        width: 24
+        height: 24
+        visible: shown
+        opacity: lifted || gripArea.containsMouse ? 1 : 0.7
+        Behavior on opacity { NumberAnimation { duration: 120 } }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 7
+            color: gripArea.containsMouse ? Theme.alpha(Theme.text, 0.12) : "transparent"
+        }
+        Icon {
+            anchors.centerIn: parent
+            name: "grip"
+            size: 13
+            color: gripArea.containsMouse ? Theme.text : Theme.textMuted
+        }
+        LiftArea {
+            id: gripArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: root.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+            kind: grip.kind
+            itemId: grip.itemId
+            itemName: grip.itemName
+            slop: 4
+        }
+    }
+
     function exitSelection() {
         selecting = false
         selection = ({})
@@ -426,7 +752,9 @@ Item {
     function openEdit(kind, data) {
         if (!data)
             return
-        editSheet.openFor(kind, data.id, data.name, data.desc, kind === "task" ? Number(data.duration) : 0)
+        editSheet.openFor(kind, data.id, data.name, data.desc,
+            kind === "task" ? Number(data.duration) : 0,
+            kind === "project" ? (data.color || SchedulerUtils.COLORS[0]) : "")
     }
 
     // `card` is the row that was clicked: it is the position source for the
@@ -543,6 +871,7 @@ Item {
     }
 
     function resetView() {
+        cancelDrag()
         flick.contentY = 0
         composerMode = ""
         composerSubmitting = false
@@ -640,6 +969,8 @@ Item {
             primed = true
     }
     Component.onDestruction: {
+        if (controller && controller.dragOwner === root)
+            controller.dragOwner = null
         if (controller && controller.inputFocused)
             controller.inputFocused = false
         if (controller && controller.selectionOwner === root) {
@@ -763,6 +1094,8 @@ Item {
             && root.isSelected(modCard.moduleData.id))
         property bool removing: false
 
+        readonly property bool targeted: !!(root.dropDest && root.dropDest.id === modCard.rid)
+
         function armRemove() { modDelete.arm(true) }
 
         width: parent ? parent.width : 0
@@ -770,12 +1103,15 @@ Item {
         // own page, so more modules fit in the list.
         height: 48
         radius: 12
-        color: picked ? SchedulerUtils.colorAlpha(modColor, 0.16)
+        color: targeted ? SchedulerUtils.colorAlpha(modColor, 0.24)
+            : picked ? SchedulerUtils.colorAlpha(modColor, 0.16)
             : hovered ? Theme.surfaceHover : Theme.surface
-        border.width: 1
-        border.color: picked ? SchedulerUtils.colorAlpha(modColor, 0.7)
+        border.width: targeted ? 2 : 1
+        border.color: targeted ? modColor
+            : picked ? SchedulerUtils.colorAlpha(modColor, 0.7)
             : hovered ? SchedulerUtils.colorAlpha(modColor, 0.45) : Theme.alpha(Theme.text, 0.06)
-        opacity: removing ? 0 : 1
+        opacity: removing ? 0 : (root.dragging && root.dragKind === "module"
+            && root.dragId === modCard.rid ? 0.45 : 1)
         scale: removing ? 0.96 : 1
         enabled: !removing
 
@@ -806,7 +1142,7 @@ Item {
             border.color: SchedulerUtils.colorAlpha(modCard.modColor, 0.28)
             Icon {
                 anchors.centerIn: parent
-                name: modCard.complete ? "check" : "folder"
+                name: modCard.targeted ? "folderplus" : modCard.complete ? "check" : "folder"
                 size: 14
                 strokeWidth: 2
                 color: SchedulerUtils.lighten(modCard.modColor, 0.24)
@@ -879,7 +1215,7 @@ Item {
             name: "chevronright"
             size: 13
             strokeWidth: 2.2
-            opacity: root.selecting || modDelete.visible ? 0 : 1
+            opacity: root.selecting || modDelete.visible || modGrip.visible ? 0 : 1
             color: modCard.hovered ? Theme.text : Theme.alpha(Theme.text, 0.28)
             x: parent.width - width - 11 + (modCard.hovered ? 2 : 0)
             Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
@@ -908,12 +1244,27 @@ Item {
             }
         }
 
+        DragGrip {
+            id: modGrip
+            anchors { right: parent.right; rightMargin: 38; verticalCenter: parent.verticalCenter }
+            z: 12
+            kind: "module"
+            itemId: modCard.moduleData ? modCard.moduleData.id : ""
+            itemName: modCard.moduleData ? (modCard.moduleData.name || "Untitled module") : ""
+            cardHovered: modCard.hovered
+            blocked: modDelete.armed
+        }
+
         HoverHandler { id: modHover }
-        MouseArea {
+        LiftArea {
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton | Qt.RightButton
-            cursorShape: Qt.PointingHandCursor
-            onClicked: mouse => {
+            cursorShape: root.dragging ? Qt.ClosedHandCursor
+                : root.canDragItem(itemId) ? Qt.OpenHandCursor : Qt.PointingHandCursor
+            kind: "module"
+            itemId: modCard.moduleData ? modCard.moduleData.id : ""
+            itemName: modCard.moduleData ? (modCard.moduleData.name || "Untitled module") : ""
+            onTapped: mouse => {
                 if (!modCard.moduleData)
                     return
                 if (mouse.button === Qt.RightButton) {
@@ -926,7 +1277,7 @@ Item {
             }
         }
 
-        // The only way to remove a module: a cross that asks first.
+        // The only way to remove a module: a trash icon that asks first.
         SchedulerDeleteButton {
             id: modDelete
             anchors { right: parent.right; verticalCenter: parent.verticalCenter; rightMargin: 9 }
@@ -1028,7 +1379,9 @@ Item {
         MorphBox {
             id: taskBody
             home: taskCard
-            restOpacity: taskCard.removing ? 0 : (taskCard.done ? 0.82 : 1)
+            restOpacity: taskCard.removing ? 0
+                : (root.dragging && root.dragKind === "task"
+                   && root.dragId === taskCard.rid ? 0.45 : (taskCard.done ? 0.82 : 1))
             scale: taskCard.removing ? 0.96 : 1
             enabled: !taskCard.removing && !flying
             Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
@@ -1091,11 +1444,16 @@ Item {
             // Right-click opens the item menu; in selection mode a click toggles
             // the row. Kept underneath the status circle, so the circle still
             // advances the status as before.
-            MouseArea {
+            LiftArea {
                 anchors.fill: parent
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
-                cursorShape: root.selecting ? Qt.PointingHandCursor : Qt.ArrowCursor
-                onClicked: mouse => {
+                cursorShape: root.dragging ? Qt.ClosedHandCursor
+                    : root.canDragItem(itemId) ? Qt.OpenHandCursor
+                    : root.selecting ? Qt.PointingHandCursor : Qt.ArrowCursor
+                kind: "task"
+                itemId: taskCard.taskData ? taskCard.taskData.id : ""
+                itemName: taskCard.taskData ? (taskCard.taskData.name || "Untitled task") : ""
+                onTapped: mouse => {
                     if (!taskCard.taskData)
                         return
                     if (mouse.button === Qt.RightButton)
@@ -1159,7 +1517,7 @@ Item {
                     id: statusMouse
                     anchors.fill: parent
                     hoverEnabled: true
-                    enabled: !root.frozen && !root.selecting
+                    enabled: !root.frozen && !root.selecting && !root.dragging
                     cursorShape: Qt.PointingHandCursor
                     onClicked: if (taskCard.taskData) SchedulerData.cycleTask(taskCard.taskData.id)
                 }
@@ -1168,7 +1526,7 @@ Item {
             Item {
                 anchors {
                     left: statusButton.right; leftMargin: 10
-                    right: parent.right; rightMargin: root.canMutate && !root.selecting ? 40 : 11
+                    right: parent.right; rightMargin: root.canMutate && (!root.selecting || taskGrip.shown) ? 40 : 11
                     top: parent.top; bottom: parent.bottom
                 }
 
@@ -1270,7 +1628,7 @@ Item {
 
             HoverHandler { id: taskHover }
 
-            // The only way to remove a task: a cross that asks first.
+            // The only way to remove a task: a trash button that asks first.
             SchedulerDeleteButton {
                 id: taskDelete
                 anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
@@ -1284,6 +1642,17 @@ Item {
                             taskCard.removing = false
                     })
                 }
+            }
+
+            DragGrip {
+                id: taskGrip
+                anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+                z: 12
+                kind: "task"
+                itemId: taskCard.taskData ? taskCard.taskData.id : ""
+                itemName: taskCard.taskData ? (taskCard.taskData.name || "Untitled task") : ""
+                cardHovered: taskCard.hovered
+                blocked: taskDelete.armed
             }
         }
     }
@@ -1433,7 +1802,7 @@ Item {
             }
             spacing: 8
             // Adding is paused while items are being picked.
-            opacity: root.selecting ? 0.3 : 1
+            opacity: moveOut.visible ? 0 : root.selecting ? 0.3 : 1
             enabled: !root.selecting
             Behavior on opacity { NumberAnimation { duration: 160 } }
 
@@ -1560,6 +1929,61 @@ Item {
         }
     }
 
+    // While an item is held on a module page, the add buttons give way to the
+    // places above it where it can be dropped.
+    Row {
+        id: moveOut
+        objectName: "moveOut"
+        visible: root.dragging && root.moveTargets.length > 0
+        x: 14
+        y: topArea.y + actionRow.y
+        z: 40
+        width: root.width - 28
+        height: 30
+        spacing: 6
+
+        Repeater {
+            id: chipRepeater
+            model: root.moveTargets
+            delegate: Rectangle {
+                id: chip
+                required property var modelData
+                readonly property bool targeted: !!(root.dropDest && root.dropDest.id === modelData.id)
+                width: (moveOut.width - moveOut.spacing * (chipRepeater.count - 1))
+                    / Math.max(1, chipRepeater.count)
+                height: moveOut.height
+                radius: 10
+                color: targeted ? Theme.alpha(Theme.accent, 0.3) : Theme.surface
+                border.width: targeted ? 2 : 1
+                border.color: targeted ? Theme.accent : Theme.alpha(Theme.text, 0.18)
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 5
+                    Icon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "arrowup"
+                        size: 11
+                        color: chip.targeted ? Theme.text : Theme.textMuted
+                    }
+                    Text {
+                        font.hintingPreference: Font.PreferDefaultHinting
+                        renderType: Text.NativeRendering
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(0, Math.min(implicitWidth, chip.width - 30))
+                        text: chip.modelData.name
+                        textFormat: Text.PlainText
+                        color: chip.targeted ? Theme.text : Theme.textMuted
+                        font.family: Theme.font
+                        font.pixelSize: 10 * Theme.fontScale
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+        }
+    }
+
     // ---- scrollable modules + tasks ----
 
     Flickable {
@@ -1620,6 +2044,7 @@ Item {
             }
 
             Repeater {
+                id: moduleRepeater
                 model: moduleIds
                 delegate: ModuleCard {
                     required property string rid
@@ -1661,6 +2086,25 @@ Item {
     SchedulerScrollBar {
         flickable: flick
         anchors { right: parent.right; top: flick.top; bottom: flick.bottom }
+    }
+
+    // The line that shows where the held module or task will land.
+    Rectangle {
+        objectName: "dropLine"
+        visible: root.dragging && root.dropIndex >= 0
+            && !SchedulerUtils.isSamePlace(root.itemIndex(root.dragKind, root.dragId), root.dropIndex)
+        x: listColumn.x
+        width: listColumn.width
+        y: root.dropLineY(root.dropIndex)
+        height: 2
+        radius: 1
+        color: Theme.accent
+        z: 50
+        Rectangle {
+            anchors { left: parent.left; verticalCenter: parent.verticalCenter }
+            width: 7; height: 7; radius: 3.5
+            color: Theme.accent
+        }
     }
 
     // ---- empty project / module state ----
@@ -2084,7 +2528,8 @@ Item {
         color: "#FF1C1C1E"
         border.width: 1
         border.color: SchedulerUtils.colorAlpha(root.tint, 0.5)
-        opacity: root.selecting ? 1 : 0
+        // Out of the way while an item is held, so it never hides the drop line.
+        opacity: root.selecting && !root.dragging ? 1 : 0
         visible: opacity > 0.005
         y: parent.height - height - 12 + (root.selecting ? 0 : height + 24)
 

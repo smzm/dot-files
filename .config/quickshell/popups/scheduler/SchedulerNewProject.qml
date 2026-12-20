@@ -9,10 +9,12 @@ Item {
 
     property var controller
     property var pageData: ({})
-    property int colorIndex: 0
+    property string selectedColor: SchedulerUtils.COLORS[0]
     property bool submitting: false
     readonly property bool typing: nameInput.activeFocus || descInput.activeFocus
-    readonly property color selectedColor: SchedulerUtils.COLORS[colorIndex]
+        || colorPicker.typing
+
+    onTypingChanged: syncTyping()
 
     function syncTyping() {
         if (root.controller)
@@ -24,6 +26,7 @@ Item {
     }
     Component.onCompleted: {
         SchedulerData.actionError = ""
+        colorPicker.setColor(root.selectedColor)
         if (controller)
             controller.inputFocused = false
     }
@@ -46,14 +49,21 @@ Item {
         onTriggered: if (root.visible) nameInput.forceActiveFocus()
     }
 
-    Item {
+    Flickable {
         id: body
-        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
-        height: contentColumn.height
+        anchors { left: parent.left; right: parent.right; top: parent.top; bottom: parent.bottom }
+        anchors.bottomMargin: 68
+        clip: true
+        contentWidth: width
+        contentHeight: contentColumn.height + 36
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
 
         Column {
             id: contentColumn
-            width: parent.width
+            x: 18
+            y: 18
+            width: body.width - 36
             spacing: 13
 
             Text {
@@ -264,54 +274,10 @@ Item {
                     font.letterSpacing: 1.0
                 }
 
-                Row {
-                    spacing: 11
-
-                    Repeater {
-                        model: SchedulerUtils.COLORS
-                        delegate: Item {
-                            id: swatch
-                            required property string modelData
-                            required property int index
-                            readonly property bool selected: root.colorIndex === index
-
-                            width: 34; height: 34
-
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: 32; height: 32; radius: 16
-                                color: "transparent"
-                                border.width: swatch.selected ? 2 : 1
-                                border.color: swatch.selected ? "#FFFFFF"
-                                    : SchedulerUtils.colorAlpha(swatch.modelData, swatchMouse.containsMouse ? 0.9 : 0.35)
-                                scale: swatchMouse.pressed ? 0.9 : swatchMouse.containsMouse ? 1.07 : 1
-                                Behavior on border.color { ColorAnimation { duration: 130 } }
-                                Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-
-                                Rectangle {
-                                    anchors.centerIn: parent
-                                    width: 22; height: 22; radius: 11
-                                    color: swatch.modelData
-                                }
-                                Icon {
-                                    anchors.centerIn: parent
-                                    visible: swatch.selected
-                                    name: "check"
-                                    size: 12
-                                    strokeWidth: 2.6
-                                    color: "#FFFFFF"
-                                }
-                            }
-
-                            MouseArea {
-                                id: swatchMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.colorIndex = swatch.index
-                            }
-                        }
-                    }
+                SchedulerColorPicker {
+                    id: colorPicker
+                    width: parent.width
+                    onPicked: color => root.selectedColor = color
                 }
             }
 

@@ -10,8 +10,8 @@ import "../../common"
 // notification daemon.
 //
 // The shell already holds the live state.json (SchedulerData), so it only
-// has to watch the clock. Once a second it looks at today's and yesterday's
-// blocks; a block whose notify.start / notify.end switch is on and whose time
+// has to watch the clock. It looks at yesterday's, today's and tomorrow's blocks,
+// then sleeps until the next bell; a block whose notify.start / notify.end switch is on and whose time
 // has just passed becomes an alert. Alerts wait in `queue`, one is shown at a
 // time (`current`), and a card that nobody touches leaves by itself.
 //
@@ -134,15 +134,57 @@ Singleton {
         return SchedulerUtils.ymd(date)
     }
 
-    function scan() {
-        wake()
-        if (!SchedulerData.loaded)
+    // Instead of polling, sleep until the next bell or snooze. The sleep is
+    // capped because timers stand still during suspend and do not follow a
+    // changed system clock: either is noticed within `maxSleepMs`.
+    readonly property int maxSleepMs: 30000
+    readonly property bool watching: BarState.showScheduler && SchedulerData.loaded
+    property bool scanned: false
+
+    function arm(next) {
+        if (!watching) {
+            nextTimer.stop()
             return
+        }
+        for (let i = 0; i < snoozed.length; i++)
+            next = Math.min(next, snoozed[i].due)
+        nextTimer.interval = Math.max(50, Math.min(maxSleepMs, Math.ceil(next - Date.now())))
+        nextTimer.restart()
+    }
+
+    // An edited schedule must not ring for a time that had passed before the
+    // edit; a bell that is due this very moment still does.
+    function scheduleChanged() {
+        if (scanned)
+            lastCheck = Math.max(lastCheck, Date.now() - 2000)
+        Qt.callLater(scan)
+    }
+
+    onWatchingChanged: Qt.callLater(scan)
+    onSnoozedChanged: Qt.callLater(scan)
+    Component.onCompleted: Qt.callLater(scan)
+
+    Connections {
+        target: SchedulerData
+        function onSchedChanged() { root.scheduleChanged() }
+        function onProjectsChanged() { root.scheduleChanged() }
+    }
+
+    function scan() {
+        if (!watching) {
+            nextTimer.stop()
+            return
+        }
+        wake()
+        scanned = true
+        let next = Infinity
         const now = Date.now()
         const today = new Date(now)
         const yesterday = new Date(now)
         yesterday.setDate(yesterday.getDate() - 1)
-        const days = [dayKeyOf(yesterday), dayKeyOf(today)]
+        const tomorrow = new Date(now)
+        tomorrow.setDate(tomorrow.getDate() + 1)
+        const days = [dayKeyOf(yesterday), dayKeyOf(today), dayKeyOf(tomorrow)]
         const fresh = []
         // Copied only when an alert really fires, not on every scan.
         let sentNow = sent
@@ -175,7 +217,11 @@ Singleton {
                     const at = new Date(Number(parts[0]), Number(parts[1]) - 1,
                         Number(parts[2]), 0, minutes).getTime()
                     const key = (b.id || b.ref) + "|" + dayKey + "|" + event + "|" + minutes
-                    if (sentNow[key] || at <= lastCheck || at > now || now - at > 5 * 60000)
+                    if (at > now) {
+                        next = Math.min(next, at)
+                        continue
+                    }
+                    if (sentNow[key] || at <= lastCheck || now - at > 5 * 60000)
                         continue
                     if (sentNow === sent)
                         sentNow = Object.assign({}, sent)
@@ -200,6 +246,7 @@ Singleton {
             }
         }
         lastCheck = now
+        arm(next)
         if (fresh.length === 0)
             return
         fresh.sort((a, b) => a.at - b.at)
@@ -215,13 +262,8 @@ Singleton {
     }
 
     Timer {
-        // An alert may ring up to two seconds late; nobody can tell, and the
-        // scan walks every notified block.
-        interval: 2000
-        repeat: true
-        // Nothing to watch while the Scheduler module is off or its schedule
-        // has not been read yet.
-        running: BarState.showScheduler && SchedulerData.loaded
+        id: nextTimer
+        repeat: false
         onTriggered: root.scan()
     }
 

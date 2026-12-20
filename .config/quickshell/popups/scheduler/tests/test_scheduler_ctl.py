@@ -29,7 +29,9 @@ def sample_state():
                         "id": "m1",
                         "name": "Mod",
                         "tasks": [{"id": "t1", "name": "Inner", "status": "done"}],
-                        "modules": [{"id": "m2", "name": "Sub", "tasks": [], "modules": []}],
+                        "modules": [
+                            {"id": "m2", "name": "Sub", "tasks": [], "modules": []}
+                        ],
                     }
                 ],
             }
@@ -47,7 +49,9 @@ class Base(unittest.TestCase):
             os.environ,
             {
                 "XDG_CONFIG_HOME": str(root / "config"),
-                "SCHEDULER_SHELL_SETTINGS": str(root / "config" / "shell-settings.json"),
+                "SCHEDULER_SHELL_SETTINGS": str(
+                    root / "config" / "shell-settings.json"
+                ),
             },
         )
         self.env.start()
@@ -69,6 +73,9 @@ class Base(unittest.TestCase):
         ctl.save_record(rec)
         return rec
 
+    def state(self):
+        return json.loads(ctl.state_path().read_text())["state"]
+
 
 class DataLocationTests(Base):
     def test_default_location_when_nothing_is_set(self):
@@ -85,11 +92,16 @@ class DataLocationTests(Base):
         self.assertTrue((dest / "state.json").exists())
         self.assertEqual(ctl.data_dir(), dest.resolve())
         # The old copy is untouched.
-        self.assertTrue((self.root / "config" / "Scheduler" / "data" / "state.json").exists())
+        self.assertTrue(
+            (self.root / "config" / "Scheduler" / "data" / "state.json").exists()
+        )
         # Edits now land in the new folder.
         out, _ = self.run_cmd("create-project", "Beta", "", "#26b5ce")
         self.assertTrue(out["ok"])
-        names = [p["name"] for p in json.loads((dest / "state.json").read_text())["state"]["projects"]]
+        names = [
+            p["name"]
+            for p in json.loads((dest / "state.json").read_text())["state"]["projects"]
+        ]
         self.assertIn("Beta", names)
 
     def test_move_removes_the_source(self):
@@ -180,21 +192,28 @@ class BackupRestoreTests(Base):
     def test_backup_file_has_the_scheduler_app_export_shape(self):
         self.seed()
         frozen = ctl.load_record()
-        frozen["state"]["projects"].append({"id": "p2", "name": "Old", "frozen": True,
-                                            "tasks": [], "modules": []})
+        frozen["state"]["projects"].append(
+            {"id": "p2", "name": "Old", "frozen": True, "tasks": [], "modules": []}
+        )
         ctl.save_record(frozen)
         out, _ = self.run_cmd("backup")
         text = Path(out["path"]).read_text(encoding="utf-8")
         data = json.loads(text)
-        self.assertEqual(list(data), ["app", "formatVersion", "exportedAt", "summary", "data"])
+        self.assertEqual(
+            list(data), ["app", "formatVersion", "exportedAt", "summary", "data"]
+        )
         self.assertEqual(
             data["summary"], {"projects": 2, "activeProjects": 1, "frozenProjects": 1}
         )
-        self.assertRegex(data["exportedAt"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
+        self.assertRegex(
+            data["exportedAt"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$"
+        )
         self.assertEqual(list(data["data"]), sorted(data["data"]))
         # Two-space indentation, no trailing newline: same text the app writes.
         self.assertEqual(text, json.dumps(data, indent=2, ensure_ascii=False))
-        self.assertRegex(Path(out["path"]).name, r"^scheduler-backup-\d{4}-\d\d-\d\d\.json$")
+        self.assertRegex(
+            Path(out["path"]).name, r"^scheduler-backup-\d{4}-\d\d-\d\d\.json$"
+        )
 
     def test_two_backups_on_one_day_do_not_overwrite_each_other(self):
         self.seed()
@@ -217,12 +236,23 @@ class BackupRestoreTests(Base):
         self.seed()
         record = ctl.load_record()
         legacy = self.root / "legacy.json"
-        legacy.write_text(json.dumps({"format": "scheduler-backup", "version": 1,
-                                      "createdAtMs": 1, "record": record}))
+        legacy.write_text(
+            json.dumps(
+                {
+                    "format": "scheduler-backup",
+                    "version": 1,
+                    "createdAtMs": 1,
+                    "record": record,
+                }
+            )
+        )
         self.run_cmd("create-project", "Extra", "", "#26b5ce")
         out, _ = self.run_cmd("restore", str(legacy))
         self.assertTrue(out["ok"])
-        names = [p["name"] for p in json.loads(ctl.state_path().read_text())["state"]["projects"]]
+        names = [
+            p["name"]
+            for p in json.loads(ctl.state_path().read_text())["state"]["projects"]
+        ]
         self.assertEqual(names, ["Alpha"])
 
     def test_restore_brings_back_deleted_data_and_makes_a_safety_copy(self):
@@ -258,7 +288,10 @@ class BackupRestoreTests(Base):
         self.run_cmd("create-project", "Extra", "", "#26b5ce")
         out, _ = self.run_cmd("restore", str(raw))
         self.assertTrue(out["ok"])
-        names = [p["name"] for p in json.loads(ctl.state_path().read_text())["state"]["projects"]]
+        names = [
+            p["name"]
+            for p in json.loads(ctl.state_path().read_text())["state"]["projects"]
+        ]
         self.assertEqual(names, ["Alpha"])
 
     def test_corrupt_and_foreign_files_change_nothing(self):
@@ -268,14 +301,32 @@ class BackupRestoreTests(Base):
             "garbage.json": "not json at all {",
             "list.json": "[1,2,3]",
             "foreign.json": json.dumps({"hello": "world"}),
-            "newer.json": json.dumps({"app": "Scheduler", "formatVersion": 99, "data": {}}),
-            "newer-legacy.json": json.dumps({"format": "scheduler-backup", "version": 99, "record": {}}),
-            "otherapp.json": json.dumps({"app": "Notes", "formatVersion": 1,
-                                         "data": {"projects": [], "sched": {}}}),
-            "nodata.json": json.dumps({"app": "Scheduler", "formatVersion": 1, "data": []}),
-            "baddata.json": json.dumps({"app": "Scheduler", "formatVersion": 1,
-                                        "data": {"projects": "nope", "sched": {}}}),
-            "badprojects.json": json.dumps({"state": {"projects": "nope", "sched": {}}}),
+            "newer.json": json.dumps(
+                {"app": "Scheduler", "formatVersion": 99, "data": {}}
+            ),
+            "newer-legacy.json": json.dumps(
+                {"format": "scheduler-backup", "version": 99, "record": {}}
+            ),
+            "otherapp.json": json.dumps(
+                {
+                    "app": "Notes",
+                    "formatVersion": 1,
+                    "data": {"projects": [], "sched": {}},
+                }
+            ),
+            "nodata.json": json.dumps(
+                {"app": "Scheduler", "formatVersion": 1, "data": []}
+            ),
+            "baddata.json": json.dumps(
+                {
+                    "app": "Scheduler",
+                    "formatVersion": 1,
+                    "data": {"projects": "nope", "sched": {}},
+                }
+            ),
+            "badprojects.json": json.dumps(
+                {"state": {"projects": "nope", "sched": {}}}
+            ),
             "badsched.json": json.dumps({"state": {"projects": [], "sched": []}}),
         }
         for name, text in cases.items():
@@ -324,15 +375,27 @@ class PickerTests(Base):
 
     def test_cancel_is_reported(self):
         done = mock.Mock(returncode=1, stdout="")
-        with mock.patch.object(ctl.shutil, "which", side_effect=lambda n: "/x" if n == "zenity" else None), \
-                mock.patch.object(ctl.subprocess, "run", return_value=done):
+        with (
+            mock.patch.object(
+                ctl.shutil,
+                "which",
+                side_effect=lambda n: "/x" if n == "zenity" else None,
+            ),
+            mock.patch.object(ctl.subprocess, "run", return_value=done),
+        ):
             out, _ = self.run_cmd("pick-file")
         self.assertEqual(out["error"], "cancelled")
 
     def test_chosen_path_is_returned(self):
         done = mock.Mock(returncode=0, stdout="/home/me/folder\n")
-        with mock.patch.object(ctl.shutil, "which", side_effect=lambda n: "/x" if n == "zenity" else None), \
-                mock.patch.object(ctl.subprocess, "run", return_value=done):
+        with (
+            mock.patch.object(
+                ctl.shutil,
+                "which",
+                side_effect=lambda n: "/x" if n == "zenity" else None,
+            ),
+            mock.patch.object(ctl.subprocess, "run", return_value=done),
+        ):
             out, _ = self.run_cmd("pick-folder")
         self.assertEqual(out["path"], "/home/me/folder")
 
@@ -433,6 +496,138 @@ class ScheduleItemTests(Base):
         self.assertTrue(out["ok"])
 
 
+class RetargetBlockTests(Base):
+    DAY = "2026-12-17"
+
+    def setUp(self):
+        super().setUp()
+        self.today = mock.patch.object(ctl, "today_key", return_value=self.DAY)
+        self.today.start()
+
+    def tearDown(self):
+        self.today.stop()
+        super().tearDown()
+
+    def state(self):
+        return json.loads(ctl.state_path().read_text())["state"]
+
+    def schedule(self, kind="project", ref="p1", start="600", dur="60"):
+        out, _ = self.run_cmd("schedule-item", self.DAY, kind, ref, start, dur)
+        self.assertTrue(out["ok"])
+        return out["id"]
+
+    def test_refines_a_project_block_into_a_module_and_a_task(self):
+        self.seed()
+        bid = self.schedule("project", "p1", "600", "90")
+        out, _ = self.run_cmd("retarget-block", self.DAY, bid, "module", "m1")
+        self.assertTrue(out["ok"])
+        block = self.state()["sched"][self.DAY][-1]
+        self.assertEqual(
+            (block["id"], block["kind"], block["ref"]), (bid, "module", "m1")
+        )
+        self.assertEqual((block["start"], block["dur"]), (600, 90))
+        out, _ = self.run_cmd("retarget-block", self.DAY, bid, "task", "t1")
+        self.assertTrue(out["ok"])
+        block = self.state()["sched"][self.DAY][-1]
+        self.assertEqual((block["kind"], block["ref"]), ("task", "t1"))
+
+    def test_updates_task_status_and_notifications(self):
+        rec = self.seed()
+        rec["state"]["alarms"] = {"auto": True, "start": True, "end": True}
+        ctl.save_record(rec)
+        bid = self.schedule("module", "m2")
+        # Refining a module with no tasks to a task starts that task and keeps
+        # its notifications.
+        out, _ = self.run_cmd("retarget-block", self.DAY, bid, "task", "t0")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["moved"], 1)
+        block = self.state()["sched"][self.DAY][-1]
+        self.assertEqual(block["notify"], {"start": True, "end": True})
+        self.assertEqual(self.state()["projects"][0]["tasks"][0]["status"], "doing")
+        # Refining back to a taskless module restores the task's old status.
+        out, _ = self.run_cmd("retarget-block", self.DAY, bid, "module", "m2")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["restored"], 1)
+        self.assertEqual(self.state()["projects"][0]["tasks"][0]["status"], "todo")
+        # Projects cannot notify, so switching to one drops the alarm flags.
+        out, _ = self.run_cmd("retarget-block", self.DAY, bid, "project", "p1")
+        self.assertTrue(out["ok"])
+        self.assertNotIn("notify", self.state()["sched"][self.DAY][-1])
+
+    def test_rejects_bad_input_and_frozen_projects(self):
+        self.seed()
+        bid = self.schedule("project", "p1")
+        cases = [
+            ("not-a-day", bid, "module", "m1"),
+            ("2026-02-31", bid, "module", "m1"),
+            (self.DAY, "ghost", "module", "m1"),
+            (self.DAY, bid, "alarm", "m1"),
+            (self.DAY, bid, "module", "missing"),
+            (self.DAY, bid, "module"),
+        ]
+        for args in cases:
+            out, code = self.run_cmd("retarget-block", *args)
+            self.assertFalse(out["ok"], args)
+            self.assertEqual(code, 1)
+        block = self.state()["sched"][self.DAY][-1]
+        self.assertEqual((block["kind"], block["ref"]), ("project", "p1"))
+        rec = self.seed()
+        rec["state"]["projects"][0]["frozen"] = True
+        rec["state"]["sched"][self.DAY].append(
+            {"id": "b1", "kind": "project", "ref": "p1", "start": 600, "dur": 60}
+        )
+        ctl.save_record(rec)
+        out, _ = self.run_cmd("retarget-block", self.DAY, "b1", "module", "m1")
+        self.assertFalse(out["ok"])
+        self.assertIn("frozen", out["error"])
+
+    def test_can_refine_to_a_task_under_a_module_with_no_direct_tasks(self):
+        deep = {
+            "projects": [
+                {
+                    "id": "p1",
+                    "name": "Alpha",
+                    "color": "#5e6ad2",
+                    "tasks": [],
+                    "modules": [
+                        {
+                            "id": "mA",
+                            "name": "Taskless",
+                            "tasks": [],
+                            "modules": [
+                                {
+                                    "id": "mB",
+                                    "name": "Leaf",
+                                    "tasks": [
+                                        {
+                                            "id": "tDeep",
+                                            "name": "Deep",
+                                            "status": "todo",
+                                        }
+                                    ],
+                                    "modules": [],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+            "sched": {},
+        }
+        self.seed(deep)
+        bid = self.schedule("project", "p1")
+        out, _ = self.run_cmd("retarget-block", self.DAY, bid, "task", "tDeep")
+        self.assertTrue(out["ok"], out)
+        block = self.state()["sched"][self.DAY][-1]
+        self.assertEqual(
+            (block["kind"], block["ref"], block["start"], block["dur"]),
+            ("task", "tDeep", 600, 60),
+        )
+        # Scheduling the same nested task directly works too.
+        out, _ = self.run_cmd("schedule-item", self.DAY, "task", "tDeep", "720", "30")
+        self.assertTrue(out["ok"], out)
+
+
 class MoveAndRemoveBlockTests(Base):
     DAY = "2026-12-17"
 
@@ -449,7 +644,9 @@ class MoveAndRemoveBlockTests(Base):
         return json.loads(ctl.state_path().read_text())["state"]
 
     def schedule(self, task="t0", start="540", dur="60", day=None):
-        out, _ = self.run_cmd("schedule-item", day or self.DAY, "task", task, start, dur)
+        out, _ = self.run_cmd(
+            "schedule-item", day or self.DAY, "task", task, start, dur
+        )
         self.assertTrue(out["ok"])
         return out["id"]
 
@@ -650,7 +847,9 @@ class SleepOpenTests(Base):
         rec["state"]["sleep"] = {"on": True, "start": 23, "end": 6, "open": False}
         ctl.save_record(rec)
         out, _ = self.run_cmd("set-sleep-open", "1")
-        self.assertEqual(out["sleep"], {"on": True, "start": 23, "end": 6, "open": True})
+        self.assertEqual(
+            out["sleep"], {"on": True, "start": 23, "end": 6, "open": True}
+        )
         out, _ = self.run_cmd("set-sleep-open", "0")
         self.assertFalse(out["sleep"]["open"])
         saved = json.loads(ctl.state_path().read_text())["state"]["sleep"]
@@ -673,12 +872,22 @@ class ItemActionTests(Base):
     def seed_rich(self):
         state = sample_state()
         state["projects"].append(
-            {"id": "p2", "name": "Beta", "color": "#26b5ce", "tasks": [
-                {"id": "t9", "name": "Beta task", "status": "todo"}], "modules": []}
+            {
+                "id": "p2",
+                "name": "Beta",
+                "color": "#26b5ce",
+                "tasks": [{"id": "t9", "name": "Beta task", "status": "todo"}],
+                "modules": [],
+            }
         )
         state["projects"].append(
-            {"id": "p3", "name": "Cold", "frozen": True, "tasks": [
-                {"id": "t8", "name": "Frozen task", "status": "todo"}], "modules": []}
+            {
+                "id": "p3",
+                "name": "Cold",
+                "frozen": True,
+                "tasks": [{"id": "t8", "name": "Frozen task", "status": "todo"}],
+                "modules": [],
+            }
         )
         state["sched"] = {
             "2026-12-17": [
@@ -697,7 +906,9 @@ class ItemActionTests(Base):
 
     def test_update_renames_and_redescribes_each_kind(self):
         self.seed_rich()
-        out, _ = self.run_cmd("update-item", "project", "p1", "  Alpha   2 ", "New  desc")
+        out, _ = self.run_cmd(
+            "update-item", "project", "p1", "  Alpha   2 ", "New  desc"
+        )
         self.assertTrue(out["ok"])
         out, _ = self.run_cmd("update-item", "module", "m2", "Sub renamed", "")
         self.assertTrue(out["ok"])
@@ -707,11 +918,18 @@ class ItemActionTests(Base):
         self.assertEqual((st["name"], st["desc"]), ("Alpha 2", "New desc"))
         self.assertEqual(st["modules"][0]["modules"][0]["name"], "Sub renamed")
         task = st["modules"][0]["tasks"][0]
-        self.assertEqual((task["name"], task["desc"], task["duration"]), ("Inner 2", "details", 45))
+        self.assertEqual(
+            (task["name"], task["desc"], task["duration"]), ("Inner 2", "details", 45)
+        )
 
     def test_update_needs_a_name_and_a_live_unfrozen_item(self):
         self.seed_rich()
-        for args in (("task", "t1", "   "), ("task", "nope", "x"), ("task", "t8", "x"), ("deck", "t1", "x")):
+        for args in (
+            ("task", "t1", "   "),
+            ("task", "nope", "x"),
+            ("task", "t8", "x"),
+            ("deck", "t1", "x"),
+        ):
             out, code = self.run_cmd("update-item", *args)
             self.assertFalse(out["ok"], args)
             self.assertEqual(code, 1)
@@ -723,6 +941,31 @@ class ItemActionTests(Base):
         self.run_cmd("update-item", "task", "t1", "B")
         task = self.state()["projects"][0]["modules"][0]["tasks"][0]
         self.assertEqual((task["name"], task["desc"]), ("B", "keep me"))
+
+    def test_update_changes_a_project_or_module_colour(self):
+        self.seed_rich()
+        out, _ = self.run_cmd(
+            "update-item", "project", "p1", "Alpha", "desc", "", "#A1B2C3"
+        )
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["color"], "#a1b2c3")
+        self.assertEqual(self.state()["projects"][0]["color"], "#a1b2c3")
+        # The short form (colour right after the description) works too.
+        out, _ = self.run_cmd(
+            "update-item", "project", "p1", "Alpha", "desc", "#123456"
+        )
+        self.assertTrue(out["ok"])
+        self.assertEqual(self.state()["projects"][0]["color"], "#123456")
+        out, _ = self.run_cmd("update-item", "module", "m1", "Mod", "", "", "#ff00aa")
+        self.assertTrue(out["ok"])
+        self.assertEqual(self.state()["projects"][0]["modules"][0]["color"], "#ff00aa")
+        # A colour that is not #RRGGBB is refused and changes nothing.
+        out, code = self.run_cmd(
+            "update-item", "project", "p1", "Alpha", "desc", "", "blue"
+        )
+        self.assertFalse(out["ok"])
+        self.assertEqual(code, 1)
+        self.assertEqual(self.state()["projects"][0]["color"], "#123456")
 
     # ---- set-status
 
@@ -736,7 +979,9 @@ class ItemActionTests(Base):
         self.seed_rich()
         out, _ = self.run_cmd("set-status", "module", "m1", "todo")
         self.assertTrue(out["ok"])
-        self.assertEqual(self.state()["projects"][0]["modules"][0]["tasks"][0]["status"], "todo")
+        self.assertEqual(
+            self.state()["projects"][0]["modules"][0]["tasks"][0]["status"], "todo"
+        )
 
     def test_set_status_forgets_the_pre_schedule_status(self):
         self.seed_rich()
@@ -756,7 +1001,9 @@ class ItemActionTests(Base):
             self.assertEqual(code, 1)
         # An unknown status is a ValueError, which main() turns into a reply.
         buf = io.StringIO()
-        with mock.patch("sys.argv", ["scheduler-ctl.py", "set-status", "task", "t0", "finished"]):
+        with mock.patch(
+            "sys.argv", ["scheduler-ctl.py", "set-status", "task", "t0", "finished"]
+        ):
             with redirect_stdout(buf):
                 code = ctl.main()
         self.assertEqual(code, 1)
@@ -773,7 +1020,9 @@ class ItemActionTests(Base):
     def test_bulk_status_changes_everything_in_one_write(self):
         self.seed_rich()
         before = self.state()["savedAt"]
-        out, _ = self.run_cmd("bulk-set-status", "done", "task:t0", "module:m1", "project:p2")
+        out, _ = self.run_cmd(
+            "bulk-set-status", "done", "task:t0", "module:m1", "project:p2"
+        )
         self.assertTrue(out["ok"])
         self.assertEqual(out["tasks"], 3)
         st = self.state()
@@ -783,7 +1032,9 @@ class ItemActionTests(Base):
 
     def test_bulk_status_counts_overlapping_targets_once(self):
         self.seed_rich()
-        out, _ = self.run_cmd("bulk-set-status", "doing", "project:p1", "module:m1", "task:t1")
+        out, _ = self.run_cmd(
+            "bulk-set-status", "doing", "project:p1", "module:m1", "task:t1"
+        )
         self.assertEqual(out["tasks"], 2)  # t0 and t1, however often they are named
 
     def test_bulk_status_skips_frozen_but_still_applies_the_rest(self):
@@ -803,7 +1054,11 @@ class ItemActionTests(Base):
 
     def test_bulk_commands_reject_malformed_targets(self):
         self.seed_rich()
-        for name, args in (("bulk-set-status", ("done", "t0")), ("bulk-remove", ("sprocket:x",)), ("bulk-remove", ("task:",))):
+        for name, args in (
+            ("bulk-set-status", ("done", "t0")),
+            ("bulk-remove", ("sprocket:x",)),
+            ("bulk-remove", ("task:",)),
+        ):
             with self.assertRaises(ValueError):
                 self.run_cmd(name, *args)
         out, _ = self.run_cmd("bulk-remove")
@@ -907,8 +1162,10 @@ class DayBoxTests(ItemActionTests):
             self.assertFalse(out["duplicate"])
             self.assertTrue(out["id"])
         entries = self.box()[self.DAY]
-        self.assertEqual([(e["kind"], e["ref"]) for e in entries],
-                         [("task", "t0"), ("module", "m1"), ("project", "p2")])
+        self.assertEqual(
+            [(e["kind"], e["ref"]) for e in entries],
+            [("task", "t0"), ("module", "m1"), ("project", "p2")],
+        )
 
     def test_storing_an_item_does_not_touch_its_status_or_the_timeline(self):
         self.seed_rich()
@@ -955,11 +1212,15 @@ class DayBoxTests(ItemActionTests):
         self.assertFalse(out["ok"])
         self.assertEqual(self.box(), {})
 
-    def test_send_from_timeline_moves_the_item_atomically_and_restores_task_status(self):
+    def test_send_from_timeline_moves_the_item_atomically_and_restores_task_status(
+        self,
+    ):
         state = sample_state()
         state["sched"] = {}
         self.seed(state)
-        scheduled, _ = self.run_cmd("schedule-item", self.DAY, "task", "t0", "540", "60")
+        scheduled, _ = self.run_cmd(
+            "schedule-item", self.DAY, "task", "t0", "540", "60"
+        )
         self.assertTrue(scheduled["ok"])
         self.assertEqual(self.state()["projects"][0]["tasks"][0]["status"], "doing")
 
@@ -968,8 +1229,9 @@ class DayBoxTests(ItemActionTests):
         self.assertFalse(out["duplicate"])
         after = self.state()
         self.assertNotIn(self.DAY, after["sched"])
-        self.assertEqual([(e["kind"], e["ref"]) for e in after["dayBox"][self.DAY]],
-                         [("task", "t0")])
+        self.assertEqual(
+            [(e["kind"], e["ref"]) for e in after["dayBox"][self.DAY]], [("task", "t0")]
+        )
         task = after["projects"][0]["tasks"][0]
         self.assertEqual(task["status"], "todo")
         self.assertNotIn("_schedulerPreviousStatus", task)
@@ -979,7 +1241,9 @@ class DayBoxTests(ItemActionTests):
         state["sched"] = {}
         self.seed(state)
         existing, _ = self.run_cmd("box-add", self.DAY, "task", "t0")
-        scheduled, _ = self.run_cmd("schedule-item", self.DAY, "task", "t0", "540", "60")
+        scheduled, _ = self.run_cmd(
+            "schedule-item", self.DAY, "task", "t0", "540", "60"
+        )
 
         out, _ = self.run_cmd("box-from-timeline", self.DAY, scheduled["id"])
         self.assertTrue(out["ok"])
@@ -1000,13 +1264,17 @@ class DayBoxTests(ItemActionTests):
         task = self.state()["projects"][0]["tasks"][0]
         self.assertEqual(task["status"], "doing")
         self.assertEqual(task["_schedulerPreviousStatus"], "todo")
-        self.assertEqual([b["id"] for b in self.state()["sched"][self.DAY]], [second["id"]])
+        self.assertEqual(
+            [b["id"] for b in self.state()["sched"][self.DAY]], [second["id"]]
+        )
 
     def test_send_from_timeline_rejects_missing_or_past_blocks_without_mutating(self):
         state = sample_state()
         state["sched"] = {}
         self.seed(state)
-        scheduled, _ = self.run_cmd("schedule-item", self.DAY, "task", "t0", "540", "60")
+        scheduled, _ = self.run_cmd(
+            "schedule-item", self.DAY, "task", "t0", "540", "60"
+        )
         out, code = self.run_cmd("box-from-timeline", self.DAY, "missing")
         self.assertFalse(out["ok"])
         self.assertEqual(code, 1)
@@ -1080,12 +1348,14 @@ class DayBoxTests(ItemActionTests):
 
     def test_box_prune_forgets_every_past_day_and_keeps_the_rest(self):
         entry = lambda i: {"id": i, "kind": "task", "ref": "t0"}
-        self.seed_box({
-            "2026-12-15": [entry("a"), entry("b")],
-            "2026-12-16": [entry("c")],
-            self.DAY: [entry("d")],
-            "2026-12-18": [entry("e")],
-        })
+        self.seed_box(
+            {
+                "2026-12-15": [entry("a"), entry("b")],
+                "2026-12-16": [entry("c")],
+                self.DAY: [entry("d")],
+                "2026-12-18": [entry("e")],
+            }
+        )
         out, _ = self.run_cmd("box-prune")
         self.assertTrue(out["ok"])
         self.assertEqual(out["removed"], 3)
@@ -1103,8 +1373,12 @@ class DayBoxTests(ItemActionTests):
         self.assertNotIn("dayBox", self.state())
 
     def test_every_save_drops_past_days_as_a_side_effect(self):
-        self.seed_box({"2026-12-10": [{"id": "x", "kind": "task", "ref": "t0"}],
-                       self.DAY: [{"id": "y", "kind": "task", "ref": "t0"}]})
+        self.seed_box(
+            {
+                "2026-12-10": [{"id": "x", "kind": "task", "ref": "t0"}],
+                self.DAY: [{"id": "y", "kind": "task", "ref": "t0"}],
+            }
+        )
         self.run_cmd("create-project", "Beta", "", "#26b5ce")
         self.assertEqual(list(self.box()), [self.DAY])
 
@@ -1123,6 +1397,90 @@ class DayBoxTests(ItemActionTests):
         self.seed(state)
         self.run_cmd("create-project", "Beta", "", "#26b5ce")
         self.assertEqual(self.box()[self.DAY][0]["id"], "x1")
+
+
+class MoveAndUndoTests(Base):
+    def test_move_item_reorders_modules_and_tasks_by_combined_index(self):
+        self.seed()
+        # Start: modules [m1], tasks [t0] -> combined [m1, t0].
+        # Index 1 is the first task slot: modules always come before tasks.
+        out, _ = self.run_cmd("move-item", "task", "t0", "project", "p1", "1")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["index"], 1)
+        p = self.state()["projects"][0]
+        self.assertEqual([m["id"] for m in p["modules"]], ["m1"])
+        self.assertEqual([t["id"] for t in p["tasks"]], ["t0"])
+
+        # A second module lets us check reordering within the modules list.
+        out, _ = self.run_cmd("add-module", "p1", "", "Second", "", "")
+        self.assertTrue(out["ok"])
+        m3 = out["id"]
+        out, _ = self.run_cmd("move-item", "module", m3, "project", "p1", "0")
+        self.assertTrue(out["ok"])
+        self.assertEqual(
+            [m["id"] for m in self.state()["projects"][0]["modules"]], [m3, "m1"]
+        )
+        # Tasks can be placed at the end of the combined index too.
+        out, _ = self.run_cmd("add-task", "p1", "", "Another", "", "60")
+        self.assertTrue(out["ok"])
+        t_new = out["id"]
+        out, _ = self.run_cmd("move-item", "task", t_new, "project", "p1", "2")
+        self.assertTrue(out["ok"])
+        self.assertEqual(
+            [t["id"] for t in self.state()["projects"][0]["tasks"]], [t_new, "t0"]
+        )
+
+    def test_move_item_into_a_module_and_rejects_self_containment(self):
+        self.seed()
+        out, _ = self.run_cmd("move-item", "task", "t0", "module", "m1", "0")
+        self.assertTrue(out["ok"])
+        self.assertEqual(
+            [t["id"] for t in self.state()["projects"][0]["modules"][0]["tasks"]],
+            ["t0", "t1"],
+        )
+        out, code = self.run_cmd("move-item", "module", "m1", "module", "m2", "0")
+        self.assertFalse(out["ok"])
+        self.assertNotEqual(code, 0)
+        out, code = self.run_cmd("move-item", "task", "t1", "project", "p3", "0")
+        self.assertFalse(out["ok"])
+
+    def test_move_item_respects_frozen_projects(self):
+        state = sample_state()
+        state["projects"].append(
+            {"id": "p3", "name": "Cold", "frozen": True, "tasks": [], "modules": []}
+        )
+        self.seed(state)
+        out, _ = self.run_cmd("move-item", "task", "t0", "project", "p3", "0")
+        self.assertFalse(out["ok"])
+        self.assertIn("frozen", out["error"])
+        self.assertEqual(
+            [t["id"] for t in self.state()["projects"][0]["tasks"]], ["t0"]
+        )
+
+    def test_undo_reverts_delete_and_edit_and_move(self):
+        self.seed()
+        self.run_cmd("bulk-remove", "task:t0")
+        self.assertEqual(self.state()["projects"][0]["tasks"], [])
+        out, _ = self.run_cmd("undo")
+        self.assertTrue(out["ok"])
+        self.assertEqual(
+            [t["id"] for t in self.state()["projects"][0]["tasks"]], ["t0"]
+        )
+
+        self.run_cmd("update-item", "task", "t0", "Renamed", "note")
+        self.assertEqual(self.state()["projects"][0]["tasks"][0]["name"], "Renamed")
+        self.run_cmd("undo")
+        self.assertEqual(self.state()["projects"][0]["tasks"][0]["name"], "Top task")
+
+        self.run_cmd("move-item", "module", "m1", "project", "p1", "0")
+        self.run_cmd("undo")
+        self.assertEqual(
+            [m["id"] for m in self.state()["projects"][0]["modules"]], ["m1"]
+        )
+
+        out, code = self.run_cmd("undo")
+        self.assertFalse(out["ok"])
+        self.assertNotEqual(code, 0)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,9 @@ import urllib.request
 from pathlib import Path
 
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
-USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
+)
 
 
 def http_bytes(url: str, limit: int, timeout: int = 8) -> tuple[bytes, str]:
@@ -35,7 +37,11 @@ def http_bytes(url: str, limit: int, timeout: int = 8) -> tuple[bytes, str]:
 
 
 def download_image(url: str, destination: Path) -> bool:
-    if not url or not (url.startswith("https://") or url.startswith("http://") or url.startswith("file://")):
+    if not url or not (
+        url.startswith("https://")
+        or url.startswith("http://")
+        or url.startswith("file://")
+    ):
         return False
 
     temp_path = None
@@ -46,7 +52,9 @@ def download_image(url: str, destination: Path) -> bool:
             content_type = response.headers.get_content_type()
             if not content_type.startswith("image/") and not url.startswith("file://"):
                 return False
-            with tempfile.NamedTemporaryFile(prefix="qs-art-", suffix=".img", dir=destination.parent, delete=False) as handle:
+            with tempfile.NamedTemporaryFile(
+                prefix="qs-art-", suffix=".img", dir=destination.parent, delete=False
+            ) as handle:
                 temp_path = handle.name
                 total = 0
                 while True:
@@ -59,14 +67,31 @@ def download_image(url: str, destination: Path) -> bool:
                     handle.write(chunk)
 
         result = subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-i", temp_path,
-             "-frames:v", "1", "-vf", "scale='min(900,iw)':-2", "-q:v", "3", str(destination)],
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                temp_path,
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale='min(900,iw)':-2",
+                "-q:v",
+                "3",
+                str(destination),
+            ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=12,
             check=False,
         )
-        return result.returncode == 0 and destination.is_file() and destination.stat().st_size > 0
+        return (
+            result.returncode == 0
+            and destination.is_file()
+            and destination.stat().st_size > 0
+        )
     except (OSError, ValueError, subprocess.SubprocessError, urllib.error.URLError):
         return False
     finally:
@@ -81,14 +106,26 @@ def yt_dlp_thumbnail(page_url: str, cookie_browser: str) -> str:
     if not page_url.startswith(("https://", "http://")):
         return ""
     command = [
-        "yt-dlp", "--skip-download", "--no-warnings", "--no-playlist",
-        "--socket-timeout", "7", "--dump-single-json",
+        "yt-dlp",
+        "--skip-download",
+        "--no-warnings",
+        "--no-playlist",
+        "--socket-timeout",
+        "7",
+        "--dump-single-json",
     ]
     if cookie_browser:
         try:
-            helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookie-spec.py")
-            out = subprocess.run([sys.executable, "-I", helper, cookie_browser],
-                                 capture_output=True, text=True, timeout=5, check=False)
+            helper = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "cookie-spec.py"
+            )
+            out = subprocess.run(
+                [sys.executable, "-I", helper, cookie_browser, page_url],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
             spec = out.stdout.split("\t", 1)[0].strip()
         except (OSError, subprocess.SubprocessError):
             spec = ""
@@ -96,12 +133,16 @@ def yt_dlp_thumbnail(page_url: str, cookie_browser: str) -> str:
             command.extend(["--cookies-from-browser", spec])
     command.append(page_url)
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=18, check=False)
+        result = subprocess.run(
+            command, capture_output=True, text=True, timeout=18, check=False
+        )
         if result.returncode != 0 or not result.stdout.strip():
             return ""
         info = json.loads(result.stdout)
         thumbnails = info.get("thumbnails") or []
-        candidates = [item for item in thumbnails if isinstance(item, dict) and item.get("url")]
+        candidates = [
+            item for item in thumbnails if isinstance(item, dict) and item.get("url")
+        ]
         if candidates:
             candidates.sort(
                 key=lambda item: (item.get("width") or 0) * (item.get("height") or 0),
@@ -162,7 +203,11 @@ def itunes_cover(title: str, artist: str) -> str:
         found_title = normalized(str(item.get("trackName") or ""))
         found_artist = normalized(str(item.get("artistName") or ""))
         title_score = difflib.SequenceMatcher(None, wanted_title, found_title).ratio()
-        artist_score = difflib.SequenceMatcher(None, wanted_artist, found_artist).ratio() if wanted_artist else 1.0
+        artist_score = (
+            difflib.SequenceMatcher(None, wanted_artist, found_artist).ratio()
+            if wanted_artist
+            else 1.0
+        )
         if title_score < 0.78 or (wanted_artist and artist_score < 0.68):
             continue
         score = title_score * 0.7 + artist_score * 0.3

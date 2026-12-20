@@ -95,6 +95,8 @@ Item {
     // `selectionCount` current. The header shows the count, Escape and the
     // back arrow leave the mode before they navigate.
     property var selectionOwner: null
+    // The page holding a dragged item, so Escape can put it back.
+    property var dragOwner: null
     property int selectionCount: 0
     readonly property bool selectionActive: selectionOwner !== null && selectionOwner.selecting === true
 
@@ -677,7 +679,10 @@ Item {
     Component.onDestruction: inputFocused = false
 
     Keys.onEscapePressed: event => {
-        if (ctxMenu.opened) {
+        if (dragOwner) {
+            dragOwner.cancelDrag()
+            event.accepted = true
+        } else if (ctxMenu.opened) {
             ctxMenu.close()
             event.accepted = true
         } else if (overlay) {
@@ -692,6 +697,21 @@ Item {
         } else if (active) {
             closeRequested()
             event.accepted = true
+        }
+    }
+
+    // Ctrl+Z anywhere in the scheduler reverts the last state change (a
+    // deletion, an edit, a move, a schedule), whichever item has focus. A
+    // focused text field keeps its own Ctrl+Z for undoing typing.
+    Shortcut {
+        sequence: "Ctrl+Z"
+        enabled: root.active && !root.inputFocused && !root.overlay
+        onActivated: {
+            root.closeMenu()
+            SchedulerData.undo(ok => {
+                if (ok)
+                    SchedulerData.announce("Undone")
+            })
         }
     }
 

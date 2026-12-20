@@ -16,6 +16,9 @@ Item {
     readonly property alias hovered: mouse.containsMouse
     signal clicked()
 
+    // A stopped spin must not leave the next icon tilted.
+    onSpinningChanged: if (!spinning) glyph.rotation = 0
+
     implicitWidth: size
     implicitHeight: size
     opacity: enabled ? 1 : 0.35

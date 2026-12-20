@@ -333,6 +333,17 @@ Item {
         picker.openAt(start, SchedulerLayout.slotFor(hourKinds, start))
     }
 
+    // A block's ">" (project/module) or "<" (task) button: change that block
+    // to another module or task, keeping the day and time it already has.
+    function openRefinePicker(block, blockDayKey) {
+        if (!block)
+            return
+        if (placing)
+            cancelPlace()
+        picker.openForBlock(Object.assign({}, block, { dayKey: blockDayKey || dayKey }),
+                            block.kind === "task")
+    }
+
     // ---- placing a stored item on the timeline ----
 
     function snapPlaceMinute(raw, dur) {
@@ -774,7 +785,11 @@ Item {
 
     Timer {
         interval: 30000
-        running: true
+        // The card closes or switches tabs without unloading this page, so
+        // only tick while the timeline is actually the visible page of an
+        // open card. triggeredOnStart updates the clock immediately on open.
+        running: root.pageActive && !!root.controller && root.controller.active
+        triggeredOnStart: true
         repeat: true
         onTriggered: root.refreshNow()
     }
@@ -840,6 +855,7 @@ Item {
         SchedulerDoneGlow {
             anchors.fill: parent
             active: root.dayComplete
+            onScreen: !root.controller || root.controller.active
         }
 
         component DayArrow: Rectangle {

@@ -33,6 +33,8 @@ import "../../common"
 // the saved state can never destroy the item that is being dragged.
 Item {
     id: col
+    // `visible` stays true in a closed popup; only animate while it is open.
+    readonly property bool onScreen: visible && (!tl || !tl.controller || tl.controller.active)
 
     property var tl
     property int dayOffset: 0
@@ -306,22 +308,44 @@ Item {
         }
     }
 
-    // The bell of a block: shown on tasks and modules, except on a block that
-    // is over and has no notifications to switch off any more. Compact blocks
-    // (one line) get a smaller bell centred in the line.
-    function bellShown(b, g) {
-        return b.canNotify === true && g.w >= 80 && (notifyOf(b) || !isPast(b))
+    // The chevron on a block: ">" on a project or module opens the sheet that
+    // picks a more specific module or task; "<" on a task (the last layer)
+    // steps back up its structure so another module or task can be chosen.
+    function drillShown(b, g) {
+        return g.w >= 80
     }
 
-    function bellRect(g) {
+    function drillGlyph(b) {
+        return b.kind === "task" ? "chevronleft" : "chevronright"
+    }
+
+    function drillRect(g) {
         const compact = g.h + 2 < 42
         const size = compact ? 16 : 22
         return { x: g.x + g.w - size - 5, y: g.y + (compact ? (g.h - size) / 2 : 4), size: size }
     }
 
+    // The bell of a block: shown on tasks and modules. A block that has the
+    // ">" button always keeps its bell, even once its hour is past; a plain
+    // past block with no notifications to switch off hides it. Compact blocks
+    // (one line) get a smaller bell centred in the line.
+    function bellShown(b, g) {
+        return b.canNotify === true && g.w >= 80
+            && (drillShown(b, g) || notifyOf(b) || !isPast(b))
+    }
+
+    function bellRect(g, b) {
+        const compact = g.h + 2 < 42
+        const size = compact ? 16 : 22
+        const drillSpace = b && drillShown(b, g) ? size + 4 : 0
+        return { x: g.x + g.w - drillSpace - size - 5,
+            y: g.y + (compact ? (g.h - size) / 2 : 4), size: size }
+    }
+
     // The block under (x, y) and which part of it: "top" and "bottom" are the
-    // resize edges, "bell" the notification switch, "body" the rest. Later
-    // blocks are drawn above earlier ones, so they win.
+    // resize edges, "drill" the ">" refinement button, "bell" the notification
+    // switch, "body" the rest. Later blocks are drawn above earlier ones, so
+    // they win.
     function hitTest(x, y) {
         const list = blocks
         for (let i = list.length - 1; i >= 0; i--) {
@@ -331,8 +355,13 @@ Item {
             const g = geomOf(b.start, b.end, b.lane, b.lanes)
             if (x < g.x || x > g.x + g.w || y < g.y || y > g.y + g.h)
                 continue
+            if (drillShown(b, g)) {
+                const r = drillRect(g)
+                if (x >= r.x - 3 && x <= r.x + r.size + 3 && y >= r.y - 3 && y <= r.y + r.size + 3)
+                    return { block: b, zone: "drill" }
+            }
             if (bellShown(b, g)) {
-                const r = bellRect(g)
+                const r = bellRect(g, b)
                 if (x >= r.x - 3 && x <= r.x + r.size + 3 && y >= r.y - 3 && y <= r.y + r.size + 3)
                     return { block: b, zone: "bell" }
             }
@@ -907,6 +936,10 @@ Item {
                     col.tl.openTimelineMenu(col, mouse.x, mouse.y)
                 return
             }
+            if (hit && hit.zone === "drill") {
+                col.tl.openRefinePicker(hit.block, col.dayKey)
+                return
+            }
             if (hit && hit.zone === "bell") {
                 col.toggleNotify(hit.block)
                 return
@@ -975,12 +1008,19 @@ Item {
             readonly property bool inFold: SchedulerLayout.hiddenByFold(col.tl.sleep, { start: start, end: end })
 
             readonly property bool heldByHero: col.heroHideId === bid
+            // ">" on projects and modules, "<" on tasks: see drillShown().
+            readonly property bool showDrill: width >= 80
+            readonly property string drillGlyph: col.drillGlyph({ kind: kind })
+            readonly property real drillSize: compact ? 16 : 22
+            readonly property real drillX: width - drillSize - 5
+            readonly property real drillY: compact ? (height - drillSize) / 2 : 4
+            readonly property real drillReserve: showDrill ? drillSize + 4 : 0
             // The bell: see bellShown() above; this is the same rule for drawing.
-            readonly property bool showBell: canNotify && width >= 80 && (notifyOn || !past)
+            readonly property bool showBell: canNotify && width >= 80 && (showDrill || notifyOn || !past)
             readonly property real bellSize: compact ? 16 : 22
-            readonly property real bellX: width - bellSize - 5
+            readonly property real bellX: width - bellSize - 5 - drillReserve
             readonly property real bellY: compact ? (height - bellSize) / 2 : 4
-            readonly property real bellReserve: showBell ? bellSize + 6 : 0
+            readonly property real bellReserve: (showBell ? bellSize + 6 : 0) + drillReserve
 
             visible: !inFold && !(heldByHero && col.heroReveal <= 0.001)
             z: dragging ? 4 : 2
@@ -1016,35 +1056,27 @@ Item {
                                           inset: block.compact ? 2 : 3 } : null,
                     bar: { x: 1, w: block.isDoing ? 4 : 3, top: block.compact ? 4 : 6,
                            color: SchedulerUtils.lighten(base, 0.12), on: !past },
-                    title: null, lines: [], glyph: null, bell: null
+                    title: null, lines: [], glyph: null, bell: null, drill: null
                 }
                 const titleColor = String(block.titleTone)
                 const weight = past || block.isTodo ? (past ? Font.Normal : Font.Medium) : Font.DemiBold
-                function line(item, px, color, w) {
-                    const p = item.mapToItem(block, 0, 0)
-                    return { text: String(item.text), x: p.x, y: p.y, w: w, px: px,
-                             color: String(color), weight: Font.Normal, strike: false }
-                }
                 if (block.compact) {
                     const t = compactTitle.mapToItem(block, 0, 0)
                     style.title = { text: block.label, x: t.x, y: t.y, w: compactTitle.width, px: 10,
                                     color: titleColor, weight: weight, strike: block.done }
-                    style.lines.push(line(compactTime, 10, compactTime.color, undefined))
-                    style.lines[0].weight = Font.DemiBold
                 } else {
                     const t = regTitle.mapToItem(block, 0, 0)
                     style.title = { text: block.label, x: t.x, y: t.y, w: regTitle.width, px: 12,
                                     color: titleColor, weight: weight, strike: block.done }
-                    if (regSub.visible)
-                        style.lines.push(line(regSub, 10, regSub.color, regSub.width))
-                    if (regProject.visible)
-                        style.lines.push(line(regProject, 10, regProject.color, regProject.width))
                     if (statusGlyph.visible && statusGlyph.name !== "") {
                         const g = statusGlyph.mapToItem(block, 0, 0)
                         style.glyph = { name: statusGlyph.name, x: g.x, y: g.y, size: statusGlyph.size,
                                         color: String(statusGlyph.color) }
                     }
                 }
+                if (block.showDrill)
+                    style.drill = { rx: block.width - block.drillX - block.drillSize, y: block.drillY,
+                                    size: block.drillSize, name: block.drillGlyph }
                 if (block.showBell)
                     style.bell = { rx: block.width - block.bellX - block.bellSize, y: block.bellY,
                                    size: block.bellSize, on: block.notifyOn }
@@ -1082,7 +1114,7 @@ Item {
                 border.color: SchedulerUtils.colorAlpha(SchedulerUtils.lighten(block.tone, 0.2), glowA)
                 property real glowA: 0.16
                 SequentialAnimation on glowA {
-                    running: glow.visible && col.visible
+                    running: glow.visible && col.onScreen
                     loops: Animation.Infinite
                     NumberAnimation { to: 0.46; duration: 1300; easing.type: Easing.InOutSine }
                     NumberAnimation { to: 0.16; duration: 1300; easing.type: Easing.InOutSine }
@@ -1155,7 +1187,8 @@ Item {
                     }
                 }
 
-                // Compact rows: time and title in one line.
+                // Compact rows: only the item's name (and its status mark),
+                // so a block reads as just "project", "module" or "task".
                 Row {
                     visible: block.compact
                     anchors { left: parent.left; leftMargin: 11; right: parent.right; rightMargin: 8 + block.bellReserve; verticalCenter: parent.verticalCenter }
@@ -1168,26 +1201,15 @@ Item {
                         status: block.status
                         done: block.done
                         past: block.past
-                        animate: col.visible
+                        animate: col.onScreen
                         tone: block.tone
-                    }
-                    Text {
-                        font.hintingPreference: Font.PreferDefaultHinting
-                        renderType: Text.NativeRendering
-                        id: compactTime
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: SchedulerUtils.timeLabel(block.bStart)
-                        color: block.past ? Theme.textMuted : SchedulerUtils.lighten(block.baseColor, 0.55)
-                        font.family: Theme.font
-                        font.pixelSize: 10 * Theme.fontScale
-                        font.weight: Font.DemiBold
                     }
                     Text {
                         font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
                         id: compactTitle
                         anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width - 42 - (compactDot.visible ? 15 : 0)
+                        width: parent.width - (compactDot.visible ? compactDot.width + parent.spacing : 0)
                         text: block.label
                         color: block.titleTone
                         font.family: Theme.font
@@ -1198,96 +1220,61 @@ Item {
                     }
                 }
 
-                // Regular rows: title plus time/kind line.
-                Column {
+                // Regular rows: just the name plus a small status mark.
+                Row {
                     visible: !block.compact
                     anchors {
                         left: parent.left; leftMargin: 12
                         right: parent.right; rightMargin: 9 + block.bellReserve
                         top: parent.top; topMargin: 7
                     }
-                    spacing: 3
-
-                    Row {
-                        width: parent.width
-                        spacing: 6
-
-                        Text {
-                            font.hintingPreference: Font.PreferDefaultHinting
-                            renderType: Text.NativeRendering
-                            id: regTitle
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - statusGlyph.width - 6
-                            text: block.label
-                            color: block.titleTone
-                            font.family: Theme.font
-                            font.pixelSize: 12 * Theme.fontScale
-                            font.weight: block.past ? Font.Normal : (block.isTodo ? Font.Medium : Font.DemiBold)
-                            elide: Text.ElideRight
-                            maximumLineCount: 1
-                            font.strikeout: block.done
-                        }
-                        // Status mark: a hollow ring (not started), a pulsing
-                        // ring (in progress) or a filled tick (done). A module
-                        // or project with no tasks keeps its folder glyph.
-                        Item {
-                            id: statusGlyph
-                            anchors.verticalCenter: parent.verticalCenter
-                            readonly property real size: 14
-                            readonly property string name: block.done ? "check" : ""
-                            readonly property color color: SchedulerUtils.lighten(block.baseColor, 0.45)
-                            visible: block.status !== "" || block.kind === "module"
-                            width: size
-                            height: size
-                            StatusMark {
-                                anchors.centerIn: parent
-                                visible: block.status !== ""
-                                size: 14
-                                status: block.status
-                                done: block.done
-                                past: block.past
-                                animate: col.visible
-                                tone: block.tone
-                            }
-                            Icon {
-                                anchors.centerIn: parent
-                                visible: block.status === "" && block.kind === "module"
-                                name: "folder"
-                                size: 11
-                                strokeWidth: 2.2
-                                color: Theme.textMuted
-                            }
-                        }
-                    }
+                    spacing: 6
 
                     Text {
                         font.hintingPreference: Font.PreferDefaultHinting
                         renderType: Text.NativeRendering
-                        id: regSub
-                        width: parent.width
-                        visible: block.height >= 54
-                        text: SchedulerUtils.timeLabel(block.bStart) + "\u2013"
-                            + SchedulerUtils.timeLabel(block.bStart + block.bDur)
-                            + "  \u00b7  " + SchedulerUtils.durationLabel(block.bDur)
-                            + (block.isDoing ? "  \u00b7  In progress" : "")
-                        color: Theme.alpha(Theme.text, block.past ? 0.4 : 0.66)
+                        id: regTitle
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - statusGlyph.width - parent.spacing
+                        text: block.label
+                        color: block.titleTone
                         font.family: Theme.font
-                        font.pixelSize: 10 * Theme.fontScale
+                        font.pixelSize: 12 * Theme.fontScale
+                        font.weight: block.past ? Font.Normal : (block.isTodo ? Font.Medium : Font.DemiBold)
                         elide: Text.ElideRight
+                        maximumLineCount: 1
+                        font.strikeout: block.done
                     }
-
-                    // Taller blocks have room for the project context too.
-                    Text {
-                        font.hintingPreference: Font.PreferDefaultHinting
-                        renderType: Text.NativeRendering
-                        id: regProject
-                        width: parent.width
-                        visible: block.height >= 82 && block.kind !== "project" && block.projectName !== ""
-                        text: block.projectName
-                        color: Theme.alpha(Theme.text, block.past ? 0.3 : 0.46)
-                        font.family: Theme.font
-                        font.pixelSize: 10 * Theme.fontScale
-                        elide: Text.ElideRight
+                    // Status mark: a hollow ring (not started), a pulsing
+                    // ring (in progress) or a filled tick (done). A module
+                    // or project with no tasks keeps its folder glyph.
+                    Item {
+                        id: statusGlyph
+                        anchors.verticalCenter: parent.verticalCenter
+                        readonly property real size: 14
+                        readonly property string name: block.done ? "check" : ""
+                        readonly property color color: SchedulerUtils.lighten(block.baseColor, 0.45)
+                        visible: block.status !== "" || block.kind === "module"
+                        width: size
+                        height: size
+                        StatusMark {
+                            anchors.centerIn: parent
+                            visible: block.status !== ""
+                            size: 14
+                            status: block.status
+                            done: block.done
+                            past: block.past
+                            animate: col.onScreen
+                            tone: block.tone
+                        }
+                        Icon {
+                            anchors.centerIn: parent
+                            visible: block.status === "" && block.kind === "module"
+                            name: "folder"
+                            size: 11
+                            strokeWidth: 2.2
+                            color: Theme.textMuted
+                        }
                     }
                 }
 
@@ -1305,6 +1292,40 @@ Item {
                     color: SchedulerUtils.lighten(block.baseColor, 0.6)
                     opacity: block.hovered ? (col.hoverZone === "bottom" || (block.dragging && col.dragMode === "bottom") ? 0.95 : 0.4) : 0
                     Behavior on opacity { NumberAnimation { duration: 140 } }
+                }
+            }
+
+            // ">" on projects and modules, "<" on tasks: part of the block's
+            // own hit test (zone "drill"), so this item only draws.
+            Item {
+                id: drill
+                objectName: block.kind === "task" ? "blockBack" : "blockDrill"
+                visible: block.showDrill
+                x: block.drillX
+                y: block.drillY
+                width: block.drillSize
+                height: block.drillSize
+                z: 5
+                readonly property bool hot: col.hoverId === block.bid && col.hoverZone === "drill"
+                scale: hot ? 1.14 : 1
+                Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: width / 2
+                    color: drill.hot ? Theme.alpha(Theme.accent, 0.34)
+                        : (block.hovered ? Theme.alpha(Theme.text, 0.12) : Theme.alpha(Theme.text, 0.06))
+                    border.width: 1
+                    border.color: Theme.alpha(Theme.text, block.hovered ? 0.24 : 0.12)
+                    Behavior on color { ColorAnimation { duration: 130 } }
+                }
+                Icon {
+                    anchors.centerIn: parent
+                    name: block.drillGlyph
+                    size: block.compact ? 10 : 12
+                    strokeWidth: 2.3
+                    color: drill.hot ? Theme.text : Theme.alpha(Theme.text, block.hovered ? 0.78 : 0.5)
+                    Behavior on color { ColorAnimation { duration: 130 } }
                 }
             }
 
@@ -1586,7 +1607,7 @@ Item {
             readonly property bool folded: !col.tl.sleepOpen
             readonly property var inside: SchedulerLayout.blocksIn(col.blocks, a, b)
             readonly property string label: SchedulerLayout.zoneLabel(col.tl.sleep, span)
-            readonly property bool animating: col.visible && col.tl.visible
+            readonly property bool animating: col.onScreen && col.tl.visible
 
             z: 3
             y: col.tl.topPad + col.tl.yOf(a)

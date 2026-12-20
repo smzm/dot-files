@@ -1,0 +1,2 @@
+# Keep the linter's cache out of the source folder.
+cache-dir = "~/.cache/quickshell/ruff"

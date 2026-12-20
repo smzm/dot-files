@@ -9,7 +9,7 @@ import "../../common"
 // Two views on one sheet:
 //   list  what the day holds: tap a row to pick the item up for the timeline
 //         (the sheet closes and one click on the timeline places it at that
-//         time), tap the circle of a task to change its status, the cross
+//         time), tap the circle of a task to change its status, the trash button
 //         takes the entry out of the day (the item itself stays everywhere else)
 //   add   the same tasks / modules / projects list as "Add to timeline", minus
 //         the time: tap an entry to put it in the day; the sheet stays open so
@@ -619,7 +619,7 @@ Item {
                             Behavior on opacity { NumberAnimation { duration: 110 } }
                             Icon {
                                 anchors.centerIn: parent
-                                name: "close"
+                                name: "trash"
                                 size: 12
                                 strokeWidth: 2.2
                                 color: removeMouse.containsMouse ? Theme.critical : Theme.textMuted

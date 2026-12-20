@@ -5,12 +5,12 @@ import "../../common"
 
 // Password card for a `pass` store.
 //
+//   setup   first-run helper: create the GPG key pair and the password store
 //   lock    master password prompt (the passphrase of the store's GPG key)
-//   list    password tree, with search, favicons, folders, drag-to-move, copy
-//   otp     one-time codes of the entries that have an otpauth:// link
-//   detail  one entry: user, password, link, code, notes; edit and delete
+//   list    unified tree: passwords and one-time codes side by side
+//   detail  one entry: user, password + one-time codes, link, notes; edit
 //   edit    add a new entry or change one (also renames it)
-//   settings backup and restore of the store and its GPG keys
+//   settings auto-lock timeout, manual lock, backup and restore
 //
 // Pages cross-fade and slide a little in the direction of travel. The card
 // is taller once unlocked; the shared popup frame animates that change.
@@ -20,8 +20,7 @@ Rectangle {
     property bool active: false
     signal closeRequested()
 
-    property string page: "lock"        // lock | list | otp | detail | edit | settings
-    property string tab: "list"         // the list page last used: list | otp
+    property string page: "lock"        // setup | lock | list | detail | edit | settings
     property string openName: ""        // the entry shown in detail
     property string editOrig: ""        // the entry being edited ("" = a new one)
     property string editUserKey: "user"
@@ -59,17 +58,53 @@ Rectangle {
     property string restoreError: ""
     property bool restoreConfirm: false
 
-    readonly property bool typing: active && (focusCount > 0 || PassData.picking)
+    // First-run setup page state.
+    property string setupChoice: "new"   // "new" | "existing"
+    property int setupKeyIndex: 0
+    property string setupError: ""
+    property string setupErrorDetail: ""
+    property string pendingSetupPass: ""
+
+    // Holds the popup open with the pointer elsewhere, only while keys are
+    // actually being pressed. A box that merely has focus (the lock screen
+    // focuses its own) must not keep the popup on screen.
+    readonly property bool typing: active && (focusCount > 0 && recentInput.running
+        || PassData.picking)
+    Timer { id: recentInput; interval: 4000 }
     readonly property string query: search.text
-    readonly property var order: ({ lock: 0, list: 1, otp: 2, detail: 3, edit: 4, settings: 5 })
+    readonly property var order: ({ setup: 0, lock: 1, list: 2, detail: 3, edit: 4, settings: 5 })
     readonly property int pageOrder: order[page] !== undefined ? order[page] : 0
     readonly property var detail: PassData.detail && PassData.detail.name === openName
         ? PassData.detail : null
+    readonly property var detailOtps: {
+        const d = detail
+        if (!d)
+            return []
+        const uris = Array.isArray(d.otps) && d.otps.length ? d.otps
+            : d.otp ? [d.otp] : []
+        const info = (PassData.meta[openName] && Array.isArray(PassData.meta[openName].otps))
+            ? PassData.meta[openName].otps : []
+        return uris.map((uri, i) => {
+            const item = info[i] || {}
+            return {
+                id: openName + "::otp:" + i,
+                uri: uri,
+                issuer: item.issuer || "",
+                account: item.account || "",
+                type: item.type || (/^otpauth:\/\/hotp/i.test(uri) ? "hotp" : "totp")
+            }
+        })
+    }
     readonly property bool canSave: nameField.text.trim() !== ""
-        && (passField.text !== "" || otpField.text.trim() !== "")
+        && (passField.text !== "" || otpField.text.trim() !== "" || editExtraOtps.length > 0)
+    readonly property bool setupBlockedStore: PassData.statusKnown && PassData.storeExists
+        && PassData.storeConfigured && !PassData.storeRecipients.some(r => r.secret)
+    readonly property bool setupReady: PassData.statusKnown && !PassData.gpgMissing
+        && (!PassData.storeExists || !PassData.storeConfigured
+            || !PassData.storeRecipients.some(r => r.secret))
 
     implicitWidth: 380
-    implicitHeight: (PassData.unlocked || page === "settings") ? 500 : lockColumn.height + 56
+    implicitHeight: (PassData.unlocked || page === "settings" || page === "setup") ? 500 : lockColumn.height + 56
     radius: 18
     color: Theme.bg
 
@@ -107,13 +142,53 @@ Rectangle {
             return ""
         return m[1].replace(/^.*@/, "").replace(/^www\./i, "").toLowerCase()
     }
-    function subtitleOf(name) {
+    // Metadata lines stacked under the account name in a tree row: just the
+    // username/email. The website address is shown after opening the entry.
+    // Standalone OTP entries without a user show issuer/account instead.
+    function metaLinesOf(name) {
+        const m = PassData.meta[name]
+        if (!m)
+            return []
+        const out = []
+        function add(value) {
+            const text = String(value || "").trim()
+            if (text === "")
+                return
+            const lower = text.toLowerCase()
+            for (let i = 0; i < out.length; i++) {
+                if (out[i].toLowerCase() === lower)
+                    return
+            }
+            out.push(text)
+        }
+        add(m.user)
+        if (out.length === 0) {
+            for (const o of metaOtps(name)) {
+                add(o.issuer || "")
+                add(o.account || "")
+                if (out.length > 0)
+                    break
+            }
+        }
+        return out
+    }
+    function metaOtps(name) {
+        const m = PassData.meta[name]
+        if (!m)
+            return []
+        if (Array.isArray(m.otps) && m.otps.length)
+            return m.otps
+        return m.otp ? [{ uri: m.otp, issuer: m.issuer || "", account: m.account || "",
+                          type: "totp" }] : []
+    }
+    function searchTextOf(name) {
         const m = PassData.meta[name]
         if (!m)
             return ""
-        if (m.user)
-            return m.user
-        return hostOf(m.url)
+        const parts = [m.user || "", m.url || ""]
+        for (const o of metaOtps(name))
+            parts.push(o.issuer || "", o.account || "")
+        return parts.join(" ")
     }
     // Tree geometry: guide lines sit under the parent chevron, and row
     // content starts one step to the right of its own guide line.
@@ -126,71 +201,13 @@ Rectangle {
         return name.toLowerCase().indexOf(q) >= 0 || (extra || "").toLowerCase().indexOf(q) >= 0
     }
 
-    // Standalone OTP entries (pass-otp tokens with no password of their own)
-    // belong only on the OTP page, never in the password tree.
-    readonly property var passwordEntries: {
-        const m = PassData.meta
-        return PassData.entries.filter(n => {
-            const e = m[n]
-            return !(e && e.otp && e.hasPassword === false)
-        })
-    }
+    // Every entry lives in one tree: passwords, one-time codes and entries
+    // that hold both. Standalone OTP entries are no longer kept aside.
+    readonly property var treeEntries: PassData.entries
     readonly property var filtered: {
-        const m = PassData.meta
-        return passwordEntries.filter(n => matches(n, m[n] ? m[n].user + " " + m[n].url : ""))
+        return treeEntries.filter(n => matches(n, searchTextOf(n)))
     }
-    readonly property var filteredOtp: {
-        return PassData.otpAccounts.filter(item => matches(item.name,
-            (item.issuer || "") + " " + (item.account || "")))
-    }
-    // Folders that belong in the password tree: folders holding at least one
-    // password entry, plus genuinely empty folders the user created. A folder
-    // that exists only because of standalone OTP entries is left to the OTP
-    // page, just like those entries.
-    readonly property var visibleFolders: {
-        const allEntries = PassData.entries
-        const pwd = passwordEntries
-        function hasPwd(f) {
-            for (const n of pwd) {
-                if (n.indexOf(f + "/") === 0)
-                    return true
-            }
-            return false
-        }
-        function hasAny(f) {
-            for (const n of allEntries) {
-                if (n.indexOf(f + "/") === 0)
-                    return true
-            }
-            return false
-        }
-        function hiddenOnly(f) {
-            return !hasPwd(f) && hasAny(f)
-        }
-        const out = []
-        const raw = PassData.folders || []
-        for (const f of raw) {
-            if (hasPwd(f)) {
-                out.push(f)
-                continue
-            }
-            if (hasAny(f))
-                continue
-            let hiddenAncestor = false
-            const parts = f.split("/")
-            let p = ""
-            for (let i = 0; i < parts.length - 1; i++) {
-                p = p === "" ? parts[i] : p + "/" + parts[i]
-                if (hiddenOnly(p)) {
-                    hiddenAncestor = true
-                    break
-                }
-            }
-            if (!hiddenAncestor)
-                out.push(f)
-        }
-        return out
-    }
+    readonly property var visibleFolders: PassData.folders || []
     readonly property var allFolderPaths: {
         const seen = ({})
         const out = []
@@ -208,7 +225,7 @@ Rectangle {
         }
         for (const f of visibleFolders)
             add(f)
-        for (const name of passwordEntries) {
+        for (const name of treeEntries) {
             const i = name.lastIndexOf("/")
             if (i > 0)
                 add(name.slice(0, i))
@@ -275,8 +292,10 @@ Rectangle {
         const rows = []
         function visit(children, ancestors) {
             const ordered = children.slice().sort((a, b) => {
+                // Entries belonging to this folder come before subfolders,
+                // then each group is sorted by name.
                 if (a.kind !== b.kind)
-                    return a.kind === "folder" ? -1 : 1
+                    return a.kind === "entry" ? -1 : 1
                 const aa = a.name.toLowerCase(), bb = b.name.toLowerCase()
                 return aa < bb ? -1 : aa > bb ? 1 : 0
             })
@@ -298,7 +317,21 @@ Rectangle {
         return rows
     }
 
+    // Rebuilding treeRows replaces the ListView model, which resets its
+    // contentY to the top. Toggling a folder must keep the list where it was;
+    // restoring both right away and after the queued model update covers the
+    // synchronous reset and the layout pass that follows it.
+    function restoreListScroll(y) {
+        const maxY = Math.max(0, passList.contentHeight - passList.height)
+        passList.contentY = Math.max(0, Math.min(y, maxY))
+    }
+    function keepListScroll(y) {
+        passList.forceLayout()
+        restoreListScroll(y)
+        Qt.callLater(() => card.restoreListScroll(y))
+    }
     function toggleFolder(path) {
+        const keepY = passList.contentY
         const next = collapsedFolders.slice()
         const i = next.indexOf(path)
         if (i >= 0)
@@ -306,9 +339,12 @@ Rectangle {
         else
             next.push(path)
         collapsedFolders = next
+        keepListScroll(keepY)
     }
     function toggleAllFolders() {
+        const keepY = passList.contentY
         collapsedFolders = allCollapsed ? [] : allFolderPaths.slice()
+        keepListScroll(keepY)
     }
 
     function showMetaErrors() {
@@ -521,6 +557,7 @@ Rectangle {
     // ----------------------------------------------------------- navigation
 
     function reset() {
+        recentInput.stop()
         confirmDelete = false
         revealed = false
         card.forceActiveFocus()
@@ -532,8 +569,6 @@ Rectangle {
         confirmDelete = false
         revealed = false
         page = p
-        if (p === "list" || p === "otp")
-            tab = p
         if (p === "settings") {
             settingsEdit = ""
             restoreConfirm = false
@@ -547,10 +582,149 @@ Rectangle {
         go("settings")
     }
     function closeSettings() {
-        if (PassData.unlocked)
-            go(tab)
-        else
+        if (PassData.unlocked) {
+            go("list")
+        } else {
             go("lock")
+            syncStatusPage()
+        }
+    }
+
+    // --------------------------------------------------------------- setup
+
+    function clearSetupForm() {
+        setupName.text = ""
+        setupEmail.text = ""
+        setupPass.text = ""
+        setupPass.reveal = false
+        setupConfirm.text = ""
+        setupConfirm.reveal = false
+        pendingSetupPass = ""
+        setupError = ""
+        setupErrorDetail = ""
+        PassData.dismissSetupError()
+    }
+    function prepareSetup() {
+        setupChoice = PassData.keyList.length > 0 ? "existing" : "new"
+        setupKeyIndex = 0
+        clearSetupForm()
+    }
+    // Hold off on the first-run setup page until a follow-up status check
+    // confirms it. A check right after boot can briefly report a missing store
+    // or secret key while the home directory or gpg-agent/keyboxd is starting,
+    // and that must never flash the setup helper over a ready vault.
+    property bool setupConfirmPending: false
+    Timer {
+        id: setupConfirmTimer
+        interval: 900
+        onTriggered: {
+            card.setupConfirmPending = false
+            card.syncStatusPage(true)
+        }
+    }
+    // Route between the setup helper, the lock prompt and the vault whenever
+    // the store/key status changes (first run, completed setup, restore).
+    function syncStatusPage(confirmed) {
+        if (!PassData.statusKnown || PassData.unlocked)
+            return
+        if (PassData.gpgMissing) {
+            setupConfirmPending = false
+            setupConfirmTimer.stop()
+            if (page === "setup")
+                go("lock")
+            return
+        }
+        if (setupReady) {
+            if (page !== "setup" && page !== "settings") {
+                if (confirmed) {
+                    prepareSetup()
+                    go("setup")
+                } else if (!setupConfirmPending) {
+                    setupConfirmPending = true
+                    setupConfirmTimer.restart()
+                    PassData.refreshStatus()
+                }
+            }
+        } else {
+            setupConfirmPending = false
+            setupConfirmTimer.stop()
+            if (page === "setup")
+                go("lock")
+        }
+    }
+    function setupNew() {
+        if (PassData.setupBusy)
+            return
+        setupError = ""
+        setupErrorDetail = ""
+        PassData.dismissSetupError()
+        const name = setupName.text.trim()
+        const email = setupEmail.text.trim()
+        const pw = setupPass.text
+        const again = setupConfirm.text
+        if (name === "") {
+            setupError = "Your name is needed"
+            setupErrorDetail = "Enter a name for the new GPG key."
+            setupName.inputItem.forceActiveFocus()
+            return
+        }
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+            setupError = "Check the email address"
+            setupErrorDetail = "Use an address like you@example.com."
+            setupEmail.inputItem.forceActiveFocus()
+            return
+        }
+        if (pw.length < 6) {
+            setupError = "Choose a master password"
+            setupErrorDetail = "Use at least 6 characters so the key can be protected."
+            setupPass.inputItem.forceActiveFocus()
+            return
+        }
+        if (pw !== again) {
+            setupError = "The passwords do not match"
+            setupErrorDetail = "Type the same master password again."
+            setupConfirm.inputItem.forceActiveFocus()
+            return
+        }
+        pendingSetupPass = pw
+        if (!PassData.initStore({ mode: "generate", name: name, email: email, passphrase: pw }))
+            pendingSetupPass = ""
+    }
+    function setupExisting() {
+        if (PassData.setupBusy)
+            return
+        setupError = ""
+        setupErrorDetail = ""
+        PassData.dismissSetupError()
+        const key = PassData.keyList[setupKeyIndex]
+        if (!key) {
+            setupError = "Choose a key"
+            setupErrorDetail = "Select one of your GPG keys first."
+            return
+        }
+        pendingSetupPass = ""
+        PassData.initStore({
+            mode: "existing",
+            recipient: key.fingerprint || key.keyid || key.email || ""
+        })
+    }
+    function afterSetupDone(d) {
+        const generated = !!(d && d.generated)
+        const pw = pendingSetupPass
+        clearSetupForm()
+        if (generated && pw !== "") {
+            // The key was just created with this passphrase: unlock straight
+            // into the new vault instead of asking for it again.
+            PassData.unlock(pw)
+        } else {
+            go("lock")
+            if (active)
+                focusTimer.restart()
+        }
+    }
+    function restoreFromSetup() {
+        openSettings()
+        openRestoreEditor("")
     }
     function closeRestoreEditor() {
         settingsEdit = ""
@@ -612,7 +786,7 @@ Rectangle {
             return
         }
         PassData.closeDetail()
-        go(tab)
+        go("list")
     }
 
     function clearForm() {
@@ -720,17 +894,21 @@ Rectangle {
             restoreError = ""
             restoreConfirm = false
             dragging = false
+            setupError = ""
+            setupErrorDetail = ""
+            pendingSetupPass = ""
+            PassData.dismissSetupError()
             card.forceActiveFocus()
         }
         syncCodes()
     }
     onPageChanged: syncCodes()
 
-    // Whether this card shows something that needs live codes. OTP codes are
-    // shown only on the OTP page, never in the password list or detail page.
+    // Live codes are needed wherever they are visible: the unified tree and
+    // the entry detail page (never on edit/setup/lock/settings).
     property bool watching: false
     function syncCodes() {
-        const want = active && PassData.unlocked && page === "otp"
+        const want = active && PassData.unlocked && (page === "list" || page === "detail")
         if (want !== watching) {
             watching = want
             PassData.watchCodes(want)
@@ -739,6 +917,17 @@ Rectangle {
     Connections {
         target: PassData
 
+        function onStatusUpdated() { card.syncStatusPage() }
+        function onKeyListChanged() {
+            if (card.setupKeyIndex >= PassData.keyList.length)
+                card.setupKeyIndex = 0
+            if (PassData.keyList.length === 0 && card.page === "setup")
+                card.setupChoice = "new"
+        }
+        function onSetupDone(data) {
+            if (card.active)
+                card.afterSetupDone(data)
+        }
         function onUnlockedChanged() {
             if (PassData.unlocked) {
                 if (card.page !== "settings")
@@ -748,8 +937,10 @@ Rectangle {
                 card.editOrig = ""
                 search.text = ""
                 card.clearForm()
-                if (card.page !== "settings")
+                if (card.page !== "settings") {
                     card.go("lock")
+                    card.syncStatusPage()
+                }
                 if (card.active)
                     focusTimer.restart()
             }
@@ -770,7 +961,7 @@ Rectangle {
             if (!card.active)
                 return
             card.openName = ""
-            card.go(card.tab)
+            card.go("list")
         }
         function onGenerated(password) {
             if (!card.active || card.page !== "edit")
@@ -825,18 +1016,58 @@ Rectangle {
         elide: Text.ElideRight
     }
 
-    // Pages slide a little in the direction of travel while they cross-fade.
+    // Pages glide a little in the direction of travel while they cross-fade
+    // and settle from a slight zoom, so navigation feels connected.
     component Pg: Item {
         required property string name
         readonly property bool on: card.page === name
         width: parent.width
         height: parent.height
-        x: on ? 0 : (card.order[name] < card.pageOrder ? -16 : 16)
+        x: on ? 0 : (card.order[name] < card.pageOrder ? -22 : 22)
+        scale: on ? 1 : 0.985
         opacity: on ? 1 : 0
-        visible: opacity > 0.01
+        visible: opacity > 0.004
         enabled: on
-        Behavior on x { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
-        Behavior on opacity { NumberAnimation { duration: 220 } }
+        transformOrigin: Item.Center
+        Behavior on x { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 230; easing.type: Easing.OutCubic } }
+    }
+
+    // A small icon in a tinted rounded tile, used on cards and form fields.
+    component GlyphTile: Rectangle {
+        id: gt
+        property string glyph: "key"
+        property real box: 36
+        property real glyphSize: 16
+        property color tint: Theme.accent
+        property bool active: false
+
+        width: box
+        height: box
+        radius: Math.round(box * 0.30)
+        antialiasing: true
+        color: Theme.alpha(tint, active ? 0.20 : 0.11)
+        border.width: 1
+        border.color: Theme.alpha(tint, active ? 0.28 : 0.07)
+        Behavior on color { ColorAnimation { duration: 160; easing.type: Easing.OutCubic } }
+        Behavior on border.color { ColorAnimation { duration: 160; easing.type: Easing.OutCubic } }
+
+        Icon {
+            anchors.centerIn: parent
+            name: gt.glyph
+            size: gt.glyphSize
+            color: gt.tint
+        }
+    }
+
+    component SectionLabel: Text {
+        color: Theme.textMuted
+        font.family: Theme.font
+        font.pixelSize: 9.5 * Theme.fontScale
+        font.weight: Font.DemiBold
+        font.letterSpacing: 0.9
+        textFormat: Text.PlainText
     }
 
     // Text boxes tell the card when they hold the keyboard, so the popup
@@ -851,6 +1082,7 @@ Rectangle {
         clip: true
         selectByMouse: true
         onActiveFocusChanged: card.focusCount = Math.max(0, card.focusCount + (activeFocus ? 1 : -1))
+        onTextEdited: recentInput.restart()
         Component.onDestruction: if (activeFocus) card.focusCount = Math.max(0, card.focusCount - 1)
     }
 
@@ -952,11 +1184,13 @@ Rectangle {
         }
     }
 
-    // A labelled text box of the edit page.
+    // A labelled text box of the edit page: soft focus ring, optional glyph
+    // and inline secret actions.
     component Field: Item {
         id: f
         property string label
         property string hint
+        property string glyph: ""
         property alias text: ti.text
         property alias inputItem: ti
         property bool secret: false
@@ -965,38 +1199,58 @@ Rectangle {
         property Item nextItem: null
         signal accepted()
 
+        readonly property real inputLeft: f.glyph !== "" ? 36 : 12
+
         width: parent ? parent.width : 300
-        height: 58
+        height: 66
 
         Lbl {
             text: f.label
-            font.pixelSize: 10 * Theme.fontScale
+            font.pixelSize: 10.5 * Theme.fontScale
+            font.weight: Font.Medium
             width: parent.width
         }
         Rectangle {
-            y: 18
+            id: fieldBox
+            y: 20
             width: parent.width
-            height: 36
-            radius: 10
-            color: Theme.surface
+            height: 40
+            radius: 11
+            antialiasing: true
+            color: ti.activeFocus
+                ? Theme.alpha(Theme.text, 0.075)
+                : fieldHover.hovered ? Theme.alpha(Theme.text, 0.065) : Theme.surface
             border.width: 1
-            border.color: ti.activeFocus ? Theme.alpha(Theme.accent, 0.7) : "transparent"
-            Behavior on border.color { ColorAnimation { duration: 160 } }
+            border.color: ti.activeFocus ? Theme.alpha(Theme.accent, 0.68) : Theme.alpha(Theme.text, 0.045)
+            Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
+            Behavior on border.color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
 
+            HoverHandler { id: fieldHover }
+
+            Icon {
+                visible: f.glyph !== ""
+                x: 12
+                anchors.verticalCenter: parent.verticalCenter
+                name: f.glyph
+                size: 14
+                color: ti.activeFocus ? Theme.accent : Theme.textMuted
+                Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
+            }
             PInput {
                 id: ti
-                anchors { fill: parent; leftMargin: 12; rightMargin: f.secret ? (f.generator ? 74 : 40) : 12 }
+                anchors { fill: parent; leftMargin: f.inputLeft
+                          rightMargin: f.secret ? (f.generator ? 74 : 42) : 12 }
                 echoMode: f.secret && !f.reveal ? TextInput.Password : TextInput.Normal
                 inputMethodHints: f.secret ? Qt.ImhSensitiveData | Qt.ImhNoPredictiveText : Qt.ImhNone
                 KeyNavigation.tab: f.nextItem
                 onAccepted: f.accepted()
             }
             Lbl {
-                x: 12
+                x: f.inputLeft
                 anchors.verticalCenter: parent.verticalCenter
                 visible: ti.text === "" && !ti.activeFocus
                 text: f.hint
-                opacity: 0.7
+                opacity: 0.62
             }
             Row {
                 anchors { right: parent.right; rightMargin: 4; verticalCenter: parent.verticalCenter }
@@ -1013,43 +1267,50 @@ Rectangle {
                     size: 30
                     iconSize: 15
                     icon: f.reveal ? "eyeoff" : "eye"
-                    iconColor: Theme.textMuted
+                    iconColor: f.reveal ? Theme.accent : Theme.textMuted
                     onClicked: f.reveal = !f.reveal
                 }
             }
         }
     }
 
-    // A row of the detail page: label, value and actions on the right.
+    // A row of the detail page: glyph tile, label, value and actions.
     component InfoRow: Rectangle {
         id: ir
         property string label
         property string value
-        property string glyph: "key"
+        property string glyph: "link"
         property color ink: Theme.text
         default property alias actions: actionRow.data
 
         width: parent ? parent.width : 300
-        height: 54
-        radius: 12
-        color: Theme.surface
+        height: 64
+        radius: 14
+        antialiasing: true
+        color: irHover.hovered ? Theme.alpha(Theme.text, 0.075) : Theme.surface
+        border.width: 1
+        border.color: Theme.alpha(Theme.text, 0.04)
+        Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
 
-        Icon {
-            x: 14
+        HoverHandler { id: irHover }
+
+        GlyphTile {
+            x: 12
             anchors.verticalCenter: parent.verticalCenter
-            name: ir.glyph
-            size: 16
-            color: Theme.textMuted
+            glyph: ir.glyph
+            box: 36
+            glyphSize: 15
         }
         Column {
-            x: 44
+            x: 60
             anchors.verticalCenter: parent.verticalCenter
-            width: parent.width - 44 - actionRow.width - 14
+            width: Math.max(20, parent.width - 60 - actionRow.width - 10)
             spacing: 2
             Lbl {
                 text: ir.label
                 width: parent.width
-                font.pixelSize: 10 * Theme.fontScale
+                font.pixelSize: 9.5 * Theme.fontScale
+                font.weight: Font.Medium
             }
             Text {
                 width: parent.width
@@ -1058,13 +1319,14 @@ Rectangle {
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 font.family: Theme.font
-                font.pixelSize: 13 * Theme.fontScale
+                font.pixelSize: 12.5 * Theme.fontScale
+                font.weight: Font.Medium
                 Behavior on color { ColorAnimation { duration: 200 } }
             }
         }
         Row {
             id: actionRow
-            anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
+            anchors { right: parent.right; rightMargin: 6; verticalCenter: parent.verticalCenter }
             spacing: 0
         }
     }
@@ -1075,6 +1337,399 @@ Rectangle {
         id: stage
         anchors.fill: parent
         clip: true
+
+        // ------------------------------------------------------------ setup
+        Pg {
+            name: "setup"
+
+            Flickable {
+                id: setupFlick
+                x: 16
+                y: 16
+                width: parent.width - 32
+                height: parent.height - 32
+                contentHeight: setupCol.height + 8
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                flickableDirection: Flickable.VerticalFlick
+
+                Column {
+                    id: setupCol
+                    width: parent.width
+                    spacing: 10
+
+                    Row {
+                        width: parent.width
+                        spacing: 12
+
+                        Rectangle {
+                            width: 46
+                            height: 46
+                            radius: 15
+                            antialiasing: true
+                            gradient: Gradient {
+                                GradientStop { position: 0; color: Theme.tint(0, 0) }
+                                GradientStop { position: 1; color: Theme.tint(0, 1) }
+                            }
+                            Icon {
+                                anchors.centerIn: parent
+                                name: card.setupBlockedStore ? "shieldalert" : "shieldlock"
+                                size: 22
+                                color: "#FFFFFF"
+                            }
+                        }
+                        Column {
+                            width: parent.width - 58
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 3
+                            Text {
+                                width: parent.width
+                                text: card.setupBlockedStore ? "Private key needed" : "Set up your password vault"
+                                color: Theme.text
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                font.family: Theme.font
+                                font.pixelSize: 15 * Theme.fontScale
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                width: parent.width
+                                wrapMode: Text.Wrap
+                                text: card.setupBlockedStore
+                                    ? "The store on this computer cannot be opened yet."
+                                    : "Create the password store and the GPG key pair that protects it."
+                                color: Theme.textMuted
+                                textFormat: Text.PlainText
+                                font.family: Theme.font
+                                font.pixelSize: 10.5 * Theme.fontScale
+                                lineHeight: 1.2
+                            }
+                        }
+                    }
+
+                    // Existing store whose secret key is missing on this machine.
+                    Column {
+                        visible: card.setupBlockedStore
+                        width: parent.width
+                        spacing: 8
+
+                        Rectangle {
+                            width: parent.width
+                            height: blockedCol.implicitHeight + 22
+                            radius: 12
+                            color: Theme.alpha(Theme.warning, 0.10)
+                            border.width: 1
+                            border.color: Theme.alpha(Theme.warning, 0.28)
+
+                            Column {
+                                id: blockedCol
+                                x: 12
+                                y: 11
+                                width: parent.width - 24
+                                spacing: 5
+                                Text {
+                                    width: parent.width
+                                    wrapMode: Text.Wrap
+                                    text: "The password store at " + card.shortPath(PassData.store)
+                                        + " needs its private key, and that key is not on this computer."
+                                    color: Theme.text
+                                    textFormat: Text.PlainText
+                                    font.family: Theme.font
+                                    font.pixelSize: 11 * Theme.fontScale
+                                    lineHeight: 1.2
+                                }
+                                Text {
+                                    width: parent.width
+                                    wrapMode: Text.Wrap
+                                    text: "Missing recipient: " + PassData.storeRecipients
+                                        .filter(r => !r.secret).map(r => r.id).join(", ")
+                                    color: Theme.warning
+                                    textFormat: Text.PlainText
+                                    font.family: Theme.font
+                                    font.pixelSize: 10 * Theme.fontScale
+                                    lineHeight: 1.2
+                                }
+                                Text {
+                                    width: parent.width
+                                    wrapMode: Text.Wrap
+                                    text: "Restore a backup zip (it brings the store and its keys back), or import the secret key with gpg --import and reopen this card."
+                                    color: Theme.textMuted
+                                    textFormat: Text.PlainText
+                                    font.family: Theme.font
+                                    font.pixelSize: 10 * Theme.fontScale
+                                    lineHeight: 1.2
+                                }
+                            }
+                        }
+                    }
+
+                    // Ordinary first-run setup: choose an existing key or
+                    // create a fresh GPG key pair plus the store directory.
+                    Column {
+                        visible: !card.setupBlockedStore
+                        width: parent.width
+                        spacing: 10
+
+                        Text {
+                            width: parent.width
+                            wrapMode: Text.Wrap
+                            text: PassData.keyList.length > 0
+                                ? "Use a GPG key already on this computer, or create a new key pair. The store will be created at "
+                                    + card.shortPath(PassData.store) + "."
+                                : "A GPG key pair locks your passwords. It will be created together with the store at "
+                                    + card.shortPath(PassData.store) + "."
+                            color: Theme.textMuted
+                            textFormat: Text.PlainText
+                            font.family: Theme.font
+                            font.pixelSize: 10.5 * Theme.fontScale
+                            lineHeight: 1.25
+                        }
+
+                        // Pick one of the existing secret keys.
+                        Column {
+                            visible: PassData.keyList.length > 0 && card.setupChoice === "existing"
+                            width: parent.width
+                            spacing: 6
+
+                            Lbl {
+                                width: parent.width
+                                text: "Choose a GPG key"
+                                font.pixelSize: 10 * Theme.fontScale
+                            }
+
+                            Repeater {
+                                model: PassData.keyList
+
+                                delegate: Rectangle {
+                                    id: keyRow
+                                    required property var modelData
+                                    required property int index
+                                    readonly property bool selected: card.setupKeyIndex === index
+                                    width: parent.width
+                                    height: 46
+                                    radius: 11
+                                    color: selected ? Theme.alpha(Theme.accent, 0.14)
+                                        : keyMouse.containsMouse ? Theme.surfaceHover
+                                        : Theme.alpha(Theme.text, 0.035)
+                                    border.width: 1
+                                    border.color: selected ? Theme.alpha(Theme.accent, 0.6) : "transparent"
+                                    Behavior on color { ColorAnimation { duration: 120 } }
+
+                                    Rectangle {
+                                        x: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 26
+                                        height: 26
+                                        radius: 8
+                                        color: Theme.alpha(Theme.accent, 0.16)
+                                        Icon {
+                                            anchors.centerIn: parent
+                                            name: "key"
+                                            size: 14
+                                            color: Theme.accent
+                                        }
+                                    }
+                                    Column {
+                                        x: 44
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width - 44 - (keyCheck.visible ? 32 : 12)
+                                        spacing: 2
+                                        Text {
+                                            width: parent.width
+                                            text: keyRow.modelData.uid || keyRow.modelData.email
+                                                || keyRow.modelData.keyid
+                                            color: Theme.text
+                                            elide: Text.ElideRight
+                                            textFormat: Text.PlainText
+                                            font.family: Theme.font
+                                            font.pixelSize: 11 * Theme.fontScale
+                                            font.weight: Font.Medium
+                                        }
+                                        Lbl {
+                                            width: parent.width
+                                            text: "Secret key ready  ·  " + keyRow.modelData.keyid
+                                            font.pixelSize: 9 * Theme.fontScale
+                                        }
+                                    }
+                                    Icon {
+                                        id: keyCheck
+                                        visible: keyRow.selected
+                                        anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                                        name: "check"
+                                        size: 15
+                                        color: Theme.accent
+                                    }
+                                    MouseArea {
+                                        id: keyMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: card.setupKeyIndex = keyRow.index
+                                    }
+                                }
+                            }
+
+                            Button {
+                                width: parent.width
+                                implicitHeight: 36
+                                kind: "primary"
+                                icon: PassData.setupBusy ? "spinner" : "check"
+                                label: PassData.setupBusy ? "Creating store\u2026" : "Use this key"
+                                enabled: !PassData.setupBusy
+                                onClicked: card.setupExisting()
+                            }
+                            Button {
+                                width: parent.width
+                                implicitHeight: 32
+                                kind: "plain"
+                                icon: "plus"
+                                label: "Create a new key instead"
+                                enabled: !PassData.setupBusy
+                                onClicked: {
+                                    card.setupError = ""
+                                    card.setupErrorDetail = ""
+                                    PassData.dismissSetupError()
+                                    card.setupChoice = "new"
+                                    Qt.callLater(() => setupName.inputItem.forceActiveFocus())
+                                }
+                            }
+                        }
+
+                        // Create a new GPG key pair (also the only form when
+                        // no keys exist yet).
+                        Column {
+                            visible: card.setupChoice === "new" || PassData.keyList.length === 0
+                            width: parent.width
+                            spacing: 6
+
+                            Field {
+                                id: setupName
+                                label: "Your name"
+                                hint: "name shown on the GPG key"
+                                nextItem: setupEmail.inputItem
+                                onAccepted: setupEmail.inputItem.forceActiveFocus()
+                            }
+                            Field {
+                                id: setupEmail
+                                label: "Email"
+                                hint: "you@example.com"
+                                nextItem: setupPass.inputItem
+                                onAccepted: setupPass.inputItem.forceActiveFocus()
+                            }
+                            Field {
+                                id: setupPass
+                                label: "Master password"
+                                hint: "at least 6 characters"
+                                secret: true
+                                nextItem: setupConfirm.inputItem
+                                onAccepted: setupConfirm.inputItem.forceActiveFocus()
+                            }
+                            Field {
+                                id: setupConfirm
+                                label: "Confirm master password"
+                                hint: "type it again"
+                                secret: true
+                                nextItem: setupName.inputItem
+                                onAccepted: card.setupNew()
+                            }
+                            Text {
+                                width: parent.width
+                                wrapMode: Text.Wrap
+                                text: "This master password protects the private key. Keep it safe: it cannot be recovered if you forget it."
+                                color: Theme.textMuted
+                                textFormat: Text.PlainText
+                                font.family: Theme.font
+                                font.pixelSize: 9.5 * Theme.fontScale
+                                lineHeight: 1.2
+                            }
+                            Button {
+                                width: parent.width
+                                implicitHeight: 38
+                                kind: "primary"
+                                icon: PassData.setupBusy ? "spinner" : "shieldcheck"
+                                label: PassData.setupBusy ? "Creating key & store\u2026"
+                                    : "Create key & store"
+                                enabled: !PassData.setupBusy
+                                onClicked: card.setupNew()
+                            }
+                            Button {
+                                visible: PassData.keyList.length > 0
+                                width: parent.width
+                                implicitHeight: 32
+                                kind: "plain"
+                                icon: "key"
+                                label: "Use an existing key instead"
+                                enabled: !PassData.setupBusy
+                                onClicked: {
+                                    card.setupError = ""
+                                    card.setupErrorDetail = ""
+                                    PassData.dismissSetupError()
+                                    card.setupChoice = "existing"
+                                }
+                            }
+                        }
+                    }
+
+                    // Shared validation / helper error.
+                    Text {
+                        visible: {
+                            const title = card.setupError !== "" ? card.setupError : PassData.setupError
+                            return title !== ""
+                        }
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        text: {
+                            const title = card.setupError !== "" ? card.setupError : PassData.setupError
+                            const detail = card.setupError !== "" ? card.setupErrorDetail : PassData.setupErrorDetail
+                            return detail !== "" ? title + " — " + detail : title
+                        }
+                        color: Theme.tint(2, 0.3)
+                        textFormat: Text.PlainText
+                        font.family: Theme.font
+                        font.pixelSize: 10.5 * Theme.fontScale
+                        lineHeight: 1.2
+                    }
+
+                    Rectangle {
+                        width: parent.width
+                        height: 1
+                        color: Theme.alpha(Theme.text, 0.07)
+                    }
+
+                    Column {
+                        width: parent.width
+                        spacing: 5
+                        Button {
+                            width: parent.width
+                            implicitHeight: 36
+                            kind: "tonal"
+                            icon: "restart"
+                            label: "Restore from a backup"
+                            enabled: !PassData.setupBusy
+                            onClicked: card.restoreFromSetup()
+                        }
+                        Text {
+                            width: parent.width
+                            wrapMode: Text.Wrap
+                            text: "Already have a backup zip? Restoring brings back the store and its GPG keys."
+                            color: Theme.textMuted
+                            textFormat: Text.PlainText
+                            font.family: Theme.font
+                            font.pixelSize: 9.5 * Theme.fontScale
+                            lineHeight: 1.2
+                        }
+                    }
+                }
+            }
+
+            SchedulerScrollBar {
+                flickable: setupFlick
+                visible: needed
+                anchors { right: parent.right; top: setupFlick.top; bottom: setupFlick.bottom }
+                topMargin: 2
+                bottomMargin: 2
+            }
+        }
 
         // ------------------------------------------------------------- lock
         Pg {
@@ -1284,10 +1939,10 @@ Rectangle {
             }
         }
 
-        // ------------------------------------------- header of list and otp
+        // ------------------------------------------------------ list header
         Item {
             id: header
-            readonly property bool on: card.page === "list" || card.page === "otp"
+            readonly property bool on: card.page === "list"
             x: 0
             y: 0
             width: parent.width
@@ -1297,15 +1952,47 @@ Rectangle {
             enabled: on
             Behavior on opacity { NumberAnimation { duration: 220 } }
 
-            Segmented {
+            Row {
                 x: 16
                 y: 14
-                width: 196
                 height: 32
-                model: [{ id: "list", label: "Passwords", icon: "key" },
-                        { id: "otp", label: "OTP", icon: "timer" }]
-                current: card.tab
-                onPicked: id => card.go(id)
+                spacing: 9
+
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 30
+                    height: 30
+                    radius: 10
+                    antialiasing: true
+                    color: Theme.alpha(Theme.accent, 0.16)
+                    Icon {
+                        anchors.centerIn: parent
+                        name: "shieldlock"
+                        size: 16
+                        color: Theme.accent
+                    }
+                }
+                Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 0
+                    Text {
+                        text: "Passwords & OTP"
+                        color: Theme.text
+                        textFormat: Text.PlainText
+                        font.family: Theme.font
+                        font.pixelSize: 13 * Theme.fontScale
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        text: PassData.metaReady
+                            ? PassData.entries.length + (PassData.entries.length === 1 ? " entry" : " entries")
+                            : "Loading\u2026"
+                        color: Theme.textMuted
+                        textFormat: Text.PlainText
+                        font.family: Theme.font
+                        font.pixelSize: 9 * Theme.fontScale
+                    }
+                }
             }
 
             Row {
@@ -1375,7 +2062,7 @@ Rectangle {
                     x: 34
                     anchors.verticalCenter: parent.verticalCenter
                     visible: search.text === ""
-                    text: card.page === "otp" ? "Search codes" : "Search passwords"
+                    text: "Search passwords & codes"
                     opacity: 0.8
                 }
                 Icon {
@@ -1459,7 +2146,7 @@ Rectangle {
                         Text {
                             id: countLabel
                             anchors.centerIn: parent
-                            text: card.passwordEntries.length + (card.passwordEntries.length === 1 ? " entry" : " entries")
+                            text: card.treeEntries.length + (card.treeEntries.length === 1 ? " entry" : " entries")
                             color: Theme.textMuted
                             textFormat: Text.PlainText
                             font.family: Theme.font
@@ -1543,7 +2230,7 @@ Rectangle {
                 width: parent.width - 24
                 height: parent.height - 136 - 24
                 clip: true
-                spacing: 1
+                spacing: 2
                 model: card.treeRows
                 boundsBehavior: Flickable.StopAtBounds
                 reuseItems: false
@@ -1555,31 +2242,47 @@ Rectangle {
                     required property int index
                     readonly property bool isFolder: modelData.kind === "folder"
                     readonly property var m: !isFolder ? (PassData.meta[modelData.path] || null) : null
+                    readonly property var metaLines: !isFolder ? card.metaLinesOf(modelData.path) : []
+                    readonly property var otps: !isFolder ? card.metaOtps(modelData.path) : []
+                    readonly property int otpCount: otps.length
+                    readonly property bool hasPassword: !isFolder && (m ? m.hasPassword !== false : true)
                     readonly property bool copied: !isFolder && PassData.copied === "pw:" + modelData.path
                     readonly property bool dropHighlight: card.dragging && card.dragTargetRow === row.index
                     readonly property bool dragSource: card.dragging
                         && card.dragSourcePath === modelData.path
                         && card.dragSourceKind === modelData.kind
                     readonly property real cx: card.contentX(modelData.depth)
+                    readonly property real entryTrailingW: (hasPassword ? 30 : 0)
+                        + (otpCount > 0 ? 68 + (hasPassword ? 4 : 0) : 0)
+                        + ((hasPassword || otpCount > 0) ? 4 : 0) + 20
                     width: ListView.view.width
-                    height: isFolder ? 38 : 48
+                    height: isFolder ? 40
+                        : Math.max(54, 18 + metaLines.length * 14, 18 + otpCount * 24)
 
-                    // Soft row background: folders read as section headers,
-                    // entries light up on hover. The drop target gets an
-                    // accent outline while something is dragged over it.
+                    // Soft glass row: folder headers carry a subtle surface,
+                    // entries stay quiet until hovered, drop targets glow.
                     Rectangle {
                         anchors.fill: parent
                         anchors.topMargin: 1
                         anchors.bottomMargin: 1
-                        radius: 10
+                        radius: row.isFolder ? 12 : 11
+                        antialiasing: true
                         color: row.dropHighlight
-                            ? Theme.alpha(Theme.accent, 0.14)
+                            ? Theme.alpha(Theme.accent, 0.16)
                             : row.isFolder
-                                ? (rowHover.hovered ? Theme.surfaceHover : Theme.alpha(Theme.text, 0.035))
-                                : (rowHover.hovered ? Theme.surface : "transparent")
-                        border.width: row.dropHighlight ? 1 : 0
-                        border.color: Theme.alpha(Theme.accent, 0.75)
-                        Behavior on color { ColorAnimation { duration: 120 } }
+                                ? (rowHover.hovered ? Theme.alpha(Theme.text, 0.085)
+                                                    : Theme.alpha(Theme.text, 0.045))
+                                : (rowHover.hovered ? Theme.alpha(Theme.text, 0.06) : "transparent")
+                        border.width: 1
+                        border.color: row.dropHighlight
+                            ? Theme.alpha(Theme.accent, 0.8)
+                            : row.isFolder
+                                ? (rowHover.hovered ? Theme.alpha(Theme.accent, 0.28)
+                                                    : Theme.alpha(Theme.text, 0.06))
+                                : (rowHover.hovered ? Theme.alpha(Theme.text, 0.07)
+                                                    : Theme.alpha(Theme.text, 0))
+                        Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                        Behavior on border.color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
                     }
 
                     // Subtle vertical rails for ancestors that continue below.
@@ -1593,7 +2296,8 @@ Rectangle {
                             y: 0
                             width: 1
                             height: row.height
-                            color: Theme.alpha(Theme.text, 0.075)
+                            color: Theme.alpha(Theme.text, rowHover.hovered ? 0.14 : 0.085)
+                            Behavior on color { ColorAnimation { duration: 150 } }
                         }
                     }
 
@@ -1609,7 +2313,7 @@ Rectangle {
 
                         ShapePath {
                             strokeWidth: 1.2
-                            strokeColor: Theme.alpha(Theme.text, 0.12)
+                            strokeColor: Theme.alpha(Theme.text, rowHover.hovered ? 0.19 : 0.105)
                             fillColor: "transparent"
                             capStyle: ShapePath.RoundCap
                             joinStyle: ShapePath.RoundJoin
@@ -1622,7 +2326,8 @@ Rectangle {
                         }
                         ShapePath {
                             strokeWidth: 1.2
-                            strokeColor: row.modelData.last ? "transparent" : Theme.alpha(Theme.text, 0.12)
+                            strokeColor: row.modelData.last ? "transparent"
+                                : Theme.alpha(Theme.text, rowHover.hovered ? 0.19 : 0.105)
                             fillColor: "transparent"
                             capStyle: ShapePath.RoundCap
                             startX: branch.railX
@@ -1635,8 +2340,8 @@ Rectangle {
                     MouseArea {
                         anchors.fill: parent
                         // Leave the trailing actions and drag grip to their own
-                        // handlers so clicking or dragging them never opens a row.
-                        anchors.rightMargin: row.isFolder ? 98 : 54
+                        // handlers so a click there never opens or folds a row.
+                        anchors.rightMargin: row.isFolder ? 46 : row.entryTrailingW + 8
                         enabled: !card.dragging
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
@@ -1647,41 +2352,69 @@ Rectangle {
                         }
                     }
 
-                    // Folder row: chevron, tinted folder tile, name, count and
-                    // hover actions (rename, delete, drag handle).
+                    // Folder row: animated chevron, tinted folder tile, name,
+                    // count and hover actions (rename, drag handle).
                     Item {
                         visible: row.isFolder
                         x: row.cx
                         anchors.verticalCenter: parent.verticalCenter
-                        width: row.width - row.cx - 10
-                        height: 26
+                        width: row.width - row.cx - 8
+                        height: 32
                         opacity: row.dragSource ? 0.45 : 1
+                        Behavior on opacity { NumberAnimation { duration: 140 } }
 
                         Icon {
                             anchors.verticalCenter: parent.verticalCenter
-                            name: row.modelData.expanded ? "chevrondown" : "chevronright"
+                            name: "chevronright"
                             size: 13
-                            color: Theme.textMuted
+                            color: row.modelData.expanded ? Theme.accent : Theme.textMuted
+                            rotation: row.modelData.expanded ? 90 : 0
+                            Behavior on rotation {
+                                NumberAnimation { duration: 190; easing.type: Easing.OutCubic }
+                            }
                         }
                         Rectangle {
-                            x: 22
+                            x: 20
                             anchors.verticalCenter: parent.verticalCenter
-                            width: 26
-                            height: 26
+                            width: 27
+                            height: 27
                             radius: 8
                             antialiasing: true
-                            color: Theme.alpha(Theme.accent, row.modelData.expanded ? 0.18 : 0.10)
+                            color: Theme.alpha(Theme.accent, row.modelData.expanded ? 0.19 : 0.10)
+                            border.width: 1
+                            border.color: Theme.alpha(Theme.accent, row.modelData.expanded ? 0.24 : 0.06)
+                            Behavior on color { ColorAnimation { duration: 170; easing.type: Easing.OutCubic } }
+                            Behavior on border.color { ColorAnimation { duration: 170; easing.type: Easing.OutCubic } }
+
                             Icon {
                                 anchors.centerIn: parent
-                                name: row.modelData.expanded ? "folder-open" : "folder"
+                                name: "folder"
                                 size: 15
                                 color: Theme.accent
+                                opacity: row.modelData.expanded ? 0 : 1
+                                scale: row.modelData.expanded ? 0.82 : 1
+                                Behavior on opacity { NumberAnimation { duration: 150 } }
+                                Behavior on scale {
+                                    NumberAnimation { duration: 190; easing.type: Easing.OutCubic }
+                                }
+                            }
+                            Icon {
+                                anchors.centerIn: parent
+                                name: "folder-open"
+                                size: 15
+                                color: Theme.accent
+                                opacity: row.modelData.expanded ? 1 : 0
+                                scale: row.modelData.expanded ? 1 : 0.82
+                                Behavior on opacity { NumberAnimation { duration: 150 } }
+                                Behavior on scale {
+                                    NumberAnimation { duration: 190; easing.type: Easing.OutCubic }
+                                }
                             }
                         }
                         Text {
-                            x: 58
+                            x: 55
                             anchors.verticalCenter: parent.verticalCenter
-                            width: Math.max(24, parent.width - 58 - folderTrailing.width - 8)
+                            width: Math.max(24, parent.width - 55 - folderTrailing.width - 8)
                             text: row.modelData.name
                             color: Theme.text
                             elide: Text.ElideRight
@@ -1692,20 +2425,24 @@ Rectangle {
                         }
                         Row {
                             id: folderTrailing
-                            anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                            anchors { right: parent.right; rightMargin: 2; verticalCenter: parent.verticalCenter }
                             height: 28
                             spacing: 0
 
                             Item {
                                 visible: row.modelData.count > 0
-                                width: visible ? folderCountText.implicitWidth + 12 : 0
+                                width: visible ? folderCountText.implicitWidth + 15 : 0
                                 height: 28
                                 Rectangle {
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width
                                     height: 18
-                                    radius: 9
-                                    color: Theme.alpha(Theme.text, 0.07)
+                                    radius: 7
+                                    antialiasing: true
+                                    color: Theme.alpha(Theme.text, rowHover.hovered ? 0.09 : 0.06)
+                                    border.width: 1
+                                    border.color: Theme.alpha(Theme.text, 0.04)
+                                    Behavior on color { ColorAnimation { duration: 140 } }
                                     Text {
                                         id: folderCountText
                                         anchors.centerIn: parent
@@ -1723,41 +2460,48 @@ Rectangle {
                                 size: 24
                                 iconSize: 12
                                 icon: "edit"
-                                iconColor: Theme.textMuted
-                                opacity: rowHover.hovered ? 1 : 0.6
-                                Behavior on opacity { NumberAnimation { duration: 100 } }
+                                iconColor: rowHover.hovered ? Theme.text : Theme.textMuted
+                                opacity: rowHover.hovered ? 1 : 0
+                                transform: Translate {
+                                    x: rowHover.hovered ? 0 : 4
+                                    Behavior on x {
+                                        NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                                    }
+                                }
+                                Behavior on opacity { NumberAnimation { duration: 130 } }
                                 onClicked: card.startRenameFolder(row.modelData.path)
                             }
                             DragGrip {
                                 path: row.modelData.path
                                 kind: "folder"
                                 label: row.modelData.name
-                                opacity: rowHover.hovered ? 1 : 0.55
-                                Behavior on opacity { NumberAnimation { duration: 100 } }
+                                opacity: rowHover.hovered || card.dragging ? 1 : 0.42
+                                Behavior on opacity { NumberAnimation { duration: 130 } }
                             }
                         }
                     }
 
-                    // Entry row: site favicon, name + username/host, copy and
-                    // drag handle.
+                    // Entry row: site favicon, name + username, then a subtle
+                    // key action, live OTP pills and the drag handle.
                     Item {
                         visible: !row.isFolder
                         x: row.cx
                         anchors.verticalCenter: parent.verticalCenter
-                        width: row.width - row.cx - 10
-                        height: 34
+                        width: row.width - row.cx - 8
+                        height: Math.max(36, entryTrailing.implicitHeight)
                         opacity: row.dragSource ? 0.45 : 1
+                        Behavior on opacity { NumberAnimation { duration: 140 } }
 
                         SiteIcon {
-                            box: 30
+                            box: 32
                             anchors.verticalCenter: parent.verticalCenter
                             name: row.modelData.path
                             url: row.m && row.m.url ? row.m.url : ""
                         }
                         Column {
-                            x: 40
+                            x: 44
                             anchors.verticalCenter: parent.verticalCenter
-                            width: Math.max(30, parent.width - 40 - entryTrailing.width - 6)
+                            width: Math.max(30, parent.width - 44 - entryTrailing.width - 8)
                             spacing: 1
                             Text {
                                 width: parent.width
@@ -1769,33 +2513,167 @@ Rectangle {
                                 font.pixelSize: 12.5 * Theme.fontScale
                                 font.weight: Font.Medium
                             }
-                            Lbl {
-                                width: parent.width
-                                visible: text !== ""
-                                text: card.subtitleOf(row.modelData.path)
-                                font.pixelSize: 10 * Theme.fontScale
+                            Repeater {
+                                model: row.metaLines
+                                delegate: Lbl {
+                                    required property var modelData
+                                    width: parent.width
+                                    text: String(modelData || "")
+                                    font.pixelSize: 10 * Theme.fontScale
+                                }
                             }
                         }
                         Row {
                             id: entryTrailing
                             anchors { right: parent.right; rightMargin: 2; verticalCenter: parent.verticalCenter }
-                            height: 28
-                            spacing: 0
-                            IconButton {
-                                size: 28
-                                iconSize: 14
-                                icon: row.copied ? "check" : "copy"
-                                iconColor: row.copied ? Theme.tint(0, 0.2) : Theme.textMuted
-                                opacity: rowHover.hovered || row.copied ? 1 : 0.42
+                            spacing: 4
+
+                            // Password beside the OTP codes: copies the entry's
+                            // password without opening it.
+                            Rectangle {
+                                visible: row.hasPassword
+                                width: 30
+                                height: 30
+                                radius: 9
+                                antialiasing: true
+                                color: row.copied
+                                    ? Theme.alpha(Theme.tint(0, 0.25), 0.18)
+                                    : pwMouse.containsMouse ? Theme.alpha(Theme.text, 0.13)
+                                    : Theme.alpha(Theme.text, 0.055)
+                                border.width: 1
+                                border.color: row.copied
+                                    ? Theme.alpha(Theme.tint(0, 0.25), 0.3)
+                                    : Theme.alpha(Theme.text, 0.055)
+                                opacity: rowHover.hovered || row.copied || pwMouse.containsMouse ? 1 : 0.82
+                                scale: pwMouse.pressed ? 0.93 : 1
+                                Behavior on color { ColorAnimation { duration: 130 } }
+                                Behavior on border.color { ColorAnimation { duration: 130 } }
                                 Behavior on opacity { NumberAnimation { duration: 120 } }
-                                onClicked: PassData.copyPasswordOf(row.modelData.path)
+                                Behavior on scale { NumberAnimation { duration: 90 } }
+
+                                Icon {
+                                    anchors.centerIn: parent
+                                    name: row.copied ? "check" : "key"
+                                    size: 14
+                                    color: row.copied ? Theme.tint(0, 0.2)
+                                        : pwMouse.containsMouse ? Theme.text : Theme.textMuted
+                                }
+                                MouseArea {
+                                    id: pwMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: PassData.copyPasswordOf(row.modelData.path)
+                                }
                             }
+
+                            // Live one-time codes (one compact tinted pill per token).
+                            Column {
+                                id: otpCol
+                                visible: row.otpCount > 0
+                                width: 68
+                                spacing: 2
+
+                                Repeater {
+                                    model: row.otps
+                                    delegate: Item {
+                                        id: otpPill
+                                        required property var modelData
+                                        required property int index
+                                        readonly property string oid: row.modelData.path + "::otp:" + index
+                                        readonly property var c: PassData.codes[oid] || null
+                                        readonly property real secs: c && c.period
+                                            ? PassData.secondsLeft(oid, card.now) : 0
+                                        readonly property bool err: !!c && !!c.error
+                                        readonly property bool hasCode: !!c
+                                            && c.code !== undefined && c.code !== null && c.code !== ""
+                                        readonly property bool soon: hasCode && secs <= 5
+                                        readonly property bool done: PassData.copied === "otp:" + oid
+                                        width: 68
+                                        height: 24
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: 8
+                                            antialiasing: true
+                                            color: otpPill.done
+                                                ? Theme.alpha(Theme.tint(0, 0.25), 0.18)
+                                                : otpPill.err
+                                                    ? Theme.alpha(Theme.tint(2, 0.3), 0.12)
+                                                    : otpHover.hovered
+                                                        ? Theme.alpha(Theme.accent, 0.19)
+                                                        : Theme.alpha(Theme.accent, 0.085)
+                                            border.width: 1
+                                            border.color: otpPill.done
+                                                ? Theme.alpha(Theme.tint(0, 0.25), 0.3)
+                                                : otpPill.soon
+                                                    ? Theme.alpha(Theme.warning, 0.45)
+                                                    : otpHover.hovered
+                                                        ? Theme.alpha(Theme.accent, 0.42)
+                                                        : Theme.alpha(Theme.accent, 0.13)
+                                            Behavior on color { ColorAnimation { duration: 130 } }
+                                            Behavior on border.color { ColorAnimation { duration: 130 } }
+                                        }
+                                        Text {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            anchors.verticalCenterOffset: -1
+                                            width: parent.width - 10
+                                            horizontalAlignment: Text.AlignHCenter
+                                            elide: Text.ElideRight
+                                            text: otpPill.done ? "Copied"
+                                                : otpPill.err
+                                                    ? (otpPill.modelData.type === "hotp" ? "HOTP" : "invalid")
+                                                : otpPill.hasCode
+                                                    ? card.groupCode(otpPill.c.code)
+                                                    : "\u00B7\u00B7\u00B7"
+                                            color: otpPill.done ? Theme.tint(0, 0.2)
+                                                : otpPill.err ? Theme.tint(2, 0.3)
+                                                : otpPill.soon ? Theme.warning : Theme.accent
+                                            textFormat: Text.PlainText
+                                            font.family: Theme.font
+                                            font.pixelSize: (otpPill.done || otpPill.err || !otpPill.hasCode ? 9 : 10.5) * Theme.fontScale
+                                            font.weight: Font.DemiBold
+                                            font.letterSpacing: otpPill.hasCode && !otpPill.done ? 0.4 : 0
+                                            Behavior on color { ColorAnimation { duration: 200 } }
+                                        }
+                                        Rectangle {
+                                            x: 8
+                                            y: parent.height - 4
+                                            width: parent.width - 16
+                                            height: 2
+                                            radius: 1
+                                            color: Theme.alpha(Theme.text, 0.07)
+                                            visible: otpPill.hasCode && otpPill.c.period
+                                            Rectangle {
+                                                height: parent.height
+                                                radius: parent.radius
+                                                width: otpPill.c && otpPill.c.period
+                                                    ? parent.width * Math.max(0, Math.min(1, otpPill.secs / otpPill.c.period)) : 0
+                                                color: otpPill.soon ? Theme.warning : Theme.accent
+                                                Behavior on width { NumberAnimation { duration: 1000 } }
+                                                Behavior on color { ColorAnimation { duration: 200 } }
+                                            }
+                                        }
+                                        HoverHandler { id: otpHover }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                if (otpPill.hasCode)
+                                                    PassData.copyText(otpPill.c.code, "otp:" + otpPill.oid)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             DragGrip {
                                 path: row.modelData.path
                                 kind: "entry"
                                 label: row.modelData.name
-                                opacity: rowHover.hovered ? 1 : 0.5
-                                Behavior on opacity { NumberAnimation { duration: 100 } }
+                                opacity: rowHover.hovered || card.dragging ? 1 : 0.48
+                                Behavior on opacity { NumberAnimation { duration: 130 } }
                             }
                         }
                     }
@@ -1811,9 +2689,9 @@ Rectangle {
             }
 
             Text {
-                visible: card.passwordEntries.length > 0 && !card.dragging
+                visible: card.treeEntries.length > 0 && !card.dragging
                 anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 3 }
-                text: "Drag the grip to move  ·  use / in a name to set its folder"
+                text: "Click the key to copy a password  ·  the code to copy an OTP"
                 color: Theme.textMuted
                 opacity: 0.62
                 textFormat: Text.PlainText
@@ -1843,14 +2721,14 @@ Rectangle {
                     font.family: Theme.font
                     font.pixelSize: 12 * Theme.fontScale
                     text: card.query !== "" ? "Nothing matches \u201C" + card.query.trim() + "\u201D"
-                        : "No passwords yet"
+                        : "No passwords or one-time codes yet"
                 }
                 Button {
                     anchors.horizontalCenter: parent.horizontalCenter
                     visible: card.query === ""
                     kind: "primary"
                     icon: "plus"
-                    label: "Add password"
+                    label: "Add entry"
                     onClicked: card.startAdd()
                 }
             }
@@ -2083,198 +2961,6 @@ Rectangle {
             }
         }
 
-        // --------------------------------------------------------------- otp
-        Pg {
-            name: "otp"
-
-            Item {
-                x: 16
-                y: 105
-                width: parent.width - 32
-                height: 22
-                Icon {
-                    anchors.verticalCenter: parent.verticalCenter
-                    name: PassData.metaErrors.length > 0 ? "shieldalert" : "timer"
-                    size: 14
-                    color: PassData.metaErrors.length > 0 ? Theme.warning : Theme.textMuted
-                }
-                Text {
-                    x: 21
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - 21
-                    text: PassData.metaErrors.length > 0
-                        ? PassData.metaErrors.length + " entr" + (PassData.metaErrors.length === 1 ? "y" : "ies")
-                          + " couldn't be scanned — tap for details"
-                        : "One-time codes"
-                    color: PassData.metaErrors.length > 0 ? Theme.warning : Theme.textMuted
-                    textFormat: Text.PlainText
-                    font.family: Theme.font
-                    font.pixelSize: 10 * Theme.fontScale
-                    elide: Text.ElideRight
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    enabled: PassData.metaErrors.length > 0
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: card.showMetaErrors()
-                }
-            }
-
-            ListView {
-                id: otpList
-                x: 10
-                y: 130
-                width: parent.width - 20
-                height: parent.height - 130 - 10
-                clip: true
-                spacing: 2
-                model: card.filteredOtp
-                boundsBehavior: Flickable.StopAtBounds
-                reuseItems: false
-
-                delegate: Item {
-                    id: orow
-                    required property var modelData
-                    readonly property var m: modelData || ({})
-                    readonly property var c: PassData.codes[m.id] || null
-                    readonly property real secs: c && c.period ? PassData.secondsLeft(m.id, card.now) : 0
-                    readonly property bool soon: c && c.code !== undefined && secs <= 5
-                    readonly property bool copied: PassData.copied === "otp:" + m.id
-                    width: ListView.view.width - 8
-                    height: 62
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 12
-                        color: oHover.hovered ? Theme.surface : "transparent"
-                        Behavior on color { ColorAnimation { duration: 120 } }
-                    }
-                    SiteIcon {
-                        x: 9
-                        anchors.verticalCenter: parent.verticalCenter
-                        box: 34
-                        name: orow.m.name
-                        url: PassData.meta[orow.m.name] && PassData.meta[orow.m.name].url
-                            ? PassData.meta[orow.m.name].url : ""
-                    }
-                    Column {
-                        x: 56
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width - 56 - 144
-                        spacing: 2
-                        Text {
-                            width: parent.width
-                            text: orow.m.issuer || card.baseOf(orow.m.name)
-                            color: Theme.text
-                            elide: Text.ElideRight
-                            textFormat: Text.PlainText
-                            font.family: Theme.font
-                            font.pixelSize: 13 * Theme.fontScale
-                            font.weight: Font.Medium
-                        }
-                        Lbl {
-                            width: parent.width
-                            text: orow.m.account || orow.m.name
-                            font.pixelSize: 10.5 * Theme.fontScale
-                        }
-                    }
-
-                    IconButton {
-                        z: 2
-                        anchors { right: parent.right; rightMargin: 108; verticalCenter: parent.verticalCenter }
-                        size: 30
-                        iconSize: 14
-                        icon: "edit"
-                        tonal: true
-                        onClicked: card.openEntry(orow.m.name)
-                    }
-
-                    Column {
-                        anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
-                        spacing: 5
-                        Text {
-                            anchors.right: parent.right
-                            text: orow.copied ? "Copied"
-                                : orow.c && orow.c.error ? (orow.m.type === "hotp" ? "HOTP" : "invalid")
-                                : orow.c && orow.c.code ? card.groupCode(orow.c.code)
-                                : "\u00B7\u00B7\u00B7 \u00B7\u00B7\u00B7"
-                            color: orow.copied ? Theme.tint(0, 0.2)
-                                : orow.c && orow.c.error ? Theme.tint(2, 0.3)
-                                : orow.soon ? Theme.warning : Theme.accent
-                            textFormat: Text.PlainText
-                            font.family: Theme.font
-                            font.pixelSize: 17 * Theme.fontScale
-                            font.weight: Font.DemiBold
-                            Behavior on color { ColorAnimation { duration: 200 } }
-                        }
-                        Rectangle {
-                            anchors.right: parent.right
-                            width: 88
-                            height: 3
-                            radius: 1.5
-                            color: Theme.alpha(Theme.text, 0.08)
-                            opacity: orow.c && orow.c.code ? 1 : 0
-                            Rectangle {
-                                height: parent.height
-                                radius: parent.radius
-                                width: orow.c && orow.c.period
-                                    ? parent.width * Math.max(0, Math.min(1, orow.secs / orow.c.period)) : 0
-                                color: orow.soon ? Theme.warning : Theme.accent
-                                Behavior on width { NumberAnimation { duration: 1000 } }
-                                Behavior on color { ColorAnimation { duration: 200 } }
-                            }
-                        }
-                    }
-
-                    HoverHandler { id: oHover }
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (orow.c && orow.c.code)
-                                PassData.copyText(orow.c.code, "otp:" + orow.m.id)
-                        }
-                    }
-                }
-            }
-
-            SchedulerScrollBar {
-                flickable: otpList
-                visible: needed
-                anchors { right: parent.right; top: otpList.top; bottom: otpList.bottom }
-                topMargin: 2
-                bottomMargin: 2
-            }
-
-            Column {
-                anchors.centerIn: parent
-                anchors.verticalCenterOffset: 52
-                width: parent.width - 80
-                spacing: 8
-                visible: card.filteredOtp.length === 0
-                Icon {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    name: "timer"
-                    size: 26
-                    color: Theme.textMuted
-                    opacity: 0.7
-                }
-                Text {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.Wrap
-                    color: Theme.textMuted
-                    textFormat: Text.PlainText
-                    font.family: Theme.font
-                    font.pixelSize: 12 * Theme.fontScale
-                    text: card.query !== "" ? "Nothing matches \u201C" + card.query.trim() + "\u201D"
-                        : !PassData.metaReady ? "Looking for one-time links\u2026"
-                        : PassData.metaErrors.length > 0 ? "Some entries could not be scanned. Tap the warning above for details."
-                        : "No one-time codes yet. Add an otpauth:// link to an entry."
-                }
-            }
-        }
-
         // ------------------------------------------------------------ detail
         Pg {
             name: "detail"
@@ -2293,31 +2979,16 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     onClicked: card.back()
                 }
-                Column {
-                    x: 42
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - 42 - 76
-                    spacing: 1
-                    Lbl {
-                        width: parent.width
-                        visible: card.folderOf(card.openName) !== ""
-                        text: card.folderOf(card.openName)
-                        font.pixelSize: 10 * Theme.fontScale
-                    }
-                    Text {
-                        width: parent.width
-                        text: card.baseOf(card.openName)
-                        color: Theme.text
-                        elide: Text.ElideRight
-                        textFormat: Text.PlainText
-                        font.family: Theme.font
-                        font.pixelSize: 15 * Theme.fontScale
-                        font.weight: Font.DemiBold
-                    }
-                }
                 Row {
                     anchors { right: parent.right; verticalCenter: parent.verticalCenter }
                     spacing: 4
+                    IconButton {
+                        size: 32
+                        iconSize: 15
+                        icon: "lock"
+                        tonal: true
+                        onClicked: PassData.lock()
+                    }
                     IconButton {
                         size: 32
                         iconSize: 15
@@ -2335,51 +3006,405 @@ Rectangle {
                 y: 62
                 width: parent.width - 28
                 height: parent.height - 62 - 12
-                contentHeight: detailColumn.height
+                contentHeight: detailColumn.height + 8
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 flickableDirection: Flickable.VerticalFlick
                 opacity: card.detail ? 1 : 0
                 enabled: card.detail !== null
-                Behavior on opacity { NumberAnimation { duration: 200 } }
+                transform: Translate {
+                    y: card.detail ? 0 : 10
+                    Behavior on y {
+                        NumberAnimation { duration: 280; easing.type: Easing.OutCubic }
+                    }
+                }
+                Behavior on opacity {
+                    NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+                }
 
                 Column {
                     id: detailColumn
                     width: parent.width
-                    spacing: 8
+                    spacing: 10
 
-                    InfoRow {
-                        visible: !!card.detail && card.detail.user !== ""
-                        label: "Username"
-                        glyph: "user"
-                        value: card.detail ? card.detail.user : ""
-                        IconButton {
-                            readonly property bool done: PassData.copied === "user:" + card.openName
-                            size: 32; iconSize: 15
-                            icon: done ? "check" : "copy"
-                            iconColor: done ? Theme.tint(0, 0.2) : Theme.textMuted
-                            onClicked: PassData.copyText(card.detail.user, "user:" + card.openName)
+                    // Hero: favicon, entry name, folder path and username.
+                    Rectangle {
+                        id: heroCard
+                        width: parent.width
+                        height: 82
+                        radius: 16
+                        antialiasing: true
+                        border.width: 1
+                        border.color: Theme.alpha(Theme.text, 0.07)
+                        gradient: Gradient {
+                            GradientStop { position: 0.0; color: Theme.alpha(Theme.accent, 0.16) }
+                            GradientStop { position: 0.55; color: Theme.alpha(Theme.text, 0.055) }
+                            GradientStop { position: 1.0; color: Theme.alpha(Theme.text, 0.035) }
+                        }
+
+                        SiteIcon {
+                            x: 14
+                            anchors.verticalCenter: parent.verticalCenter
+                            box: 48
+                            name: card.openName
+                            url: card.detail && card.detail.url ? card.detail.url : ""
+                        }
+                        Column {
+                            x: 76
+                            width: parent.width - 76 - 14
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+
+                            Row {
+                                visible: card.folderOf(card.openName) !== ""
+                                spacing: 4
+                                Icon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: "folder"
+                                    size: 10
+                                    color: Theme.textMuted
+                                }
+                                Lbl {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: card.folderOf(card.openName)
+                                    font.pixelSize: 9.5 * Theme.fontScale
+                                }
+                            }
+                            Text {
+                                width: parent.width
+                                text: card.baseOf(card.openName)
+                                color: Theme.text
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                font.family: Theme.font
+                                font.pixelSize: 16 * Theme.fontScale
+                                font.weight: Font.DemiBold
+                            }
+                            Item {
+                                visible: !!card.detail && card.detail.user !== ""
+                                width: parent.width
+                                height: 20
+                                Icon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: "user"
+                                    size: 11
+                                    color: Theme.textMuted
+                                }
+                                Text {
+                                    x: 16
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width - 16 - 26
+                                    text: card.detail ? card.detail.user : ""
+                                    color: Theme.textMuted
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    font.family: Theme.font
+                                    font.pixelSize: 10.5 * Theme.fontScale
+                                    font.weight: Font.Medium
+                                }
+                                IconButton {
+                                    readonly property bool done: PassData.copied === "user:" + card.openName
+                                    anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                                    size: 22
+                                    iconSize: 11
+                                    icon: done ? "check" : "copy"
+                                    iconColor: done ? Theme.tint(0, 0.2) : Theme.textMuted
+                                    onClicked: PassData.copyText(card.detail.user, "user:" + card.openName)
+                                }
+                            }
                         }
                     }
 
-                    InfoRow {
-                        label: "Password"
-                        glyph: "key"
-                        value: !card.detail ? ""
-                            : card.revealed ? card.detail.password
-                            : card.detail.password !== "" ? "\u25CF\u25CF\u25CF\u25CF\u25CF\u25CF\u25CF\u25CF\u25CF\u25CF" : "\u2014"
-                        IconButton {
-                            size: 32; iconSize: 15
-                            icon: card.revealed ? "eyeoff" : "eye"
-                            iconColor: Theme.textMuted
-                            onClicked: card.revealed = !card.revealed
+                    // Password card: reveal and copy sit on the right.
+                    Rectangle {
+                        id: passCard
+                        readonly property bool hasPassword: !!card.detail && card.detail.password !== ""
+                        width: parent.width
+                        height: 86
+                        radius: 16
+                        antialiasing: true
+                        color: passHover.hovered ? Theme.alpha(Theme.text, 0.065)
+                            : Theme.alpha(Theme.text, 0.04)
+                        border.width: 1
+                        border.color: passHover.hovered ? Theme.alpha(Theme.accent, 0.24)
+                            : Theme.alpha(Theme.text, 0.06)
+                        HoverHandler { id: passHover }
+                        Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                        Behavior on border.color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
+
+                        GlyphTile {
+                            x: 14
+                            anchors.verticalCenter: parent.verticalCenter
+                            glyph: "key"
+                            box: 36
+                            glyphSize: 16
+                            tint: Theme.accent
+                            active: passHover.hovered
                         }
-                        IconButton {
-                            readonly property bool done: PassData.copied === "pw:" + card.openName
-                            size: 32; iconSize: 15
-                            icon: done ? "check" : "copy"
-                            iconColor: done ? Theme.tint(0, 0.2) : Theme.textMuted
-                            onClicked: PassData.copyText(card.detail.password, "pw:" + card.openName)
+                        Column {
+                            x: 62
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(20, parent.width - 62 - passActions.width - 18)
+                            spacing: 4
+                            SectionLabel {
+                                text: "PASSWORD"
+                                width: parent.width
+                            }
+                            Text {
+                                width: parent.width
+                                text: !card.detail ? ""
+                                    : card.revealed ? card.detail.password
+                                    : card.detail.password !== "" ? "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" : "\u2014"
+                                color: card.revealed ? Theme.text : Theme.textMuted
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                                font.family: Theme.font
+                                font.pixelSize: 14 * Theme.fontScale
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: card.revealed ? 0 : 1.4
+                                Behavior on color { ColorAnimation { duration: 160 } }
+                            }
+                        }
+                        Row {
+                            id: passActions
+                            anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+                            spacing: 4
+                            IconButton {
+                                size: 32
+                                iconSize: 15
+                                tonal: true
+                                icon: card.revealed ? "eyeoff" : "eye"
+                                iconColor: card.revealed ? Theme.accent : Theme.textMuted
+                                enabled: passCard.hasPassword
+                                onClicked: card.revealed = !card.revealed
+                            }
+                            IconButton {
+                                readonly property bool done: PassData.copied === "pw:" + card.openName
+                                size: 32
+                                iconSize: 15
+                                tonal: true
+                                icon: done ? "check" : "copy"
+                                iconColor: done ? Theme.tint(0, 0.2) : Theme.textMuted
+                                enabled: passCard.hasPassword
+                                onClicked: PassData.copyText(card.detail.password, "pw:" + card.openName)
+                            }
+                        }
+                    }
+
+                    // One-time codes: full-width rows with countdown and copy.
+                    Rectangle {
+                        id: otpCard
+                        width: parent.width
+                        height: otpBody.implicitHeight + 24
+                        radius: 16
+                        antialiasing: true
+                        color: Theme.alpha(Theme.text, 0.04)
+                        border.width: 1
+                        border.color: Theme.alpha(Theme.text, 0.06)
+
+                        Column {
+                            id: otpBody
+                            x: 12
+                            y: 12
+                            width: parent.width - 24
+                            spacing: 9
+
+                            Row {
+                                width: parent.width
+                                spacing: 8
+                                GlyphTile {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    glyph: "timer"
+                                    box: 30
+                                    glyphSize: 14
+                                    tint: Theme.accent
+                                }
+                                Column {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width - 30 - 8
+                                    spacing: 1
+                                    SectionLabel {
+                                        text: card.detailOtps.length > 1 ? "ONE-TIME CODES" : "ONE-TIME CODE"
+                                    }
+                                    Text {
+                                        text: card.detailOtps.length > 0
+                                            ? "Tap a code to copy it" : "Not set up for this entry"
+                                        color: Theme.textMuted
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.font
+                                        font.pixelSize: 9.5 * Theme.fontScale
+                                    }
+                                }
+                            }
+
+                            Repeater {
+                                model: card.detailOtps
+                                delegate: Rectangle {
+                                    id: detailOtp
+                                    required property var modelData
+                                    required property int index
+                                    readonly property var c: PassData.codes[detailOtp.modelData.id] || null
+                                    readonly property real secs: c && c.period
+                                        ? PassData.secondsLeft(detailOtp.modelData.id, card.now) : 0
+                                    readonly property bool err: !!c && !!c.error
+                                    readonly property bool hasCode: !!c
+                                        && c.code !== undefined && c.code !== null && c.code !== ""
+                                    readonly property bool soon: hasCode && secs <= 5
+                                    readonly property bool done: PassData.copied === "otp:" + detailOtp.modelData.id
+                                    width: otpBody.width
+                                    height: 50
+                                    radius: 11
+                                    antialiasing: true
+                                    color: done ? Theme.alpha(Theme.tint(0, 0.25), 0.16)
+                                        : dOtpMouse.containsMouse ? Theme.alpha(Theme.accent, 0.14)
+                                        : Theme.alpha(Theme.accent, 0.065)
+                                    border.width: 1
+                                    border.color: done ? Theme.alpha(Theme.tint(0, 0.25), 0.3)
+                                        : soon ? Theme.alpha(Theme.warning, 0.42)
+                                        : dOtpMouse.containsMouse ? Theme.alpha(Theme.accent, 0.36)
+                                        : Theme.alpha(Theme.accent, 0.13)
+                                    Behavior on color { ColorAnimation { duration: 140 } }
+                                    Behavior on border.color { ColorAnimation { duration: 140 } }
+
+                                    Text {
+                                        x: 12
+                                        y: 6
+                                        width: parent.width - 12 - otpRight.width - 24
+                                        text: {
+                                            if (detailOtp.modelData.issuer && detailOtp.modelData.account)
+                                                return detailOtp.modelData.issuer + " \u00B7 " + detailOtp.modelData.account
+                                            return detailOtp.modelData.issuer || detailOtp.modelData.account || "Authenticator code"
+                                        }
+                                        color: Theme.textMuted
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.font
+                                        font.pixelSize: 9.5 * Theme.fontScale
+                                        font.weight: Font.Medium
+                                    }
+                                    Text {
+                                        x: 12
+                                        y: 19
+                                        width: parent.width - 12 - otpRight.width - 24
+                                        text: detailOtp.done ? "Copied"
+                                            : detailOtp.err
+                                                ? (detailOtp.modelData.type === "hotp" ? "HOTP" : "Invalid code")
+                                            : detailOtp.hasCode
+                                                ? card.groupCode(detailOtp.c.code)
+                                                : "\u00B7\u00B7\u00B7 \u00B7\u00B7\u00B7"
+                                        color: detailOtp.done ? Theme.tint(0, 0.2)
+                                            : detailOtp.err ? Theme.tint(2, 0.3)
+                                            : detailOtp.soon ? Theme.warning : Theme.accent
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.font
+                                        font.pixelSize: (detailOtp.hasCode || detailOtp.done || detailOtp.err ? 18 : 13) * Theme.fontScale
+                                        font.weight: Font.DemiBold
+                                        font.letterSpacing: 1.1
+                                        Behavior on color { ColorAnimation { duration: 200 } }
+                                    }
+                                    Row {
+                                        id: otpRight
+                                        anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+                                        spacing: 7
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            visible: detailOtp.c && detailOtp.c.code !== undefined && !!detailOtp.c.period
+                                            width: visible ? 22 : 0
+                                            horizontalAlignment: Text.AlignRight
+                                            text: Math.ceil(detailOtp.secs) + "s"
+                                            color: detailOtp.soon ? Theme.warning : Theme.textMuted
+                                            textFormat: Text.PlainText
+                                            font.family: Theme.font
+                                            font.pixelSize: 9.5 * Theme.fontScale
+                                            font.weight: Font.DemiBold
+                                            Behavior on color { ColorAnimation { duration: 200 } }
+                                        }
+                                        Icon {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            name: detailOtp.done ? "check" : "copy"
+                                            size: 13
+                                            color: detailOtp.done ? Theme.tint(0, 0.2)
+                                                : dOtpMouse.containsMouse ? Theme.accent : Theme.textMuted
+                                        }
+                                    }
+                                    Rectangle {
+                                        x: 12
+                                        y: parent.height - 6
+                                        width: parent.width - 24
+                                        height: 2.5
+                                        radius: 1.25
+                                        color: Theme.alpha(Theme.text, 0.07)
+                                        visible: detailOtp.hasCode && !!detailOtp.c.period
+                                        Rectangle {
+                                            height: parent.height
+                                            radius: parent.radius
+                                            width: detailOtp.c && detailOtp.c.period
+                                                ? parent.width * Math.max(0, Math.min(1, detailOtp.secs / detailOtp.c.period)) : 0
+                                            color: detailOtp.soon ? Theme.warning : Theme.accent
+                                            Behavior on width { NumberAnimation { duration: 1000 } }
+                                            Behavior on color { ColorAnimation { duration: 200 } }
+                                        }
+                                    }
+                                    MouseArea {
+                                        id: dOtpMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (detailOtp.hasCode)
+                                                PassData.copyText(detailOtp.c.code, "otp:" + detailOtp.modelData.id)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                visible: card.detailOtps.length === 0
+                                width: parent.width
+                                height: 40
+                                radius: 11
+                                antialiasing: true
+                                color: addOtpMouse.containsMouse ? Theme.alpha(Theme.accent, 0.16)
+                                    : Theme.alpha(Theme.text, 0.035)
+                                border.width: 1
+                                border.color: addOtpMouse.containsMouse ? Theme.alpha(Theme.accent, 0.42)
+                                    : Theme.alpha(Theme.text, 0.05)
+                                Behavior on color { ColorAnimation { duration: 140 } }
+                                Behavior on border.color { ColorAnimation { duration: 140 } }
+                                Row {
+                                    anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
+                                    spacing: 6
+                                    Icon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: "plus"
+                                        size: 12
+                                        color: Theme.accent
+                                    }
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: "Add a code"
+                                        color: Theme.accent
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.font
+                                        font.pixelSize: 11 * Theme.fontScale
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+                                Icon {
+                                    anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                                    name: "chevronright"
+                                    size: 12
+                                    color: Theme.accent
+                                }
+                                MouseArea {
+                                    id: addOtpMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: card.startEdit()
+                                }
+                            }
                         }
                     }
 
@@ -2407,16 +3432,33 @@ Rectangle {
                     Rectangle {
                         visible: !!card.detail && card.detail.notes !== ""
                         width: parent.width
-                        height: notesCol.implicitHeight + 22
-                        radius: 12
-                        color: Theme.surface
+                        height: notesBody.implicitHeight + 24
+                        radius: 16
+                        antialiasing: true
+                        color: Theme.alpha(Theme.text, 0.04)
+                        border.width: 1
+                        border.color: Theme.alpha(Theme.text, 0.06)
+
                         Column {
-                            id: notesCol
+                            id: notesBody
                             x: 14
-                            y: 11
+                            y: 12
                             width: parent.width - 28
-                            spacing: 4
-                            Lbl { text: "Notes"; font.pixelSize: 10 * Theme.fontScale; width: parent.width }
+                            spacing: 8
+                            Row {
+                                spacing: 6
+                                GlyphTile {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    glyph: "note"
+                                    box: 24
+                                    glyphSize: 12
+                                    tint: Theme.accent
+                                }
+                                SectionLabel {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "NOTES"
+                                }
+                            }
                             TextEdit {
                                 width: parent.width
                                 text: card.detail ? card.detail.notes : ""
@@ -2432,7 +3474,7 @@ Rectangle {
                         }
                     }
 
-                    Item { width: 1; height: 56 }
+                    Item { width: 1; height: 8 }
                 }
             }
 
@@ -2539,26 +3581,37 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     onClicked: card.back()
                 }
-                Text {
+                Column {
                     x: 42
                     anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width - 42 - 96
-                    text: card.editOrig === "" ? "New password" : "Edit entry"
-                    color: Theme.text
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    font.family: Theme.font
-                    font.pixelSize: 15 * Theme.fontScale
-                    font.weight: Font.DemiBold
+                    width: parent.width - 42 - 42
+                    spacing: 0
+                    Text {
+                        width: parent.width
+                        text: card.editOrig === "" ? "New password" : "Edit entry"
+                        color: Theme.text
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        font.family: Theme.font
+                        font.pixelSize: 15 * Theme.fontScale
+                        font.weight: Font.DemiBold
+                    }
+                    Lbl {
+                        width: parent.width
+                        text: card.editOrig === ""
+                            ? "Create a new entry"
+                            : (card.folderOf(card.editOrig) !== ""
+                                ? "In " + card.folderOf(card.editOrig) : "Update this entry")
+                        font.pixelSize: 9.5 * Theme.fontScale
+                    }
                 }
-                Button {
+                IconButton {
                     anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-                    implicitHeight: 32
-                    kind: "primary"
-                    icon: PassData.busy === "Saving" ? "spinner" : "check"
-                    label: PassData.busy === "Saving" ? "Saving" : "Save"
-                    enabled: card.canSave && PassData.busy === ""
-                    onClicked: card.submit()
+                    size: 32
+                    iconSize: 15
+                    icon: "lock"
+                    tonal: true
+                    onClicked: PassData.lock()
                 }
             }
 
@@ -2566,8 +3619,8 @@ Rectangle {
                 x: 14
                 y: 62
                 width: parent.width - 28
-                height: parent.height - 62 - 12
-                contentHeight: editColumn.height + 8
+                height: parent.height - 62 - 64
+                contentHeight: editColumn.height + 12
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 flickableDirection: Flickable.VerticalFlick
@@ -2575,161 +3628,311 @@ Rectangle {
                 Column {
                     id: editColumn
                     width: parent.width
-                    spacing: 6
+                    spacing: 10
 
-                    Field {
-                        id: nameField
-                        label: card.editOrig === "" ? "Name" : "Name or folder/name"
-                        hint: "mail/work, or just a name"
-                        nextItem: userField.inputItem
-                        onAccepted: userField.inputItem.forceActiveFocus()
-                    }
-                    Lbl {
+                    // Entry basics: name and username.
+                    Column {
                         width: parent.width
-                        visible: nameField.text.indexOf("/") >= 0
-                        text: {
-                            const raw = nameField.text.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "")
-                            const i = raw.lastIndexOf("/")
-                            if (i < 0)
-                                return ""
-                            const dir = raw.slice(0, i)
-                            const base = raw.slice(i + 1)
-                            return base === ""
-                                ? "Folder: " + dir + "  ·  add a name after /"
-                                : "Folder: " + dir + "  ·  Name: " + base
-                        }
-                        font.pixelSize: 10 * Theme.fontScale
-                    }
-                    Field {
-                        id: userField
-                        label: "Username"
-                        hint: "optional"
-                        nextItem: passField.inputItem
-                        onAccepted: passField.inputItem.forceActiveFocus()
-                    }
-                    Field {
-                        id: passField
-                        label: "Password"
-                        hint: "type one, or press the dice"
-                        secret: true
-                        generator: true
-                        nextItem: urlField.inputItem
-                        onAccepted: urlField.inputItem.forceActiveFocus()
-                    }
-                    Field {
-                        id: urlField
-                        label: "Website"
-                        hint: "optional"
-                        nextItem: otpField.inputItem
-                        onAccepted: otpField.inputItem.forceActiveFocus()
-                    }
-                    Field {
-                        id: otpField
-                        label: "One-time link"
-                        hint: "otpauth://totp/\u2026  (optional)"
-                        secret: true
-                        nextItem: notesEdit
-                        onAccepted: card.submit()
-                    }
-
-                    Item {
-                        width: parent.width
-                        height: 18 + notesBox.height
-                        Lbl {
-                            text: "Notes"
-                            font.pixelSize: 10 * Theme.fontScale
-                            width: parent.width
+                        spacing: 6
+                        SectionLabel {
+                            x: 2
+                            text: "ENTRY"
                         }
                         Rectangle {
-                            id: notesBox
-                            y: 18
                             width: parent.width
-                            height: Math.max(84, notesEdit.contentHeight + 24)
-                            radius: 10
-                            color: Theme.surface
+                            height: detailsCol.implicitHeight + 20
+                            radius: 16
+                            antialiasing: true
+                            color: Theme.alpha(Theme.text, 0.04)
                             border.width: 1
-                            border.color: notesEdit.activeFocus ? Theme.alpha(Theme.accent, 0.7) : "transparent"
-                            Behavior on border.color { ColorAnimation { duration: 160 } }
-                            TextEdit {
-                                id: notesEdit
-                                x: 12
-                                y: 12
-                                width: parent.width - 24
-                                wrapMode: TextEdit.Wrap
-                                color: Theme.text
-                                selectionColor: Theme.alpha(Theme.accent, 0.5)
-                                selectedTextColor: "#FFFFFF"
-                                font.family: Theme.font
-                                font.pixelSize: 12 * Theme.fontScale
-                                textFormat: TextEdit.PlainText
-                                selectByMouse: true
-                                onActiveFocusChanged: card.focusCount = Math.max(0, card.focusCount + (activeFocus ? 1 : -1))
-                                Component.onDestruction: if (activeFocus) card.focusCount = Math.max(0, card.focusCount - 1)
-                                KeyNavigation.priority: KeyNavigation.BeforeItem
-                                KeyNavigation.tab: nameField.inputItem
-                            }
-                            Lbl {
-                                x: 12
-                                y: 12
-                                visible: notesEdit.text === "" && !notesEdit.activeFocus
-                                text: "optional"
-                                opacity: 0.7
+                            border.color: Theme.alpha(Theme.text, 0.06)
+
+                            Column {
+                                id: detailsCol
+                                x: 10
+                                y: 10
+                                width: parent.width - 20
+                                spacing: 2
+
+                                Field {
+                                    id: nameField
+                                    glyph: "tag"
+                                    label: card.editOrig === "" ? "Name" : "Name or folder/name"
+                                    hint: "mail/work, or just a name"
+                                    nextItem: userField.inputItem
+                                    onAccepted: userField.inputItem.forceActiveFocus()
+                                }
+                                Lbl {
+                                    x: 2
+                                    width: parent.width - 4
+                                    visible: nameField.text.indexOf("/") >= 0
+                                    text: {
+                                        const raw = nameField.text.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "")
+                                        const i = raw.lastIndexOf("/")
+                                        if (i < 0)
+                                            return ""
+                                        const dir = raw.slice(0, i)
+                                        const base = raw.slice(i + 1)
+                                        return base === ""
+                                            ? "Folder: " + dir + "  \u00B7  add a name after /"
+                                            : "Folder: " + dir + "  \u00B7  Name: " + base
+                                    }
+                                    font.pixelSize: 10 * Theme.fontScale
+                                }
+                                Field {
+                                    id: userField
+                                    glyph: "user"
+                                    label: "Username"
+                                    hint: "optional"
+                                    nextItem: passField.inputItem
+                                    onAccepted: passField.inputItem.forceActiveFocus()
+                                }
                             }
                         }
                     }
 
-                    Item { width: 1; height: 8; visible: card.editOrig !== "" }
+                    // Security: password and one-time link on their own rows.
+                    Column {
+                        width: parent.width
+                        spacing: 6
+                        SectionLabel {
+                            x: 2
+                            text: "SECURITY"
+                        }
+                        Rectangle {
+                            width: parent.width
+                            height: securityCol.implicitHeight + 20
+                            radius: 16
+                            antialiasing: true
+                            color: Theme.alpha(Theme.text, 0.04)
+                            border.width: 1
+                            border.color: Theme.alpha(Theme.text, 0.06)
+
+                            Column {
+                                id: securityCol
+                                x: 10
+                                y: 10
+                                width: parent.width - 20
+                                spacing: 2
+
+                                Field {
+                                    id: passField
+                                    glyph: "key"
+                                    label: "Password"
+                                    hint: "type or roll"
+                                    secret: true
+                                    generator: true
+                                    nextItem: otpField.inputItem
+                                    onAccepted: otpField.inputItem.forceActiveFocus()
+                                }
+                                Field {
+                                    id: otpField
+                                    glyph: "timer"
+                                    label: "One-time link"
+                                    hint: "otpauth://\u2026"
+                                    secret: true
+                                    nextItem: urlField.inputItem
+                                    onAccepted: urlField.inputItem.forceActiveFocus()
+                                }
+                                Lbl {
+                                    x: 2
+                                    width: parent.width - 4
+                                    visible: card.editExtraOtps.length > 0
+                                    text: card.editExtraOtps.length + " more one-time "
+                                        + (card.editExtraOtps.length === 1 ? "link is" : "links are")
+                                        + " kept unchanged"
+                                    font.pixelSize: 9.5 * Theme.fontScale
+                                }
+                            }
+                        }
+                    }
+
+                    // Website and notes.
+                    Column {
+                        width: parent.width
+                        spacing: 6
+                        SectionLabel {
+                            x: 2
+                            text: "WEB & NOTES"
+                        }
+                        Rectangle {
+                            width: parent.width
+                            height: webCol.implicitHeight + 20
+                            radius: 16
+                            antialiasing: true
+                            color: Theme.alpha(Theme.text, 0.04)
+                            border.width: 1
+                            border.color: Theme.alpha(Theme.text, 0.06)
+
+                            Column {
+                                id: webCol
+                                x: 10
+                                y: 10
+                                width: parent.width - 20
+                                spacing: 2
+
+                                Field {
+                                    id: urlField
+                                    glyph: "link"
+                                    label: "Website"
+                                    hint: "optional"
+                                    nextItem: notesEdit
+                                    onAccepted: notesEdit.forceActiveFocus()
+                                }
+
+                                Item {
+                                    width: parent.width
+                                    height: 20 + notesBox.height
+                                    Lbl {
+                                        text: "Notes"
+                                        font.pixelSize: 10.5 * Theme.fontScale
+                                        font.weight: Font.Medium
+                                        width: parent.width
+                                    }
+                                    Rectangle {
+                                        id: notesBox
+                                        y: 20
+                                        width: parent.width
+                                        height: Math.max(96, notesEdit.contentHeight + 28)
+                                        radius: 11
+                                        antialiasing: true
+                                        color: notesEdit.activeFocus
+                                            ? Theme.alpha(Theme.text, 0.075)
+                                            : notesHover.hovered ? Theme.alpha(Theme.text, 0.065)
+                                            : Theme.surface
+                                        border.width: 1
+                                        border.color: notesEdit.activeFocus
+                                            ? Theme.alpha(Theme.accent, 0.68)
+                                            : Theme.alpha(Theme.text, 0.045)
+                                        Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                                        Behavior on border.color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
+
+                                        HoverHandler { id: notesHover }
+
+                                        Icon {
+                                            x: 12
+                                            y: 14
+                                            name: "note"
+                                            size: 14
+                                            color: notesEdit.activeFocus ? Theme.accent : Theme.textMuted
+                                            Behavior on color { ColorAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                                        }
+                                        TextEdit {
+                                            id: notesEdit
+                                            x: 36
+                                            y: 12
+                                            width: parent.width - 36 - 12
+                                            wrapMode: TextEdit.Wrap
+                                            color: Theme.text
+                                            selectionColor: Theme.alpha(Theme.accent, 0.5)
+                                            selectedTextColor: "#FFFFFF"
+                                            font.family: Theme.font
+                                            font.pixelSize: 12 * Theme.fontScale
+                                            textFormat: TextEdit.PlainText
+                                            selectByMouse: true
+                                            onTextChanged: if (activeFocus) recentInput.restart()
+                                            onActiveFocusChanged: card.focusCount = Math.max(0, card.focusCount + (activeFocus ? 1 : -1))
+                                            Component.onDestruction: if (activeFocus) card.focusCount = Math.max(0, card.focusCount - 1)
+                                            KeyNavigation.priority: KeyNavigation.BeforeItem
+                                            KeyNavigation.tab: nameField.inputItem
+                                        }
+                                        Lbl {
+                                            x: 36
+                                            y: 12
+                                            width: parent.width - 36 - 12
+                                            visible: notesEdit.text === "" && !notesEdit.activeFocus
+                                            text: "Optional notes, recovery codes, hints\u2026"
+                                            opacity: 0.62
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Destructive zone stays out of the way until opened.
                     Rectangle {
                         visible: card.editOrig !== ""
                         width: parent.width
-                        height: editConfirmDelete ? 78 : 42
-                        radius: 11
-                        color: Theme.alpha(Theme.critical, 0.07)
+                        height: removeCol.implicitHeight + 20
+                        radius: 16
+                        antialiasing: true
+                        color: Theme.alpha(Theme.critical, 0.055)
                         border.width: 1
-                        border.color: Theme.alpha(Theme.critical, 0.24)
-                        Behavior on height { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                        border.color: Theme.alpha(Theme.critical, card.editConfirmDelete ? 0.36 : 0.17)
+                        Behavior on border.color { ColorAnimation { duration: 160 } }
 
                         Column {
-                            anchors.fill: parent
-                            anchors.margins: 8
-                            spacing: 6
+                            id: removeCol
+                            x: 10
+                            y: 10
+                            width: parent.width - 20
+                            spacing: 8
 
-                            Item {
+                            Row {
                                 width: parent.width
-                                height: 26
+                                height: 32
+                                spacing: 8
 
-                                Text {
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: 0
-                                    anchors.right: removeEntryToggle.left
-                                    anchors.rightMargin: 8
+                                GlyphTile {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: "Remove entry"
-                                    color: Theme.text
-                                    elide: Text.ElideRight
-                                    textFormat: Text.PlainText
-                                    font.family: Theme.font
-                                    font.pixelSize: 11 * Theme.fontScale
-                                    font.weight: Font.Medium
+                                    glyph: "trash"
+                                    box: 30
+                                    glyphSize: 14
+                                    tint: Theme.critical
+                                }
+                                Column {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Math.max(20, parent.width - 30 - 8 - removeToggle.width - 8)
+                                    spacing: 1
+                                    Text {
+                                        width: parent.width
+                                        text: "Remove entry"
+                                        color: Theme.text
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.font
+                                        font.pixelSize: 11.5 * Theme.fontScale
+                                        font.weight: Font.Medium
+                                    }
+                                    Lbl {
+                                        width: parent.width
+                                        text: card.editConfirmDelete
+                                            ? "Confirm below to delete it"
+                                            : "Delete this entry from the store"
+                                        font.pixelSize: 9.5 * Theme.fontScale
+                                    }
                                 }
                                 Rectangle {
-                                    id: removeEntryToggle
-                                    anchors.right: parent.right
+                                    id: removeToggle
                                     anchors.verticalCenter: parent.verticalCenter
-                                    width: removeEntryLabel.implicitWidth + 20
-                                    height: 26
-                                    radius: 8
-                                    color: Theme.alpha(Theme.critical, 0.16)
+                                    width: removeToggleText.implicitWidth + 22
+                                    height: 28
+                                    radius: 9
+                                    antialiasing: true
+                                    color: removeToggleMouse.containsMouse
+                                        ? Theme.alpha(Theme.critical, 0.24)
+                                        : Theme.alpha(Theme.critical, 0.14)
+                                    border.width: 1
+                                    border.color: Theme.alpha(Theme.critical, 0.28)
+                                    scale: removeToggleMouse.pressed ? 0.96 : 1
+                                    Behavior on color { ColorAnimation { duration: 120 } }
+                                    Behavior on scale { NumberAnimation { duration: 90 } }
+
                                     Text {
-                                        id: removeEntryLabel
+                                        id: removeToggleText
                                         anchors.centerIn: parent
                                         text: card.editConfirmDelete ? "Cancel" : "Remove"
                                         color: Theme.tint(2, 0.2)
+                                        textFormat: Text.PlainText
                                         font.family: Theme.font
-                                        font.pixelSize: 10 * Theme.fontScale
+                                        font.pixelSize: 10.5 * Theme.fontScale
+                                        font.weight: Font.DemiBold
                                     }
                                     MouseArea {
+                                        id: removeToggleMouse
                                         anchors.fill: parent
+                                        hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: card.editConfirmDelete = !card.editConfirmDelete
                                     }
@@ -2737,12 +3940,17 @@ Rectangle {
                             }
 
                             Item {
-                                visible: card.editConfirmDelete
                                 width: parent.width
-                                height: 30
+                                height: card.editConfirmDelete ? 32 : 0
+                                clip: true
+                                visible: height > 0.5
+                                Behavior on height {
+                                    NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+                                }
+
                                 Text {
                                     anchors.left: parent.left
-                                    anchors.right: confirmRemoveButton.left
+                                    anchors.right: confirmRemove.left
                                     anchors.rightMargin: 8
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: "Permanently delete this entry?"
@@ -2752,18 +3960,97 @@ Rectangle {
                                     font.family: Theme.font
                                     font.pixelSize: 10 * Theme.fontScale
                                 }
-                                Button {
-                                    id: confirmRemoveButton
-                                    anchors.right: parent.right
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    kind: "plain"
-                                    label: PassData.busy === "Removing" ? "Removing…" : "Confirm remove"
-                                    implicitHeight: 28
-                                    enabled: PassData.busy === ""
-                                    onClicked: PassData.remove(card.editOrig)
+                                Rectangle {
+                                    id: confirmRemove
+                                    anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                                    width: confirmRemoveText.implicitWidth + 24
+                                    height: 28
+                                    radius: 9
+                                    antialiasing: true
+                                    color: confirmRemoveMouse.containsMouse ? "#FF5E54" : Theme.critical
+                                    opacity: PassData.busy === "" ? 1 : 0.5
+                                    scale: confirmRemoveMouse.pressed ? 0.96 : 1
+                                    Behavior on color { ColorAnimation { duration: 120 } }
+                                    Behavior on scale { NumberAnimation { duration: 90 } }
+
+                                    Text {
+                                        id: confirmRemoveText
+                                        anchors.centerIn: parent
+                                        text: PassData.busy === "Removing" ? "Removing\u2026" : "Delete entry"
+                                        color: "#FFFFFF"
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.font
+                                        font.pixelSize: 10.5 * Theme.fontScale
+                                        font.weight: Font.DemiBold
+                                    }
+                                    MouseArea {
+                                        id: confirmRemoveMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        enabled: PassData.busy === ""
+                                        onClicked: PassData.remove(card.editOrig)
+                                    }
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // Soft fade into the sticky action bar so scrolled content
+            // dissolves instead of ending on a hard clip.
+            Rectangle {
+                x: 14
+                y: parent.height - 84
+                width: parent.width - 28
+                height: 24
+                z: 1
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: Theme.alpha(Theme.bg, 0) }
+                    GradientStop { position: 1.0; color: Theme.bg }
+                }
+            }
+
+            // Sticky action bar keeps Cancel and Save always in reach.
+            Rectangle {
+                x: 0
+                y: parent.height - 60
+                width: parent.width
+                height: 60
+                z: 2
+                color: Theme.bg
+                bottomLeftRadius: card.radius
+                bottomRightRadius: card.radius
+
+                Rectangle {
+                    anchors { top: parent.top; left: parent.left; right: parent.right
+                              leftMargin: 14; rightMargin: 14 }
+                    height: 1
+                    color: Theme.alpha(Theme.text, 0.07)
+                }
+                Row {
+                    x: 14
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - 28
+                    spacing: 8
+
+                    Button {
+                        width: (parent.width - parent.spacing) * 0.36
+                        height: 38
+                        kind: "tonal"
+                        label: "Cancel"
+                        onClicked: card.back()
+                    }
+                    Button {
+                        width: parent.width - (parent.width - parent.spacing) * 0.36 - parent.spacing
+                        height: 38
+                        kind: "primary"
+                        icon: PassData.busy === "Saving" ? "spinner" : "check"
+                        label: PassData.busy === "Saving" ? "Saving\u2026"
+                            : (card.editOrig === "" ? "Add entry" : "Save changes")
+                        enabled: card.canSave && PassData.busy === ""
+                        onClicked: card.submit()
                     }
                 }
             }
@@ -2791,7 +4078,7 @@ Rectangle {
                     x: 42
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width - 42
-                    text: "Backup & restore"
+                    text: "Settings"
                     color: Theme.text
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
@@ -2816,6 +4103,83 @@ Rectangle {
                     id: settingsColumn
                     width: parent.width
                     spacing: 10
+
+                    Rectangle {
+                        width: parent.width
+                        height: autoLockCol.implicitHeight + 24
+                        radius: 12
+                        color: Theme.surface
+                        border.width: 1
+                        border.color: Theme.alpha(Theme.text, 0.05)
+
+                        Column {
+                            id: autoLockCol
+                            x: 12
+                            y: 12
+                            width: parent.width - 24
+                            spacing: 7
+
+                            Text {
+                                width: parent.width
+                                text: "Auto-lock"
+                                color: Theme.text
+                                textFormat: Text.PlainText
+                                font.family: Theme.font
+                                font.pixelSize: 12.5 * Theme.fontScale
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                width: parent.width
+                                wrapMode: Text.Wrap
+                                text: "How long the vault stays unlocked after you close the popup. Reopening within this time does not ask for your master password again. Locking by hand or rebooting still locks it immediately."
+                                color: Theme.textMuted
+                                textFormat: Text.PlainText
+                                font.family: Theme.font
+                                font.pixelSize: 10.5 * Theme.fontScale
+                                lineHeight: 1.2
+                            }
+                            Flow {
+                                width: parent.width
+                                spacing: 6
+
+                                Repeater {
+                                    model: PassData.autoLockChoices
+
+                                    delegate: Chip {
+                                        required property var modelData
+                                        label: modelData.label
+                                        selected: PassData.autoLockMinutes === modelData.minutes
+                                        onClicked: PassData.setAutoLockMinutes(modelData.minutes)
+                                    }
+                                }
+                            }
+                            Row {
+                                spacing: 8
+                                Button {
+                                    implicitHeight: 34
+                                    kind: "tonal"
+                                    icon: "lock"
+                                    label: "Lock now"
+                                    enabled: PassData.unlocked
+                                    onClicked: {
+                                        PassData.lock()
+                                        card.go("lock")
+                                        card.syncStatusPage()
+                                    }
+                                }
+                            }
+                            Text {
+                                width: parent.width
+                                visible: !PassData.unlocked
+                                wrapMode: Text.Wrap
+                                text: "The vault is locked right now."
+                                color: Theme.textMuted
+                                textFormat: Text.PlainText
+                                font.family: Theme.font
+                                font.pixelSize: 9.5 * Theme.fontScale
+                            }
+                        }
+                    }
 
                     Rectangle {
                         width: parent.width
@@ -2844,7 +4208,7 @@ Rectangle {
                             Text {
                                 width: parent.width
                                 wrapMode: Text.Wrap
-                                text: "Saves one zip with the whole pass store and its GPG public and private keys. Keep it somewhere safe: it contains the encrypted keys and all your password entries."
+                                text: "Saves one zip with everything: the whole pass store (passwords, websites, usernames, notes, one-time codes and folders), cached website icons, and the GPG public and private keys. Keep it somewhere safe: it contains the encrypted keys and all your password entries."
                                 color: Theme.textMuted
                                 textFormat: Text.PlainText
                                 font.family: Theme.font
@@ -2924,7 +4288,7 @@ Rectangle {
                             Text {
                                 width: parent.width
                                 wrapMode: Text.Wrap
-                                text: "Replaces the current password store and imports the GPG keys from a backup zip. When the store is unlocked, what is here now is saved as a pre-restore zip first."
+                                text: "Replaces the current password store and imports its cached website icons and GPG keys from a backup zip. When the store is unlocked, what is here now is saved as a pre-restore zip first."
                                 color: Theme.textMuted
                                 textFormat: Text.PlainText
                                 font.family: Theme.font

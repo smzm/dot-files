@@ -343,6 +343,10 @@ PanelWindow {
             }
 
             // The blurred wallpaper behind the card, cut to its rounded shape.
+            // Not live: the wallpaper and blur only change when the dock
+            // slides/resizes or the wallpaper or glass setting changes. A live
+            // source repainted this full-screen blur every frame while the
+            // dock was on screen, even though it was perfectly still.
             ShaderEffectSource {
                 id: wallCrop
                 visible: false
@@ -351,7 +355,28 @@ PanelWindow {
                 sourceItem: wallBlur
                 sourceRect: Qt.rect(dock.x, root.winTop + dock.y,
                     dock.width, dock.height)
-                live: true
+                live: false
+                onSourceRectChanged: scheduleUpdate()
+                onWidthChanged: scheduleUpdate()
+                onHeightChanged: scheduleUpdate()
+
+                Connections {
+                    target: wallImage
+                    function onStatusChanged() { wallCrop.scheduleUpdate() }
+                    function onSourceChanged() { wallCrop.scheduleUpdate() }
+                }
+                Connections {
+                    target: DockData
+                    function onShowBackgroundChanged() { wallCrop.scheduleUpdate() }
+                }
+                Connections {
+                    target: GlassData
+                    function onBlurChanged() { wallCrop.scheduleUpdate() }
+                }
+                Connections {
+                    target: root
+                    function onShownChanged() { wallCrop.scheduleUpdate() }
+                }
             }
 
             Item {

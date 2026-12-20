@@ -272,13 +272,45 @@ Singleton {
         })
     }
 
-    // Edit name and description (and, for a task, its duration in minutes).
-    function updateItem(kind, id, name, desc, duration, callback) {
+    // Edit name and description (and, for a task, its duration in minutes;
+    // for a project or module, its own colour).
+    function updateItem(kind, id, name, desc, duration, color, callback) {
+        if (typeof color === "function") {
+            callback = color
+            color = ""
+        }
         actionError = ""
         const args = ["update-item", kind, id, name, desc || ""]
-        if (kind === "task" && duration > 0)
-            args.push(String(duration))
+        if (kind === "task") {
+            if (duration > 0)
+                args.push(String(duration))
+        } else if (color !== undefined && color !== null && String(color) !== "") {
+            args.push("", String(color))
+        }
         call(args, result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok)
+        })
+    }
+
+    // Grab one module or task and drop it at `index` among the children of
+    // (targetKind, targetId). The index is the combined child order the helper
+    // uses: modules first, then tasks.
+    function moveItem(kind, id, targetKind, targetId, index, callback) {
+        actionError = ""
+        call(["move-item", kind, id, targetKind, targetId, String(index)], result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok)
+        })
+    }
+
+    // Bring back the state from just before the last change (delete, edit,
+    // move, schedule, ...).
+    function undo(callback) {
+        actionError = ""
+        call(["undo"], result => {
             const ok = finishAction(result)
             if (callback)
                 callback(ok)
@@ -331,6 +363,18 @@ Singleton {
     function scheduleItem(day, kind, ref, start, dur, callback) {
         actionError = ""
         call(["schedule-item", day, kind, ref, String(Math.round(start)), String(Math.round(dur))], result => {
+            const ok = finishAction(result)
+            if (callback)
+                callback(ok ? result : { ok: false, error: actionError })
+        })
+    }
+
+    // Points one timeline block at a more specific task, module or project,
+    // keeping its day, start and duration. The callback gets the helper's
+    // result ({ ok, id, day, kind, ref, start, dur } or { ok: false, error }).
+    function retargetBlock(day, blockId, kind, ref, callback) {
+        actionError = ""
+        call(["retarget-block", day, blockId, kind, ref], result => {
             const ok = finishAction(result)
             if (callback)
                 callback(ok ? result : { ok: false, error: actionError })

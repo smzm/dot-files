@@ -19,6 +19,7 @@ import "../../common"
 //     bar:   { x, w, top, color, on } | null,
 //     lines: [ { text, x, y, w, px, color, weight, strike } ],
 //     glyph: { name, x, y, size, color } | null,
+//     drill: { rx, y, size, name } | null,
 //     bell:  { rx, y, size, on } | null,
 //     hatch: { color, inset } | null }
 // with every position in the block's own coordinates (its top-left corner).
@@ -142,6 +143,30 @@ Item {
             size: g ? g.size : 11
             strokeWidth: 2.2
             color: g ? g.color : "transparent"
+        }
+
+        Item {
+            id: drillSlot
+            readonly property var d: skin.style ? skin.style.drill : null
+            visible: d !== null && d !== undefined
+            width: d ? d.size : 0
+            height: width
+            x: d ? skin.width - d.rx - d.size : 0
+            y: d ? d.y : 0
+            Rectangle {
+                anchors.fill: parent
+                radius: width / 2
+                color: Theme.alpha(Theme.text, 0.1)
+                border.width: 1
+                border.color: Theme.alpha(Theme.text, 0.16)
+            }
+            Icon {
+                anchors.centerIn: parent
+                name: drillSlot.d && drillSlot.d.name ? drillSlot.d.name : "chevronright"
+                size: parent.width < 18 ? 10 : 12
+                strokeWidth: 2.3
+                color: Theme.alpha(Theme.text, 0.6)
+            }
         }
 
         Item {

@@ -16,7 +16,7 @@ Singleton {
     // The folder of this install's own state files. The backup never stores
     // folder paths, so a backup restores onto an install in another folder.
     readonly property string stateDir: parentOf(Quickshell.statePath("bar-layout.json"))
-    readonly property string shellDir: parentOf(Quickshell.shellPath("notes.json"))
+    readonly property string userDir: parentOf(Quickshell.statePath("user/notes.json"))
 
     // Where backups are saved. Empty means the helper's default folder.
     readonly property string customDir: BarState.backupDir
@@ -215,7 +215,7 @@ Singleton {
         }
         busy = true
         message = ""
-        const started = run(["backup", "--state-dir", stateDir, "--shell-dir", shellDir]
+        const started = run(["backup", "--state-dir", stateDir, "--shell-dir", userDir]
             .concat(dirArgs(), sectionArgs()), result => {
             busy = false
             messageOk = result.ok === true
@@ -241,7 +241,7 @@ Singleton {
         }
         busy = true
         message = ""
-        const started = run(["restore", path, "--state-dir", stateDir, "--shell-dir", shellDir]
+        const started = run(["restore", path, "--state-dir", stateDir, "--shell-dir", userDir]
             .concat(dirArgs(), sectionArgs()), result => {
             busy = false
             messageOk = result.ok === true

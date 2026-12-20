@@ -897,6 +897,17 @@ PanelWindow {
             SectionCard {
                 title: "Desktop"
                 subtitle: "Shown on the desktop itself rather than on the bar."
+                SwitchRow { label: "Scrolling window dots"; description: "One dot per window at the bottom of a scrolling-layout workspace."; checked: BarState.showScrollDots; onToggled: value => BarState.showScrollDots = value }
+                SliderRow {
+                    visible: BarState.showScrollDots
+                    label: "Window dots opacity"
+                    description: "Lower values let more of the window underneath show through."
+                    minimum: 0.2
+                    maximum: 1
+                    percent: true
+                    value: BarState.scrollDotsOpacity
+                    onChanged: value => BarState.scrollDotsOpacity = Math.round(value * 100) / 100
+                }
                 SwitchRow {
                     label: "App dock"
                     description: "Pinned apps, shown only on workspaces with no open windows. More options in the Dock tab."
@@ -1138,7 +1149,18 @@ PanelWindow {
 
             SectionCard {
                 title: "Popup interaction"
-                subtitle: "Control how long a popup stays open while moving between the bar and its card."
+                subtitle: "Control when hovering opens a popup and how long it stays open."
+                ChoiceRow {
+                    label: "Open delay"
+                    description: "How long the pointer must rest on an icon. A longer delay avoids accidental opening."
+                    options: [
+                        { label: "150 ms", value: "150" },
+                        { label: "300 ms", value: "300" },
+                        { label: "600 ms", value: "600" }
+                    ]
+                    value: String(BarState.popupOpenDelay)
+                    onSelected: value => BarState.popupOpenDelay = Number(value)
+                }
                 ChoiceRow {
                     label: "Close delay"
                     description: "A longer delay makes it easier to move the pointer between controls."

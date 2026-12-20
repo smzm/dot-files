@@ -17,7 +17,8 @@ Item {
     id: root
 
     property bool active: false
-    readonly property bool shining: active && visible
+    property bool onScreen: true
+    readonly property bool shining: active && visible && onScreen
 
     clip: true
     opacity: active ? 1 : 0

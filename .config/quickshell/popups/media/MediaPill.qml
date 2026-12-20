@@ -23,6 +23,8 @@ Rectangle {
     signal rightClicked()
     // Set by the bar so the overlay on the same screen can find this pill.
     property string screenName: ""
+    // How far the bar has moved this pill from its layout position.
+    property real shiftX: 0
     property bool fullscreenActive: false
     // Controlled by the bar's media setting. Kept separate from `visible`
     // so the fullscreen visibility rules below remain effective at call sites.

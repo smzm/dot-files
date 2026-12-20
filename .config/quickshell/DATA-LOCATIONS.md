@@ -1,5 +1,7 @@
 # Quickshell data and cleanup
 
+The config folder holds source code only. The bar writes nothing into it.
+
 Quickshell's disposable cache and scratch files are kept under one directory:
 
 ```text
@@ -21,8 +23,10 @@ not include these files. It contains or may contain:
 Password Manager favicons are stored as ordinary local files in `pass-icons/`.
 Successful icons are reused from disk after reopening the popup or restarting
 Quickshell. Services without a usable icon get a 12-hour negative-cache marker,
-so the same missing icon is not requested again on every open. These files are
-not included in Password Manager backups or the bar's backup/restore archive.
+so the same missing icon is not requested again on every open. Removing a
+password entry also removes its icon from the cache when no other entry uses
+that site. Password Manager backup zips carry the cached icons of current
+entries; the bar's own backup/restore archive does not scan the cache folder.
 
 ## Clear disposable data
 
@@ -49,12 +53,15 @@ as part of cache cleanup:
   `$XDG_STATE_HOME/quickshell-monitor/`.
 - Scheduler data under the Scheduler data directory (normally
   `~/.config/Scheduler/data/`).
-- Notepad and city preferences in `notes.json` and `cities.json` beside
-  `shell.qml`. These two local files are ignored by `.gitignore` so they are
-  not accidentally committed; they remain available to the running config
-  and the bar's backup/restore feature. If either file was already tracked by
-  Git before this ignore rule was added, untrack it once without deleting your
-  local copy with `git rm --cached --ignore-unmatch notes.json cities.json`.
+- Notepad and city preferences: `notes.json` and `cities.json` in `user/`
+  under the shell's state folder. Older copies beside `shell.qml` are moved
+  there the first time the bar starts.
+- The podcast and transcript folders (`save-folders.json` in the state folder)
+  and everything saved in them. By default: downloads in the Downloads folder,
+  offline episodes in `$XDG_DATA_HOME/quickshell/podcasts/`, generated
+  transcripts in the cache. In a chosen folder, offline episodes are in
+  `.offline/` and generated transcripts in `.transcripts/`. An offline episode
+  keeps a copy of its transcript (`.jsonl`) beside the audio.
 - Password entries and keys in the user's configured `pass` store/GPG home.
 - Downloads and resumable partial downloads in the user-selected media folder.
 - User-created backup archives (normally `~/Documents/Quickshell-Backups/`).

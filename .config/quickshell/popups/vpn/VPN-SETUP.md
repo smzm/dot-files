@@ -266,7 +266,7 @@ in a terminal.
   because address databases often disagree about VPN servers. The answer is
   dropped when the tunnel is lost or remade and asked again every ten minutes.
 - Settings are saved in `~/.local/state/quickshell/vpn.json`.
-- **Start on boot** on the Shield page connects the last server that connected successfully when your Quickshell desktop session starts. It waits for the internet first: nothing is tried until NetworkManager reports a connected state and a non-tunnel default route exists, and that wait is never counted as a failed attempt. The attempt starts within about a second of the link coming up. It makes a bounded set of startup attempts even when Auto-reconnect is off; disabling Start on boot prevents the next session from starting a tunnel.
+- **Start on boot** on the Shield page connects the server you selected last (even if that attempt did not succeed) when your Quickshell desktop session first starts after a boot. It waits for the internet first: nothing is tried until NetworkManager reports a connected state and a non-tunnel default route exists, and that wait is never counted as a failed attempt. The attempt starts within about a second of the link coming up. It keeps retrying (at most every 32 s) until connected or you press Cancel, even when Auto-reconnect is off; only a missing or refused login stops it after five tries. Disabling Start on boot prevents the next session from starting a tunnel.
 - **Internet first, VPN second (boot).** At boot the VPN waits for a real connection: NetworkManager
   fully connected, a non-tunnel default route, and a TCP check to a public address (1.1.1.1, 9.9.9.9
   or Cloudflare IPv6). Until the tunnel is up, the Auto kill switch does not block anything, so Wi-Fi,

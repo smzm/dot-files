@@ -256,14 +256,10 @@ Singleton {
         if (name === "" || (isPath(name) && !needsResolve(name)) || asked[name])
             return
         if (!isPath(name) && Quickshell.iconPath(name, true) !== "") {
-            if (!asked["theme:" + name]) {
-                asked["theme:" + name] = true
-                console.warn("[dock-icon] theme has '" + name + "' -> " + Quickshell.iconPath(name, true))
-            }
+            asked["theme:" + name] = true
             return
         }
         asked[name] = true
-        console.warn("[dock-icon] asking resolver for '" + name + "' (entry " + entry.id + ")")
         const command = entry.command && entry.command.length > 0 ? entry.command[0] : ""
         iconQueue = iconQueue.concat([[name, command]])
         runNextIcon()
@@ -286,7 +282,6 @@ Singleton {
         } catch (e) {
             return
         }
-        console.warn("[dock-icon] resolver answered: " + text.trim())
         if (!data || !data.icon || !data.path)
             return
         const next = Object.assign({}, foundIcons)

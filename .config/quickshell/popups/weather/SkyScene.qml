@@ -73,14 +73,14 @@ Item {
         property color bg: Theme.bg
     }
 
-    // 25 fps is plenty for slow clouds. A frame-driven animation repainted
+    // 15 fps is plenty for slow clouds. A frame-driven animation repainted
     // the whole card at monitor refresh rate (120 Hz here) for no visible
     // benefit.
     Timer {
-        interval: 40
+        interval: 66
         repeat: true
         running: sky.active
-        onTriggered: fx.time = (fx.time + 0.04) % 3600
+        onTriggered: fx.time = (fx.time + 0.066) % 3600
     }
 
     // Click the sky to preview every kind of weather.

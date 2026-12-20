@@ -31,13 +31,157 @@ Singleton {
     property string articlePostId: ""
     property string articleError: ""
     property bool articleLoading: false
-    property var article: ({ title: "", url: "", content: "" })
+    // `engine` is "lightpanda" or "direct"; `note` says why Lightpanda was skipped.
+    property var article: emptyArticle()
     property string pendingArticleId: ""
     property string articleRequestId: ""
+    // A tweet video can move to a full-screen surface on its monitor while
+    // the same player keeps running.
+    property bool videoFullscreen: false
+    property string videoFullscreenScreen: ""
+    property var videoController: null
+    property var videoSurface: null
 
     property var queue: []
+
+    // YouTube player: the last answers of scripts/yt-stream.py.
+    readonly property string streamScript: script.replace("rss-ctl.py", "yt-stream.py")
+    property var stream: null
+    property var subtitleData: null
+    property string streamWanted: ""
+    property string subtitleWanted: ""
+    // Subtitle text size in percent, and its place as a percentage of the free
+    // space across and down the picture.
+    readonly property int subtitleSize: settings.subtitleSize !== undefined ? settings.subtitleSize : 100
+    readonly property int subtitleX: settings.subtitleX !== undefined ? settings.subtitleX : 50
+    readonly property int subtitleY: settings.subtitleY !== undefined ? settings.subtitleY : 100
+    readonly property int videoHeight: settings.videoHeight !== undefined ? settings.videoHeight : 720
     readonly property string script: Quickshell.shellPath("popups/feeds/scripts/rss-ctl.py")
     readonly property alias articleProcess: articleProc
+
+    // Podcast transcription, streamed by scripts/podcast-asr.py while the
+    // episode's audio plays. Segments are shown as they arrive; finished
+    // transcripts are cached by the script and replayed on the next open.
+    readonly property string asrScript: script.replace("rss-ctl.py", "podcast-asr.py")
+    property var transcript: []
+    property bool transcriptLoading: false
+    property string transcriptError: ""
+    property string transcriptStatus: ""
+    property string transcriptLang: ""
+    property real transcriptLangP: 0
+    property string transcriptPostId: ""
+    property bool transcriptDone: false
+    property bool transcriptCached: false
+    property string transcriptStderr: ""
+    property var transcriptTarget: null
+    property bool transcriptRestart: false
+    property bool transcriptExiting: false
+    readonly property alias transcriptProcess: transcriptProc
+
+    // Saving the podcast audio or its finished transcript.
+    readonly property string downloadScript: script.replace("rss-ctl.py", "podcast-download.py")
+    property bool downloadBusy: false
+    property string downloadKind: ""
+    property string downloadMessage: ""
+    property string downloadPath: ""
+    property string downloadStderr: ""
+    readonly property alias downloadProcess: downloadProc
+
+    // Chosen save folders ("" is the default) and the folder picker's listing.
+    property var saveFolders: ({ podcasts: "", transcripts: "" })
+    property var folderListing: ({ path: "", folders: [], exists: true })
+    property string folderError: ""
+    readonly property bool folderBusy: folderProc.running
+    signal folderChanged()
+
+    function folderCommand(args) {
+        if (folderProc.running)
+            return false
+        folderError = ""
+        folderProc.command = ["python3", downloadScript].concat(args)
+        folderProc.running = true
+        return true
+    }
+    function loadFolders() { folderCommand(["folders"]) }
+    function browseFolder(path) { folderCommand(["browse", "--path=" + path]) }
+    // Files in use must not move underneath a download or a transcription.
+    function setFolder(what, path) {
+        if (downloadBusy || transcriptLoading) {
+            folderError = "Wait for the download or transcript to finish"
+            return
+        }
+        folderCommand(["set-folder", "--what", what, "--path=" + path])
+    }
+    function handleFolderLine(line) {
+        const data = parseAnswer(line)
+        if (!data || typeof data !== "object")
+            return
+        if (data.type === "browse") {
+            folderListing = data
+        } else if (data.type === "folders") {
+            saveFolders = { podcasts: data.podcasts || "", transcripts: data.transcripts || "" }
+            if (data.changed) {
+                if (article.audio)
+                    findOffline()
+                folderChanged()
+            }
+        } else if (data.type === "error") {
+            folderError = String(data.message || "Could not use that folder")
+        }
+    }
+
+    // Offline copy of the open episode ("" when not saved).
+    property string offlinePath: ""
+    // Still looking for it, so play should wait rather than stream.
+    property bool offlineChecking: false
+    // The player and screen feeding the transcript window on the bar.
+    property var pinPlayer: null
+    // The one podcast player that is making sound, across all screens.
+    property var activePlayer: null
+    // Every player in the reader, on all screens, for the global pause key.
+    // Each has mediaActive, mediaPause() and mediaResume().
+    property var players: []
+    function addPlayer(p) { players = players.concat([p]) }
+    function removePlayer(p) { players = players.filter(other => other !== p) }
+    property string pinScreen: ""
+
+    // Opening the transcript window starts the subtitles by itself. This does
+    // nothing if they are already there or being made.
+    onPinPlayerChanged: if (pinPlayer) requestTranscript()
+
+    function findOffline() {
+        offlineChecking = true
+        offlineProc.running = false
+        Qt.callLater(() => {
+            if (!root.article.audio)
+                return
+            offlineProc.command = ["python3", root.downloadScript, "find", "--url", root.article.audio]
+            offlineProc.running = true
+        })
+    }
+
+    function toggleOffline() {
+        if (downloadBusy || !article.audio)
+            return
+        startDownload("offline", [offlinePath !== "" ? "remove" : "save",
+            "--url", article.audio, "--type", article.audioType || ""])
+    }
+
+    Process {
+        id: folderProc
+
+        stdout: SplitParser {
+            onRead: line => root.handleFolderLine(line)
+        }
+    }
+
+    Process {
+        id: offlineProc
+
+        stdout: SplitParser {
+            onRead: line => root.handleDownloadLine(line)
+        }
+    }
 
     // What the list shows: "" every feed, "none" feeds without a group, or a
     // group id.
@@ -49,10 +193,18 @@ Singleton {
     // ---- settings, with defaults for before the first answer ----
     readonly property bool unreadOnly: settings.unreadOnly === true
     readonly property int autoReadHours: settings.autoReadHours !== undefined ? settings.autoReadHours : 0
+    // Refresh on the timer and when the reader opens. Manual refresh still works.
+    readonly property bool autoRefresh: settings.autoRefresh !== false
     readonly property int refreshMinutes: settings.refreshMinutes !== undefined ? settings.refreshMinutes : 30
     readonly property bool iconFollowsText: settings.iconFollowsText !== false
     // Posts scrolled past in the list are marked read.
     readonly property bool markOnScroll: settings.markOnScroll === true
+    // Render articles with Lightpanda (when it is installed).
+    readonly property bool useLightpanda: settings.useLightpanda !== false
+    // Reader text size step (0 to 4) and whether the lead image is shown.
+    readonly property int readerSize: settings.readerSize !== undefined
+        ? Math.max(0, Math.min(4, settings.readerSize)) : 2
+    readonly property bool readerImages: settings.readerImages !== false
 
     // ---- derived ----
     readonly property var feedMap: {
@@ -158,12 +310,49 @@ Singleton {
         enqueue(["read-all", target])
     }
 
+    function emptyArticle(title, url) {
+        return {
+            title: title || "", url: url || "", videoId: "", content: "", engine: "", note: "",
+            blocks: [], image: "", media: [], author: "", site: "", minutes: 0,
+            audio: "", audioType: "", duration: 0
+        }
+    }
+
+    function enterTweetVideoFullscreen(controller, screenName) {
+        if (!controller)
+            return
+        videoController = controller
+        videoFullscreenScreen = String(screenName || "")
+        videoFullscreen = true
+    }
+
+    function exitTweetVideoFullscreen() {
+        videoFullscreen = false
+        videoFullscreenScreen = ""
+        videoSurface = null
+    }
+
+    function clearTweetVideo() {
+        exitTweetVideoFullscreen()
+        videoController = null
+    }
+
     function open(post) {
+        pinPlayer = null
+        offlinePath = ""
+        offlineChecking = false
+        clearTweetVideo()
+        stopTranscript()
+        resetTranscript()
+        if (!downloadBusy) {
+            downloadMessage = ""
+            downloadPath = ""
+        }
         articlePostId = post.id
         articleError = ""
         articleLoading = true
-        article = ({ title: post.title || "Article", url: post.link || "", content: "" })
-        if (!post.link) {
+        article = emptyArticle(post.title || "Article", post.link || "")
+        if (!post.link && !post.audio) {
             pendingArticleId = ""
             articleLoading = false
             articleError = "This post has no readable web address"
@@ -203,15 +392,270 @@ Singleton {
         article = {
             title: data.title || article.title,
             url: data.url || article.url,
-            content: data.content || ""
+            videoId: data.videoId || "",
+            content: data.content || "",
+            engine: data.engine || "",
+            note: data.note || "",
+            blocks: Array.isArray(data.blocks) && data.blocks.length > 0
+                ? data.blocks : Feeds.paragraphs(data.content),
+            image: data.image || "",
+            media: Array.isArray(data.media) ? data.media : [],
+            author: data.author || "",
+            site: data.site || "",
+            minutes: data.minutes || 0,
+            audio: data.audio || "",
+            audioType: data.audioType || "",
+            duration: Number(data.duration || 0)
+        }
+        if (article.engine === "podcast" && article.audio !== "") {
+            findOffline()
+            resetTranscript()
+            transcriptPostId = data.id
+            transcriptTarget = {
+                postId: data.id, url: article.audio, title: article.title || ""
+            }
+        }
+    }
+
+    // ---- podcast transcripts ----
+
+    function resetTranscript() {
+        transcript = []
+        transcriptLoading = false
+        transcriptError = ""
+        transcriptStatus = ""
+        transcriptLang = ""
+        transcriptLangP = 0
+        transcriptPostId = ""
+        transcriptDone = false
+        transcriptCached = false
+        transcriptStderr = ""
+    }
+
+    function stopTranscript() {
+        transcriptTarget = null
+        transcriptRestart = false
+        if (transcriptProc.running) {
+            transcriptExiting = true
+            transcriptProc.running = false
+        }
+        transcriptLoading = false
+        transcriptStatus = ""
+    }
+
+    // The reader only starts transcribing when the person asks for it.
+    function requestTranscript() {
+        const target = transcriptTarget
+        if (!target || !target.url || transcriptLoading || transcriptDone)
+            return
+        resetTranscript()
+        transcriptPostId = target.postId
+        transcriptLoading = true
+        transcriptStatus = "Preparing the transcript\u2026"
+        if (transcriptProc.running || transcriptExiting) {
+            transcriptRestart = true
+            if (transcriptProc.running) {
+                transcriptExiting = true
+                transcriptProc.running = false
+            }
+        } else {
+            launchTranscript()
+        }
+    }
+
+    function launchTranscript() {
+        const target = transcriptTarget
+        if (!target)
+            return
+        const args = ["python3", asrScript]
+        if (target.title !== "")
+            args.push("--title", target.title)
+        if (offlinePath !== "")
+            args.push("--file", offlinePath)
+        args.push(target.url)
+        transcriptProc.command = args
+        transcriptProc.running = true
+    }
+
+    function handleTranscriptStderr(line) {
+        const text = String(line || "").trim()
+        if (text !== "")
+            transcriptStderr = text
+    }
+
+    function handleTranscriptLine(line) {
+        if (!transcriptLoading || transcriptExiting || transcriptRestart)
+            return
+        const data = parseAnswer(line)
+        if (!data || typeof data !== "object")
+            return
+        if (data.type === "status") {
+            transcriptStatus = String(data.message || "")
+        } else if (data.type === "lang") {
+            transcriptLang = String(data.lang || "")
+            transcriptLangP = Number(data.p || 0)
+        } else if (data.type === "segment") {
+            const segment = {
+                start: Math.max(0, Number(data.start || 0)),
+                end: Math.max(0, Number(data.end || 0)),
+                text: String(data.text || ""),
+                words: Array.isArray(data.words) ? data.words : []
+            }
+            if (segment.text !== "")
+                transcript = transcript.concat([segment])
+        } else if (data.type === "done") {
+            transcriptDone = true
+            transcriptCached = data.cached === true
+            transcriptLoading = false
+            transcriptStatus = ""
+        } else if (data.type === "error") {
+            transcriptError = String(data.message || "Transcription failed")
+            transcriptLoading = false
+            transcriptStatus = ""
+        }
+    }
+
+    function handleTranscriptExit(code) {
+        transcriptExiting = false
+        if (transcriptRestart) {
+            transcriptRestart = false
+            if (transcriptTarget)
+                launchTranscript()
+            return
+        }
+        if (transcriptLoading) {
+            transcriptLoading = false
+            transcriptStatus = ""
+            if (transcriptError === "" && code !== 0) {
+                transcriptError = transcriptStderr !== ""
+                    ? transcriptStderr : "Transcription stopped unexpectedly"
+            }
+        }
+    }
+
+    // ---- saving downloads ----
+
+    function startDownload(kind, args) {
+        if (downloadBusy)
+            return
+        downloadBusy = true
+        downloadKind = kind
+        downloadMessage = kind === "transcript"
+            ? "Preparing the transcript file\u2026" : "Downloading podcast audio\u2026"
+        downloadPath = ""
+        downloadStderr = ""
+        downloadProc.command = ["python3", downloadScript].concat(args)
+        downloadProc.running = true
+    }
+
+    function downloadAudio() {
+        if (downloadBusy || article.audio === "")
+            return
+        startDownload("audio", [
+            "audio",
+            "--url", article.audio,
+            "--title", article.title || "podcast",
+            "--type", article.audioType || ""
+        ])
+    }
+
+    function downloadTranscript() {
+        if (downloadBusy || !transcriptDone || transcript.length === 0)
+            return
+        const url = (transcriptTarget && transcriptTarget.url) || article.audio
+        if (url === "")
+            return
+        const title = (transcriptTarget && transcriptTarget.title)
+            || article.title || "podcast"
+        startDownload("transcript", [
+            "transcript", "--url", url, "--title", title
+        ])
+    }
+
+    function handleDownloadStderr(line) {
+        const text = String(line || "").trim()
+        if (text !== "")
+            downloadStderr = text
+    }
+
+    function handleDownloadLine(line) {
+        const data = parseAnswer(line)
+        if (!data || typeof data !== "object")
+            return
+        if (data.type === "offline") {
+            if (data.url === article.audio) {
+                offlinePath = String(data.path || "")
+                offlineChecking = false
+                // A saved transcript is shown without being asked for.
+                if (data.transcript === true)
+                    requestTranscript()
+            }
+            return
+        }
+        if (data.type === "done" && (data.kind === "offline" || data.kind === "removed")) {
+            downloadBusy = false
+            downloadKind = ""
+            if (data.url === article.audio) {
+                offlinePath = String(data.path || "")
+                offlineChecking = false
+                // Saving an episode saves its transcript too.
+                if (data.kind === "offline")
+                    requestTranscript()
+            }
+            downloadMessage = data.kind === "offline" ? "Saved for offline" : "Offline copy removed"
+            return
+        }
+        if (data.type === "status") {
+            downloadMessage = String(data.message || "")
+        } else if (data.type === "progress") {
+            const total = Number(data.total || 0)
+            const done = Number(data.done || 0)
+            if (total > 0)
+                downloadMessage = "Downloading podcast audio\u2026 "
+                    + Math.min(100, Math.floor(done * 100 / total)) + "%"
+        } else if (data.type === "done") {
+            downloadBusy = false
+            downloadKind = ""
+            downloadPath = String(data.path || "")
+            const name = downloadPath.split("/").pop()
+            downloadMessage = (data.kind === "transcript"
+                ? "Saved transcript: " : "Saved audio: ")
+                + (name !== "" ? name : downloadPath)
+        } else if (data.type === "error") {
+            downloadBusy = false
+            downloadKind = ""
+            downloadMessage = String(data.message || "Download failed")
+        }
+    }
+
+    function handleDownloadExit(code) {
+        if (downloadBusy) {
+            downloadBusy = false
+            downloadKind = ""
+            downloadMessage = downloadStderr !== ""
+                ? downloadStderr : "Download failed"
+        } else if (code !== 0 && downloadMessage === "") {
+            downloadMessage = downloadStderr !== ""
+                ? downloadStderr : "Download failed"
         }
     }
 
     function closeArticle() {
+        pinPlayer = null
+        offlinePath = ""
+        offlineChecking = false
+        clearTweetVideo()
+        stopTranscript()
+        resetTranscript()
         articlePostId = ""
         pendingArticleId = ""
         articleLoading = false
         articleError = ""
+    }
+
+    function openLink(url) {
+        if (/^https?:\/\//.test(url))
+            Quickshell.execDetached(["xdg-open", url])
     }
 
     function openExternal(post) {
@@ -272,6 +716,74 @@ Singleton {
         next[key] = value
         settings = next
         enqueue(["set", key, String(value)])
+    }
+
+    function resolveVideo(id) {
+        streamWanted = id
+        if (streamProc.running)
+            return
+        streamProc.command = ["python3", streamScript, "resolve", id]
+        streamProc.running = true
+    }
+
+    function loadSubtitle(url) {
+        subtitleWanted = url
+        if (subtitleProc.running)
+            return
+        subtitleProc.command = ["python3", streamScript, "subtitle", url]
+        subtitleProc.running = true
+    }
+
+    // The popup closed: forget stream addresses, subtitles and the article's
+    // media, and stop a lookup that is still running.
+    function purgeVideo() {
+        streamWanted = ""
+        subtitleWanted = ""
+        streamProc.running = false
+        subtitleProc.running = false
+        stream = null
+        subtitleData = null
+        clearTweetVideo()
+        stopTranscript()
+        resetTranscript()
+        article = emptyArticle()
+    }
+
+    function parseAnswer(text) {
+        try {
+            return JSON.parse(text)
+        } catch (e) {
+            return null
+        }
+    }
+
+    Process {
+        id: streamProc
+
+        stdout: StdioCollector {
+            onStreamFinished: root.stream = root.parseAnswer(text)
+        }
+        onExited: code => {
+            const asked = command[3]
+            if (root.streamWanted === "")
+                return
+            if (root.streamWanted !== asked)
+                root.resolveVideo(root.streamWanted)
+            else if (code !== 0)
+                root.stream = { key: asked, ok: false, error: "The stream helper failed" }
+        }
+    }
+
+    Process {
+        id: subtitleProc
+
+        stdout: StdioCollector {
+            onStreamFinished: root.subtitleData = root.parseAnswer(text)
+        }
+        onExited: {
+            if (root.subtitleWanted !== "" && root.subtitleWanted !== command[3])
+                root.loadSubtitle(root.subtitleWanted)
+        }
     }
 
     // ---- the script ----
@@ -376,11 +888,35 @@ Singleton {
         }
     }
 
+    Process {
+        id: transcriptProc
+
+        stdout: SplitParser {
+            onRead: line => root.handleTranscriptLine(line)
+        }
+        stderr: SplitParser {
+            onRead: line => root.handleTranscriptStderr(line)
+        }
+        onExited: code => root.handleTranscriptExit(code)
+    }
+
+    Process {
+        id: downloadProc
+
+        stdout: SplitParser {
+            onRead: line => root.handleDownloadLine(line)
+        }
+        stderr: SplitParser {
+            onRead: line => root.handleDownloadStderr(line)
+        }
+        onExited: code => root.handleDownloadExit(code)
+    }
+
     // Feeds are fetched when they are older than the chosen interval.
     Timer {
         interval: 60000
         repeat: true
-        running: root.feeds.length > 0
+        running: root.feeds.length > 0 && root.autoRefresh && root.refreshMinutes > 0
         triggeredOnStart: true
         onTriggered: {
             if (Date.now() - root.lastRefresh >= root.refreshMinutes * 60000)

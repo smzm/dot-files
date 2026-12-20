@@ -37,7 +37,7 @@ def feed_data_stub(source):
     text = text.replace('Quickshell.shellPath("popups/feeds/scripts/rss-ctl.py")', '"rss-ctl.py"')
     text = text.replace("Quickshell.execDetached(", "root.opened.push(")
     # Each Process { id: x ... } block, up to its closing brace at column 4.
-    for name in ("storeProc", "refreshProc", "articleProc"):
+    for name in ("storeProc", "refreshProc", "articleProc", "streamProc", "subtitleProc", "transcriptProc", "downloadProc", "offlineProc", "folderProc"):
         text, n = re.subn(
             r"    Process \{\n        id: " + name + r"\n.*?\n    \}\n",
             "    QtObject { id: " + name + "; property bool running: false;"
@@ -70,6 +70,23 @@ def flash_data_stub(source):
     text = text.replace("    property var queueOfJobs: []",
                         "    property var proc: storeProc\n    property var media: mediaProc\n"
                         "    property var queueOfJobs: []", 1)
+    return text
+
+
+def dictionary_data_stub(source):
+    """The real DictionaryData.qml with its processes faked."""
+    import re
+
+    text = source.replace("import Quickshell\nimport Quickshell.Io\n", "")
+    text = text.replace("Singleton {", "Item {", 1)
+    text = text.replace('Quickshell.shellPath("popups/feeds/scripts/dictionary.py")', '"dictionary.py"')
+    for name in ("manage", "finder"):
+        text, n = re.subn(
+            r"    Process \{\n        id: " + name + r"\n.*?\n    \}\n",
+            "    QtObject { id: " + name + "; property bool running: false;"
+            " property var command: [] }\n",
+            text, flags=re.S)
+        assert n == 1, name
     return text
 
 
@@ -107,6 +124,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="scheduler-qml-") as tmp:
         work = Path(tmp)
         flatten(work / "widgets")
+        shutil.copy(SHELL / "popups/feeds/LyricsView.qml", work / "widgets/LyricsView.qml")
+        p = work / "widgets/LyricsView.qml"; p.write_text(p.read_text().replace('import "../../common"\n', 'import ".."\n'))
         theme = (SHELL / "common" / "Theme.qml").read_text()
         theme = theme.replace("pragma Singleton\nimport Quickshell\nimport QtQuick\n\nSingleton {",
                               "pragma Singleton\nimport QtQuick\n\nQtObject {")
@@ -127,13 +146,39 @@ def main():
         shutil.copy(HERE / "CityStoreStub.qml", work / "CityStore.qml")
         (work / "FeedData.qml").write_text(feed_data_stub((SHELL / "popups" / "feeds" / "FeedData.qml").read_text()))
         (work / "FlashData.qml").write_text(flash_data_stub((SHELL / "popups" / "flashcards" / "FlashData.qml").read_text()))
+        (work / "DictionaryData.qml").write_text(dictionary_data_stub(
+            (SHELL / "popups" / "feeds" / "DictionaryData.qml").read_text()))
+        (work / "TranscriptStyle.qml").write_text(
+            "pragma Singleton\nimport QtQuick\nQtObject {\n"
+            " id: root\n"
+            " property QtObject values: QtObject { property bool dictEnabled: false;"
+            " property string dictTarget: \"\" }\n"
+            " function set(key, value) { values[key] = value }\n"
+            "}\n"
+        )
+        # Stands in for the system output, which needs PipeWire.
+        (work / "MediaData.qml").write_text(
+            "pragma Singleton\nimport QtQuick\nQtObject {\n"
+            " property bool sinkReady: true\n"
+            " property real sinkVolume: 0.5\n"
+            " property bool sinkMuted: false\n"
+            " readonly property real volume: sinkVolume\n"
+            " readonly property bool muted: sinkMuted || sinkVolume < 0.005\n"
+            " function setVolume(v) { sinkVolume = v; sinkMuted = false }\n"
+            " function changeVolume(d) { setVolume(Math.max(0, Math.min(1, (sinkMuted ? 0 : sinkVolume) + d))) }\n"
+            " function toggleMute() { sinkMuted = !sinkMuted }\n"
+            "}\n"
+        )
         (work / "qmldir").write_text(
+            "singleton DictionaryData 1.0 DictionaryData.qml\n"
+            "singleton TranscriptStyle 1.0 TranscriptStyle.qml\n"
             "singleton Theme 1.0 Theme.qml\n"
             "singleton BarState 1.0 BarState.qml\n"
             "singleton SchedulerData 1.0 SchedulerData.qml\n"
             "singleton CityStore 1.0 CityStore.qml\n"
             "singleton FeedData 1.0 FeedData.qml\n"
             "singleton FlashData 1.0 FlashData.qml\n"
+            "singleton MediaData 1.0 MediaData.qml\n"
         )
         # QML_TESTS=feeds runs only the files whose name contains "feeds".
         only = os.environ.get("QML_TESTS", "")
