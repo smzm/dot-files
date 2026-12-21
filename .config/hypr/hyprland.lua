@@ -191,8 +191,8 @@ hl.config({
 		-- while this is false.
 		blur = {
 			enabled = true,
-			size = 10,
-			passes = 4,
+			size = 3,
+			passes = 3,
 			vibrancy = 0.6,
 			popups = true,
 			brightness = 1.12,
@@ -653,7 +653,7 @@ hl.window_rule({
 })
 
 -- Added by the Quickshell monitor widget
-hl.monitor({ output = "DP-3", mode = "3440x1440@144.00", position = "0x0", scale = 1.25 })
+hl.monitor({ output = "DP-3", mode = "3440x1440@120.00", position = "0x0", scale = 1.25 })
 
 -- Added by the Quickshell monitor widget (system text size for Qt apps)
 hl.env("QT_FONT_DPI", "96")
