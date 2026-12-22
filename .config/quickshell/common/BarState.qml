@@ -22,8 +22,29 @@ Singleton {
     property alias accentPreset: layoutAdapter.accentPreset
     property alias backgroundOpacity: layoutAdapter.backgroundOpacity
     property alias popupCloseDelay: layoutAdapter.popupCloseDelay
+    // How long the pointer must rest on an icon before its popup opens.
+    property alias popupOpenDelay: layoutAdapter.popupOpenDelay
     // Folder where full backups are saved. Empty means the default folder.
     property alias backupDir: layoutAdapter.backupDir
+    // Icons the user has dragged: name -> position (see bar/BarLayout.js).
+    // Replaced, never edited in place, so bindings update.
+    property alias iconPositions: layoutAdapter.iconPositions
+    // The tools behind the "<" button: their order (left to right), the ones
+    // moved out onto the bar, and whether the group is left open.
+    property alias toolOrder: layoutAdapter.toolOrder
+    property alias toolsOut: layoutAdapter.toolsOut
+    property alias toolsOpen: layoutAdapter.toolsOpen
+    readonly property var allTools: ["feeds", "flashcards", "reminder", "notes", "notification"]
+    readonly property var orderedTools: {
+        const saved = toolOrder.filter(t => allTools.indexOf(t) >= 0)
+        return saved.concat(allTools.filter(t => saved.indexOf(t) < 0))
+    }
+
+    function resetArrangement() {
+        layoutAdapter.iconPositions = ({})
+        layoutAdapter.toolOrder = []
+        layoutAdapter.toolsOut = []
+    }
 
     property alias showWorkspaces: layoutAdapter.showWorkspaces
     property alias showWeather: layoutAdapter.showWeather
@@ -59,6 +80,7 @@ Singleton {
         layoutAdapter.accentPreset = "blue"
         layoutAdapter.backgroundOpacity = 0.0
         layoutAdapter.popupCloseDelay = 500
+        layoutAdapter.popupOpenDelay = 300
         layoutAdapter.showWorkspaces = true
         layoutAdapter.showWeather = true
         layoutAdapter.showClock = true
@@ -78,6 +100,8 @@ Singleton {
         layoutAdapter.showMonitor = true
         layoutAdapter.showTray = true
         layoutAdapter.showPower = true
+        layoutAdapter.toolsOpen = false
+        resetArrangement()
     }
 
     FileView {
@@ -101,7 +125,12 @@ Singleton {
             property string accentPreset: "blue"
             property real backgroundOpacity: 0.0
             property int popupCloseDelay: 500
+            property int popupOpenDelay: 300
             property string backupDir: ""
+            property var iconPositions: ({})
+            property var toolOrder: []
+            property var toolsOut: []
+            property bool toolsOpen: false
 
             property bool showWorkspaces: true
             property bool showWeather: true

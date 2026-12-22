@@ -5,6 +5,7 @@ import Quickshell.Hyprland
 import "../common"
 import "../popups/bluetooth"
 import "../popups/flashcards"
+import "../popups/feeds"
 import "../popups/media"
 import "../popups/monitor"
 import "../popups/network"
@@ -15,6 +16,7 @@ import "../popups/scheduler"
 import "../popups/system"
 import "../popups/vpn"
 import "../popups/weather"
+import "BarLayout.js" as BarLayout
 
 PanelWindow {
     id: bar
@@ -29,7 +31,124 @@ PanelWindow {
 
     // While the settings button is showing, this screen's dock shows its "+"
     // tile too. Both go away together.
-    onSettingsShortcutShownChanged: BarState.setEditing(modelData.name, settingsShortcutShown)
+    onSettingsShortcutShownChanged: {
+        BarState.setEditing(modelData.name, settingsShortcutShown)
+        dragName = ""
+        if (settingsShortcutShown) {
+            popup.dismiss()
+            tray.closeMenu()
+        }
+    }
+
+    // ---- icon placement ------------------------------------------------------
+    // The anchors below give the default layout. A dragged icon is only shifted
+    // on screen from there. All visible icons are then laid out together, so
+    // none covers another, also while a "<" group or the tray opens and closes.
+    readonly property var movable: [
+        { name: "workspaces", item: workspaces }, { name: "weather", item: weather },
+        { name: "clock", item: clock }, { name: "tools", item: foldTools },
+        { name: "media", item: media }, { name: "scheduler", item: schedulerBtn },
+        { name: "pass", item: passBtn }, { name: "network", item: networkBtn },
+        { name: "vpn", item: vpnBtn }, { name: "system", item: systemBtn },
+        { name: "bluetooth", item: bluetoothBtn }, { name: "monitor", item: monitorBtn },
+        { name: "tray", item: tray }, { name: "power", item: powerBtn },
+        { name: "tool:feeds", item: outFeeds }, { name: "tool:flashcards", item: outFlashcards },
+        { name: "tool:reminder", item: outReminder }, { name: "tool:notes", item: outNotes },
+        { name: "tool:notification", item: outNotification }]
+    property string dragName: ""
+    property real dragLeft: 0
+    readonly property int iconGap: 4
+
+    function shown(m) {
+        return m.item.visible && m.item.width > 0
+    }
+    // Where an icon wants to be: where it was put, else its default place.
+    function wanted(m) {
+        const saved = BarState.iconPositions[m.name]
+        return saved === undefined ? m.item.x
+            : BarLayout.left(saved, m.name === "workspaces", m.item.width, bar.width)
+    }
+    function entry(name, left, width) {
+        return { name: name, left: left, width: width, leftEdge: name === "workspaces" }
+    }
+    readonly property var baseLayout: BarLayout.resolve(
+        movable.filter(shown).map(m => entry(m.name, wanted(m), m.item.width)), bar.width, iconGap)
+    // The same icons where they are now, with `name` moved to `left`.
+    function makeWay(name, left, width) {
+        const items = movable.filter(m => m.name !== name && shown(m))
+            .map(m => entry(m.name, baseLayout[m.name], m.item.width))
+        items.push(entry(name, left, width))
+        return BarLayout.resolve(items, bar.width, iconGap, name)
+    }
+    // A tool dragged over the "<" group is about to join it: nothing moves away.
+    readonly property bool joining: dragName.indexOf("tool:") === 0 && overGroup(dragLeft + 13)
+    readonly property var layout: {
+        const held = movable.find(m => m.name === dragName)
+        return held && !joining ? makeWay(dragName, dragLeft, held.item.width) : baseLayout
+    }
+    function shiftOf(name, item) {
+        if (joining && dragName === name)
+            return dragLeft - item.x
+        const left = layout[name]
+        return left === undefined ? 0 : Math.round(left - item.x)
+    }
+
+    // Icons glide only when a drag moves them. While a group opens they follow
+    // its width frame by frame: easing on top of that would lag and overlap.
+    readonly property bool sliding: dragName !== "" || slideTimer.running
+    Timer { id: slideTimer; interval: 260 }
+
+    // Save a drop. Icons that made way keep their new place; the rest keep
+    // the one they want, so they come back when an open group closes again.
+    function hold(after, name, width) {
+        const next = Object.assign({}, BarState.iconPositions)
+        for (const m of movable.filter(shown)) {
+            if (m.name === name)
+                continue
+            const moved = Math.abs(after[m.name] - baseLayout[m.name]) > 0.5
+            next[m.name] = BarLayout.save(moved ? after[m.name] : wanted(m),
+                m.name === "workspaces", m.item.width, bar.width)
+        }
+        next[name] = BarLayout.save(after[name], name === "workspaces", width, bar.width)
+        slideTimer.restart()
+        BarState.iconPositions = next
+    }
+    // Is this point over the "<" group?
+    function overGroup(x) {
+        const left = baseLayout["tools"]
+        return left !== undefined && x >= left - 4 && x <= left + foldTools.width + 4
+    }
+    // Put a tool into the group at the pointer's place in it.
+    function intoGroup(tool, x) {
+        const group = foldTools.tools.filter(t => t !== tool)
+        const start = foldTools.x + shiftOf("tools", foldTools) + foldTools.stripLeft
+        const place = !BarState.toolsOpen ? group.length
+            : Math.max(0, Math.min(group.length, Math.round((x - 13 - start) / 32)))
+        const order = BarState.orderedTools.filter(t => t !== tool)
+        order.splice(place < group.length ? order.indexOf(group[place]) : order.length, 0, tool)
+        BarState.toolOrder = order
+        BarState.toolsOut = BarState.toolsOut.filter(t => t !== tool)
+        const next = Object.assign({}, BarState.iconPositions)
+        delete next["tool:" + tool]
+        BarState.iconPositions = next
+    }
+    // A tool dragged out of the group and released at `left`.
+    function outOfGroup(tool, left) {
+        const name = "tool:" + tool
+        hold(makeWay(name, left, 26), name, 26)
+        BarState.toolsOut = BarState.toolsOut.filter(t => t !== tool).concat([tool])
+    }
+    function drop(name, item) {
+        if (joining) {
+            const centre = dragLeft + item.width / 2
+            dragName = ""
+            intoGroup(name.slice(5), centre)
+            return
+        }
+        hold(layout, name, item.width)
+        dragName = ""
+    }
+    property real shiftStart: 0   // where the drag began
     Component.onDestruction: {
         BarState.setEditing(modelData.name, false)
     }
@@ -71,7 +190,7 @@ PanelWindow {
         parent: bar.contentItem
         target: null
         acceptedButtons: Qt.LeftButton
-        enabled: !bar.settingsWindowOpen
+        enabled: !bar.settingsWindowOpen && !bar.settingsShortcutShown
         dragThreshold: 10
         grabPermissions: PointerHandler.CanTakeOverFromItems
         xAxis.enabled: false
@@ -127,46 +246,80 @@ PanelWindow {
         }
     }
 
-    // The gear occupies a dedicated fixed slot at the right edge. The power
-    // module yields this slot while the shortcut is visible, keeping a clear
-    // gap and allowing the rest of the right-side modules to flow left.
-    Rectangle {
-        id: settingsShortcut
-        z: 100
-        width: 34
+    // Edit mode's buttons sit just off the bar, so no icon has to move to make
+    // room for them: what is arranged is exactly what normal use shows.
+    // An icon's shift from its anchored place.
+    component Shift: Translate {
+        id: shift
+        required property string name
+        required property Item target
+        x: bar.shiftOf(name, target)
+        Behavior on x {
+            enabled: bar.sliding && bar.dragName !== shift.name
+            NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+        }
+    }
+
+    component EditButton: Rectangle {
+        id: editButton
+        property string label: ""
+        property string icon: ""
+        signal clicked()
+        width: label !== "" ? editLabel.implicitWidth + 24 : 34
         height: 34
         radius: 12
-        anchors.right: parent.right
-        anchors.rightMargin: 12
-        anchors.verticalCenter: parent.verticalCenter
-        visible: true
-        enabled: bar.settingsShortcutShown
-        opacity: bar.settingsShortcutShown ? 1 : 0
-        scale: bar.settingsShortcutShown ? 1 : 0.82
-        color: settingsShortcutMouse.containsMouse ? Theme.alpha(Theme.accent, 0.27)
-            : Theme.alpha(Theme.accent, 0.16)
+        color: editMouse.containsMouse ? Theme.alpha(Theme.accent, 0.3) : Theme.alpha(Theme.accent, 0.16)
         border.width: 1
         border.color: Theme.alpha(Theme.accent, 0.5)
-        Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-        Behavior on scale { NumberAnimation { duration: 190; easing.type: Easing.OutBack } }
-        Icon {
+        Icon { anchors.centerIn: parent; visible: editButton.icon !== ""; name: editButton.icon || "gear"; size: 18; color: Theme.text }
+        Text {
+            id: editLabel
             anchors.centerIn: parent
-            name: "gear"
-            size: 18
+            text: editButton.label
             color: Theme.text
+            font.family: Theme.font
+            font.pixelSize: Theme.fontSize
         }
         MouseArea {
-            id: settingsShortcutMouse
+            id: editMouse
             anchors.fill: parent
             hoverEnabled: true
-            enabled: bar.settingsShortcutShown
             cursorShape: Qt.PointingHandCursor
-            onClicked: {
-                popup.dismiss()
-                tray.closeMenu()
-                foldTools.open = false
-                bar.settingsWindowOpen = true
-                bar.settingsShortcutShown = false
+            onClicked: editButton.clicked()
+        }
+    }
+
+    PopupWindow {
+        id: editBar
+        anchor.window: bar
+        anchor.rect.x: bar.width - implicitWidth - 12
+        anchor.rect.y: BarState.bottomDocked ? -implicitHeight - 6 : bar.height + 6
+        implicitWidth: editRow.width + 12
+        implicitHeight: 46
+        visible: bar.settingsShortcutShown
+        color: "transparent"
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 16
+            color: Theme.bg
+            border.width: 1
+            border.color: Theme.border
+            Row {
+                id: editRow
+                anchors.centerIn: parent
+                spacing: 6
+                EditButton { label: "Default"; onClicked: BarState.resetArrangement() }
+                EditButton { label: "Done"; onClicked: bar.settingsShortcutShown = false }
+                EditButton {
+                    icon: "gear"
+                    onClicked: {
+                        popup.dismiss()
+                        tray.closeMenu()
+                        bar.settingsWindowOpen = true
+                        bar.settingsShortcutShown = false
+                    }
+                }
             }
         }
     }
@@ -180,6 +333,8 @@ PanelWindow {
 
     // Left side
     Workspaces {
+        id: workspaces
+        transform: Shift { name: "workspaces"; target: workspaces }
         visible: BarState.showWorkspaces
         anchors {
             left: parent.left
@@ -191,6 +346,7 @@ PanelWindow {
     // Center
     Clock {
         id: clock
+        transform: Shift { name: "clock"; target: clock }
         enabledOnBar: BarState.showClock
         anchors.centerIn: parent
         onDateClicked: popup.openClick("calendar")
@@ -202,6 +358,7 @@ PanelWindow {
     // Weather pill, left of the clock
     Weather {
         id: weather
+        transform: Shift { name: "weather"; target: weather }
         visible: BarState.showWeather
         width: BarState.showWeather ? implicitWidth : 0
         onClicked: popup.openClick("weather")
@@ -216,10 +373,7 @@ PanelWindow {
     // Fold-out tools, left of the weather pill: the "<" button slides out
     // the reminder button and the notification switch. Hovering either shows
     // its card in the shared popup, on the side away from the bar edge.
-    FoldTools {
-        id: foldTools
-        visible: BarState.showTools && anyToolEnabled
-        width: BarState.showTools && anyToolEnabled ? implicitWidth : 0
+    component Tools: FoldTools {
         showReminder: BarState.showReminder
         showNotes: BarState.showNotes
         showFeeds: BarState.showFeeds
@@ -239,16 +393,66 @@ PanelWindow {
         onReminderRightClicked: popup.pinClick("reminder")
         onNotifyClicked: NotifyData.toggle()
         onNotifyRightClicked: popup.pinClick("notification")
+    }
+    // A tool on the bar by itself.
+    component OutTool: Tools {
+        visible: BarState.showTools && BarState.toolsOut.indexOf(single) >= 0 && anyToolEnabled
+        width: visible ? implicitWidth : 0
+    }
+
+    Tools {
+        id: foldTools
+        // Stays while editing even when empty, so tools can be dragged back.
+        visible: BarState.showTools && (anyToolEnabled
+            || bar.settingsShortcutShown && BarState.toolsOut.length > 0)
+        width: visible ? implicitWidth : 0
+        transform: Shift { name: "tools"; target: foldTools }
         anchors {
             right: weather.left
-            rightMargin: BarState.showTools && foldTools.anyToolEnabled ? 14 : 0
+            rightMargin: foldTools.visible ? 14 : 0
             verticalCenter: parent.verticalCenter
         }
+    }
+    OutTool {
+        id: outFeeds
+        single: "feeds"
+        transform: Shift { name: "tool:feeds"; target: outFeeds }
+        anchors { right: foldTools.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
+    }
+    OutTool {
+        id: outFlashcards
+        single: "flashcards"
+        transform: Shift { name: "tool:flashcards"; target: outFlashcards }
+        anchors { right: foldTools.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
+    }
+    OutTool {
+        id: outReminder
+        single: "reminder"
+        transform: Shift { name: "tool:reminder"; target: outReminder }
+        anchors { right: foldTools.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
+    }
+    OutTool {
+        id: outNotes
+        single: "notes"
+        transform: Shift { name: "tool:notes"; target: outNotes }
+        anchors { right: foldTools.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
+    }
+    OutTool {
+        id: outNotification
+        single: "notification"
+        transform: Shift { name: "tool:notification"; target: outNotification }
+        anchors { right: foldTools.left; rightMargin: 8; verticalCenter: parent.verticalCenter }
     }
 
     // Media pill, right of the clock: playing or not, hover for the player
     MediaPill {
         id: media
+        shiftX: bar.shiftOf("media", media)
+        Behavior on shiftX {
+            enabled: bar.sliding && bar.dragName !== "media"
+            NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+        }
+        transform: Translate { x: media.shiftX }
         showEnabled: BarState.showMedia
         width: media.visible ? implicitWidth : 0
         screenName: modelData.name
@@ -265,6 +469,12 @@ PanelWindow {
     // timeline and slides into its projects board.
     SchedulerButton {
         id: schedulerBtn
+        property real shiftX: bar.shiftOf("scheduler", schedulerBtn)
+        Behavior on shiftX {
+            enabled: bar.sliding && bar.dragName !== "scheduler"
+            NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+        }
+        transform: Translate { x: schedulerBtn.shiftX }
         visible: BarState.showScheduler
         width: BarState.showScheduler ? implicitWidth : 0
         Component.onCompleted: BarState.registerScheduler(modelData.name, schedulerBtn)
@@ -294,23 +504,44 @@ PanelWindow {
 
         // Every popup is centered under its own trigger. These are absolute
         // X positions inside the screen-wide PopupHost surface.
-        weatherAnchorX: weather.x + weather.width / 2
-        calendarAnchorX: clock.x + clock.dateCenterX
-        clockAnchorX: clock.x + clock.timeCenterX
-        mediaAnchorX: media.x + media.width / 2
-        reminderAnchorX: foldTools.reminderCenterX
-        notificationAnchorX: foldTools.notifyCenterX
-        notesAnchorX: foldTools.notesCenterX
-        feedsAnchorX: foldTools.feedsCenterX
-        flashcardsAnchorX: foldTools.flashcardsCenterX
-        monitorAnchorX: monitorBtn.x + monitorBtn.width / 2
-        systemAnchorX: systemBtn.x + systemBtn.width / 2
-        bluetoothAnchorX: bluetoothBtn.x + bluetoothBtn.width / 2
-        powerAnchorX: powerBtn.x + powerBtn.width / 2
-        networkAnchorX: networkBtn.x + networkBtn.width / 2
-        vpnAnchorX: vpnBtn.x + vpnBtn.width / 2
-        schedulerAnchorX: schedulerBtn.x + schedulerBtn.width / 2
-        passAnchorX: passBtn.x + passBtn.width / 2
+        weatherAnchorX: weather.x + bar.shiftOf("weather", weather) + weather.width / 2
+        calendarAnchorX: clock.x + bar.shiftOf("clock", clock) + clock.dateCenterX
+        clockAnchorX: clock.x + bar.shiftOf("clock", clock) + clock.timeCenterX
+        mediaAnchorX: media.x + bar.shiftOf("media", media) + media.width / 2
+        reminderAnchorX: bar.toolX("reminder")
+        notificationAnchorX: bar.toolX("notification")
+        notesAnchorX: bar.toolX("notes")
+        feedsAnchorX: bar.toolX("feeds")
+        flashcardsAnchorX: bar.toolX("flashcards")
+        monitorAnchorX: monitorBtn.x + bar.shiftOf("monitor", monitorBtn) + monitorBtn.width / 2
+        systemAnchorX: systemBtn.x + bar.shiftOf("system", systemBtn) + systemBtn.width / 2
+        bluetoothAnchorX: bluetoothBtn.x + bar.shiftOf("bluetooth", bluetoothBtn) + bluetoothBtn.width / 2
+        powerAnchorX: powerBtn.x + bar.shiftOf("power", powerBtn) + powerBtn.width / 2
+        networkAnchorX: networkBtn.x + bar.shiftOf("network", networkBtn) + networkBtn.width / 2
+        vpnAnchorX: vpnBtn.x + bar.shiftOf("vpn", vpnBtn) + vpnBtn.width / 2
+        schedulerAnchorX: schedulerBtn.x + bar.shiftOf("scheduler", schedulerBtn) + schedulerBtn.width / 2
+        passAnchorX: passBtn.x + bar.shiftOf("pass", passBtn) + passBtn.width / 2
+    }
+
+    function toolHost(tool) {
+        if (BarState.toolsOut.indexOf(tool) < 0)
+            return foldTools
+        return tool === "feeds" ? outFeeds : tool === "flashcards" ? outFlashcards
+            : tool === "reminder" ? outReminder : tool === "notes" ? outNotes : outNotification
+    }
+    // The centre of a tool's button on screen.
+    function toolX(tool) {
+        const host = toolHost(tool)
+        const centre = tool === "notification" ? host.notifyCenterX
+            : tool === "feeds" ? host.feedsCenterX : tool === "flashcards" ? host.flashcardsCenterX
+            : tool === "reminder" ? host.reminderCenterX : host.notesCenterX
+        return centre + shiftOf(host === foldTools ? "tools" : "tool:" + tool, host)
+    }
+    function toolHovered(tool) {
+        const host = toolHost(tool)
+        return tool === "notification" ? host.notifyHovered : tool === "feeds" ? host.feedsHovered
+            : tool === "flashcards" ? host.flashcardsHovered
+            : tool === "reminder" ? host.reminderHovered : host.notesHovered
     }
 
     // Which trigger the cursor is on: the time opens the world clock, the
@@ -322,11 +553,11 @@ PanelWindow {
     readonly property string pointerTarget: clock.timeHovered ? "clock"
         : clock.dateHovered ? "calendar"
         : weather.hovered ? "weather"
-        : foldTools.reminderHovered ? "reminder"
-        : foldTools.notifyHovered ? "notification"
-        : foldTools.notesHovered ? "notes"
-        : foldTools.feedsHovered ? "feeds"
-        : foldTools.flashcardsHovered ? "flashcards"
+        : bar.toolHovered("reminder") ? "reminder"
+        : bar.toolHovered("notification") ? "notification"
+        : bar.toolHovered("notes") ? "notes"
+        : bar.toolHovered("feeds") ? "feeds"
+        : bar.toolHovered("flashcards") ? "flashcards"
         : passBtn.hovered ? "pass"
         : networkBtn.hovered ? "network"
         : vpnBtn.hovered ? "vpn"
@@ -342,14 +573,26 @@ PanelWindow {
     // reminder that is being typed.
     readonly property bool pointerInside:
         pointerTarget !== "" || popup.hovered || popup.bluetoothMenuOpen
-        || popup.holdOpen
+        || popup.holdOpen || FeedData.videoFullscreen
 
-    // Switching triggers swaps the content straight away; nothing is
-    // ever shown twice.
+    // Hovering opens (or switches) a popup only after the pointer has rested
+    // on the icon, so passing over it by accident does nothing. Clicks don't
+    // wait. Leaving the icon first cancels.
     onPointerTargetChanged: {
+        openTimer.stop()
         if (pointerTarget !== "") {
             hideTimer.stop()
-            popup.target = pointerTarget
+            if (popup.target !== pointerTarget)
+                openTimer.restart()
+        }
+    }
+
+    Timer {
+        id: openTimer
+        interval: BarState.popupOpenDelay
+        onTriggered: {
+            if (bar.pointerTarget !== "")
+                popup.target = bar.pointerTarget
         }
     }
 
@@ -387,6 +630,7 @@ PanelWindow {
     // Hovering it opens the card; clicking keeps it open; right-click pins it.
     PassButton {
         id: passBtn
+        transform: Shift { name: "pass"; target: passBtn }
         visible: BarState.showPass
         width: BarState.showPass ? implicitWidth : 0
         onClicked: popup.openClick("pass")
@@ -401,6 +645,7 @@ PanelWindow {
     // Internet group: network manager and VPN, set apart from the system group.
     NetworkButton {
         id: networkBtn
+        transform: Shift { name: "network"; target: networkBtn }
         visible: BarState.showNetwork
         width: BarState.showNetwork ? implicitWidth : 0
         onClicked: popup.openClick("network")
@@ -414,6 +659,7 @@ PanelWindow {
 
     VpnButton {
         id: vpnBtn
+        transform: Shift { name: "vpn"; target: vpnBtn }
         visible: BarState.showVpn
         width: BarState.showVpn ? implicitWidth : 0
         pinned: popup.isPinned("vpn")
@@ -430,6 +676,7 @@ PanelWindow {
     // then the power menu at the far edge.
     SystemButton {
         id: systemBtn
+        transform: Shift { name: "system"; target: systemBtn }
         visible: BarState.showSystem
         width: BarState.showSystem ? implicitWidth : 0
         onClicked: popup.openClick("system")
@@ -443,6 +690,7 @@ PanelWindow {
 
     BluetoothButton {
         id: bluetoothBtn
+        transform: Shift { name: "bluetooth"; target: bluetoothBtn }
         visible: BarState.showBluetooth
         width: BarState.showBluetooth ? implicitWidth : 0
         onClicked: popup.openClick("bluetooth")
@@ -456,6 +704,7 @@ PanelWindow {
 
     MonitorButton {
         id: monitorBtn
+        transform: Shift { name: "monitor"; target: monitorBtn }
         visible: BarState.showMonitor
         width: BarState.showMonitor ? implicitWidth : 0
         onClicked: popup.openClick("monitor")
@@ -470,6 +719,7 @@ PanelWindow {
 
     Tray {
         id: tray
+        transform: Shift { name: "tray"; target: tray }
         visible: BarState.showTray
         width: BarState.showTray ? implicitWidth : 0
         anchors {
@@ -482,15 +732,14 @@ PanelWindow {
 
     PowerButton {
         id: powerBtn
+        transform: Shift { name: "power"; target: powerBtn }
         visible: BarState.showPower
         width: BarState.showPower ? implicitWidth : 0
         onClicked: popup.openClick("power")
         onRightClicked: popup.pinClick("power")
         anchors {
             right: parent.right
-            // Reserve the fixed settings-gear slot even when the power module
-            // is hidden, so the gear never overlaps the tray or another icon.
-            rightMargin: bar.settingsShortcutShown ? 54 : (BarState.showPower ? 12 : 0)
+            rightMargin: BarState.showPower ? 12 : 0
             verticalCenter: parent.verticalCenter
         }
     }
@@ -506,14 +755,11 @@ PanelWindow {
 
     function closeToolPopupsIfHidden() {
         if (!BarState.showTools) {
-            foldTools.open = false
             closePopupIfHidden("reminder", false)
             closePopupIfHidden("notes", false)
             closePopupIfHidden("feeds", false)
             closePopupIfHidden("flashcards", false)
             closePopupIfHidden("notification", false)
-        } else if (!foldTools.anyToolEnabled) {
-            foldTools.open = false
         }
     }
 
@@ -527,23 +773,18 @@ PanelWindow {
         function onShowToolsChanged() { bar.closeToolPopupsIfHidden() }
         function onShowReminderChanged() {
             bar.closePopupIfHidden("reminder", BarState.showTools && BarState.showReminder)
-            if (!foldTools.anyToolEnabled) foldTools.open = false
         }
         function onShowNotesChanged() {
             bar.closePopupIfHidden("notes", BarState.showTools && BarState.showNotes)
-            if (!foldTools.anyToolEnabled) foldTools.open = false
         }
         function onShowFlashcardsChanged() {
             bar.closePopupIfHidden("flashcards", BarState.showTools && BarState.showFlashcards)
-            if (!foldTools.anyToolEnabled) foldTools.open = false
         }
         function onShowFeedsChanged() {
             bar.closePopupIfHidden("feeds", BarState.showTools && BarState.showFeeds)
-            if (!foldTools.anyToolEnabled) foldTools.open = false
         }
         function onShowNotificationsChanged() {
             bar.closePopupIfHidden("notification", BarState.showTools && BarState.showNotifications)
-            if (!foldTools.anyToolEnabled) foldTools.open = false
         }
         function onShowMediaChanged() { bar.closePopupIfHidden("media", BarState.showMedia) }
         function onShowSchedulerChanged() { bar.closePopupIfHidden("scheduler", BarState.showScheduler) }
@@ -584,7 +825,7 @@ PanelWindow {
 
         shown: trigger.visible && bar.moduleEnabled(name) && popup.isPinned(name)
         onClicked: popup.togglePin(name)
-        x: trigger.x + trigger.width - width + 2
+        x: trigger.x + bar.shiftOf(name, trigger) + trigger.width - width + 2
         y: BarState.bottomDocked
             ? trigger.y + trigger.height - height + 2 : trigger.y - 2
     }
@@ -603,55 +844,179 @@ PanelWindow {
     PinBadge {
         shown: BarState.showClock && popup.isPinned("calendar")
         onClicked: popup.togglePin("calendar")
-        x: clock.x + clock.dateTextRight - 4
+        x: clock.x + bar.shiftOf("clock", clock) + clock.dateTextRight - 4
         y: BarState.bottomDocked ? clock.y + clock.height - height - 5 : clock.y + 5
     }
 
     PinBadge {
         shown: BarState.showClock && popup.isPinned("clock")
         onClicked: popup.togglePin("clock")
-        x: clock.x + clock.timeTextRight - 4
+        x: clock.x + bar.shiftOf("clock", clock) + clock.timeTextRight - 4
         y: BarState.bottomDocked ? clock.y + clock.height - height - 5 : clock.y + 5
     }
 
     PinBadge {
-        shown: BarState.showTools && BarState.showReminder && popup.isPinned("reminder") && foldTools.progress > 0.6
+        shown: BarState.showTools && BarState.showReminder && popup.isPinned("reminder") && bar.toolHost("reminder").progress > 0.6
         onClicked: popup.togglePin("reminder")
-        x: foldTools.reminderCenterX + 13 - width + 2
+        x: bar.toolX("reminder") + 13 - width + 2
         y: BarState.bottomDocked
             ? foldTools.y + foldTools.height - height + 2 : foldTools.y - 2
     }
 
     PinBadge {
-        shown: BarState.showTools && BarState.showNotes && popup.isPinned("notes") && foldTools.progress > 0.6
+        shown: BarState.showTools && BarState.showNotes && popup.isPinned("notes") && bar.toolHost("notes").progress > 0.6
         onClicked: popup.togglePin("notes")
-        x: foldTools.notesCenterX + 13 - width + 2
+        x: bar.toolX("notes") + 13 - width + 2
         y: BarState.bottomDocked
             ? foldTools.y + foldTools.height - height + 2 : foldTools.y - 2
     }
 
     PinBadge {
-        shown: BarState.showTools && BarState.showFeeds && popup.isPinned("feeds") && foldTools.progress > 0.6
+        shown: BarState.showTools && BarState.showFeeds && popup.isPinned("feeds") && bar.toolHost("feeds").progress > 0.6
         onClicked: popup.togglePin("feeds")
-        x: foldTools.feedsCenterX + 13 - width + 2
+        x: bar.toolX("feeds") + 13 - width + 2
         y: BarState.bottomDocked
             ? foldTools.y + foldTools.height - height + 2 : foldTools.y - 2
     }
 
     PinBadge {
-        shown: BarState.showTools && BarState.showFlashcards && popup.isPinned("flashcards") && foldTools.progress > 0.6
+        shown: BarState.showTools && BarState.showFlashcards && popup.isPinned("flashcards") && bar.toolHost("flashcards").progress > 0.6
         onClicked: popup.togglePin("flashcards")
-        x: foldTools.flashcardsCenterX + 13 - width + 2
+        x: bar.toolX("flashcards") + 13 - width + 2
         y: BarState.bottomDocked
             ? foldTools.y + foldTools.height - height + 2 : foldTools.y - 2
     }
 
     PinBadge {
-        shown: BarState.showTools && BarState.showNotifications && popup.isPinned("notification") && foldTools.progress > 0.6
+        shown: BarState.showTools && BarState.showNotifications && popup.isPinned("notification") && bar.toolHost("notification").progress > 0.6
         onClicked: popup.togglePin("notification")
-        x: foldTools.notifyCenterX + 13 - width + 2
+        x: bar.toolX("notification") + 13 - width + 2
         y: BarState.bottomDocked
             ? foldTools.y + foldTools.height - height + 2 : foldTools.y - 2
+    }
+
+    // Edit mode: a handle over each icon takes the drag, so the icon itself
+    // doesn't react while it is being arranged.
+    Repeater {
+        model: bar.settingsShortcutShown ? bar.movable : []
+        delegate: Rectangle {
+            id: handle
+            required property var modelData
+            readonly property Item target: modelData.item
+            z: bar.dragName === modelData.name ? 89 : 80
+            visible: target.visible && target.width > 0
+            // An open "<" group is dragged by its button; its tools have their
+            // own handles.
+            readonly property bool group: modelData.name === "tools"
+            readonly property real grab: group ? Math.min(26, target.width) : target.width
+            x: target.x + bar.shiftOf(modelData.name, target) + target.width - grab - 2
+            anchors.verticalCenter: parent.verticalCenter
+            width: grab + 4
+            Behavior on x {
+                enabled: bar.sliding && bar.dragName !== handle.modelData.name
+                NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+            }
+            height: 32
+            radius: 10
+            color: Theme.alpha(Theme.accent, grip.pressed ? 0.3 : 0.1)
+            border.width: 1
+            border.color: Theme.alpha(Theme.accent, 0.6)
+
+            MouseArea {
+                id: grip
+                anchors.fill: parent
+                hoverEnabled: true
+                preventStealing: true
+                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                property real from: 0
+                property bool moved: false
+                // Positions are read in the bar's coordinates: the handle
+                // itself moves under the pointer.
+                onPressed: mouse => {
+                    from = mapToItem(bar.contentItem, mouse.x, 0).x
+                    bar.shiftStart = bar.shiftOf(handle.modelData.name, handle.target)
+                    moved = false
+                }
+                onPositionChanged: mouse => {
+                    if (!pressed)
+                        return
+                    const delta = mapToItem(bar.contentItem, mouse.x, 0).x - from
+                    if (!moved && Math.abs(delta) < 4)
+                        return
+                    moved = true
+                    const left = Math.max(0, Math.min(handle.target.x + bar.shiftStart + delta,
+                        bar.width - handle.target.width))
+                    bar.dragLeft = left
+                    bar.dragName = handle.modelData.name
+                }
+                onReleased: {
+                    if (moved)
+                        bar.drop(handle.modelData.name, handle.target)
+                    else if (handle.group)
+                        BarState.toolsOpen = !BarState.toolsOpen
+                }
+                onCanceled: bar.dragName = ""
+            }
+        }
+    }
+
+    // Handles for the tools inside the open group: drag along it to reorder,
+    // or away from it to put the tool on the bar by itself.
+    Repeater {
+        model: bar.settingsShortcutShown && BarState.toolsOpen && foldTools.visible ? foldTools.tools : []
+        delegate: Rectangle {
+            id: toolHandle
+            required property string modelData
+            required property int index
+            property real dragged: -1
+            readonly property real home: foldTools.x + bar.shiftOf("tools", foldTools)
+                + foldTools.stripLeft + index * 32
+            z: dragged >= 0 ? 89 : 81
+            x: (dragged >= 0 ? dragged : home) - 2
+            anchors.verticalCenter: parent.verticalCenter
+            width: 30
+            height: 30
+            radius: 15
+            color: Theme.alpha(Theme.accent, toolGrip.pressed ? 0.45 : 0.14)
+            border.width: 1
+            border.color: Theme.accent
+            Icon {
+                anchors.centerIn: parent
+                visible: toolHandle.dragged >= 0
+                name: ({ feeds: "rss", flashcards: "cards", reminder: "timer", notes: "edit",
+                    notification: "bell" })[toolHandle.modelData]
+                size: 14
+                color: Theme.text
+            }
+
+            MouseArea {
+                id: toolGrip
+                anchors.fill: parent
+                preventStealing: true
+                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                property real from: 0
+                property real start: 0
+                onPressed: mouse => {
+                    from = mapToItem(bar.contentItem, mouse.x, 0).x
+                    start = toolHandle.home
+                }
+                onPositionChanged: mouse => {
+                    const delta = mapToItem(bar.contentItem, mouse.x, 0).x - from
+                    if (pressed && (toolHandle.dragged >= 0 || Math.abs(delta) >= 4))
+                        toolHandle.dragged = Math.max(0, Math.min(start + delta, bar.width - 26))
+                }
+                onReleased: {
+                    const left = toolHandle.dragged, tool = toolHandle.modelData
+                    toolHandle.dragged = -1
+                    if (left < 0)
+                        return
+                    // Changing the list removes this handle, so do it afterwards.
+                    Qt.callLater(() => bar.overGroup(left + 13)
+                        ? bar.intoGroup(tool, left + 13) : bar.outOfGroup(tool, left))
+                }
+                onCanceled: toolHandle.dragged = -1
+            }
+        }
     }
 
     // While the standalone settings workspace is open, keep the bar visible

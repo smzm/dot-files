@@ -29,12 +29,14 @@
 #   quality:       best, or a max height such as 1080 / 720 / 480 (video only)
 #
 # Audio artwork is embedded in the audio file (no separate .jpg is kept).
-# Video thumbnails and selected subtitles may still be saved beside video files.
+# Video thumbnails are saved beside video files. Selected subtitles can be
+# saved as standalone sidecar files, or embedded in the video as soft tracks
+# (with a copy kept beside it for the offline player).
 #
 #   subtitles:     off     none
-#                  manual  the ones people made, in the selected languages
-#                  auto    manual, and when there are none, matching automatic
-#                          captions in the video's own language (video only)
+#                  file    the selected subtitles as files beside the video
+#                  attach  the selected subtitles attached to the video
+#                  manual / auto   older settings, treated as attach
 #
 # Output: yt-dlp log lines, progress lines
 #   QSPROG|<done>|<total>|<estimate>|<speed>|<eta>|<video codec>
@@ -47,7 +49,7 @@
 url="$1"; query="$2"; dest="$3"
 kind="${4:-audio}"; fmt="${5:-mp3}"; qual="${6:-best}"; browser="${7:-}"
 job="${8:-default}"
-subs="${9:-auto}"; langs="${10:-en.*}"
+subs="${9:-attach}"; langs="${10:-en.*}"
 art_source="${11:-}"
 allow_similar="${12:-no}"; site="${13:-}"
 spotify_source="${14:-no}"
@@ -133,7 +135,7 @@ if [ "$kind" = "audio" ] && ! python3 -c 'import mutagen' >/dev/null 2>&1; then
     echo "ERROR: python-mutagen is required for embedded audio metadata; install it with: sudo pacman -S python-mutagen" >&2
     exit 1
 fi
-case "$subs" in off|manual|auto) ;; *) subs="auto" ;; esac
+case "$subs" in off|file|attach) ;; *) subs="attach" ;; esac
 # Audio downloads are single-file songs. Lyrics are embedded as tags by the
 # player; subtitle sidecars only apply to video downloads.
 [ "$kind" = "audio" ] && subs="off"
@@ -235,15 +237,31 @@ fi
 
 # Log in with the browser's cookies (age limits, private or members-only media)
 cookie_args=()
+cookie_spec=""
+cookie_specs=()
 cookie_missing=""
 if [ -n "$browser" ]; then
     # <browser> is the player's identity (dbus name|desktop entry|name). The
     # helper finds the process that owns it and the profile that process has
-    # open, so any Firefox- or Chromium-based browser works.
-    cookie_out="$(python3 -I "$script_dir/cookie-spec.py" "$browser" 2>/dev/null)"
-    cookie_spec="${cookie_out%%$'\t'*}"
-    cookie_note="${cookie_out#*$'\t'}"
+    # open, so any Firefox- or Chromium-based browser works. For Firefox/Zen it
+    # also snapshots the live cookie DB (including its WAL) and lists fallback
+    # login containers, tried below only if a site rejects the first one.
+    cookie_out="$(python3 -I "$script_dir/cookie-spec.py" --candidates "$browser" "$url" "$site" 2>/dev/null)"
+    cookie_first="${cookie_out%%$'\n'*}"
+    cookie_spec="${cookie_first%%$'\t'*}"
+    if [ "$cookie_first" = "$cookie_spec" ]; then
+        cookie_note=""
+    else
+        cookie_note="${cookie_first#*$'\t'}"
+    fi
     if [ -n "$cookie_spec" ]; then
+        cookie_specs=("$cookie_spec")
+        if [[ "$cookie_out" == *$'\n'* ]]; then
+            while IFS= read -r line; do
+                line="${line%$'\r'}"
+                [ -n "$line" ] && [ "$line" != "$cookie_spec" ] && cookie_specs+=("$line")
+            done <<< "${cookie_out#*$'\n'}"
+        fi
         echo "QSPHASE|Using the browser login: $cookie_note"
         cookie_args=(--cookies-from-browser "$cookie_spec")
         browser="${cookie_spec%%:*}"
@@ -253,7 +271,6 @@ if [ -n "$browser" ]; then
         browser=""
     fi
 fi
-args+=("${cookie_args[@]}")
 
 if [ "$kind" = "video" ]; then
     sort=""
@@ -274,12 +291,47 @@ fi
 run() {
     : > "$tmp"; : > "$meta"; : > "$pageurl"
     # In the background and waited for, so a cancel is handled at once
-    yt-dlp "${args[@]}" "$@" 2> >(tee "$stage/ytdlp.err" >&2) &
+    yt-dlp "${args[@]}" "${cookie_args[@]}" "$@" 2> >(tee "$stage/ytdlp.err" >&2) &
     pid=$!
     wait "$pid"
     local rc=$?
     pid=""
     return $rc
+}
+
+cookie_login_failed() {
+    [ -s "$stage/ytdlp.err" ] || return 1
+    sed 's/\x1b\[[0-9;]*m//g' "$stage/ytdlp.err" 2>/dev/null | grep -qiE \
+        'sign in to confirm|not a bot|login required|please log in|private video|members-only|members only|cookies are no longer valid|rotated in the browser|use --cookies|authentication'
+}
+
+# Sites such as YouTube reject a container's cookies when the page's tab has
+# not been written to the session file yet. Try the other container logins
+# only for an authentication failure; any other error is reported as-is.
+run_with_cookie_login() {
+    local rc=0 alternative
+    run "$@" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        return 0
+    fi
+    if [ "${#cookie_specs[@]}" -le 1 ] || started || ! cookie_login_failed; then
+        return "$rc"
+    fi
+    for alternative in "${cookie_specs[@]}"; do
+        [ "$alternative" = "$cookie_spec" ] && continue
+        echo "QSPHASE|That browser login was refused, trying the login of another open tab/workspace"
+        cookie_spec="$alternative"
+        cookie_args=(--cookies-from-browser "$alternative")
+        rc=0
+        run "$@" || rc=$?
+        if [ "$rc" -eq 0 ]; then
+            return 0
+        fi
+        if started || ! cookie_login_failed; then
+            return "$rc"
+        fi
+    done
+    return "$rc"
 }
 
 # Data already on disk means the source works and only the transfer broke:
@@ -295,6 +347,7 @@ started() { compgen -G "$stage/*.part" >/dev/null; }
 # whether a second one is worth it.
 
 sdir=""; sublog=""; stem=""; page=""
+fetched_subs=()
 
 subs_call() {
     : > "$sublog"
@@ -307,43 +360,37 @@ subs_call() {
     pid=""
 }
 
-have_subs() {
-    [ -n "$(find "$sdir" -maxdepth 1 -type f \( -name '*.srt' -o -name '*.vtt' \) -print -quit 2>/dev/null)" ]
-}
-
-# Language codes of one table in the log: "subtitles" or "automatic captions"
-sub_codes() {
-    awk -v want="$1" '
-        /^\[info\] Available / { on = (index($0, "Available " want " for ") > 0); next }
-        /^\[/ || /^[^ ]+ has no / { on = 0; next }
-        on && NF > 0 && $1 != "Language" { print $1 }
-    ' "$sublog"
-}
-
 fetch_subtitles() {
-    local file="$1" name lopt=() auto
+    local file="$1" name lopt=() auto_codes f base
     page="$2"
     [ -n "$page" ] || return 0
 
     name="${file##*/}"; stem="${name%.*}"
     sdir="$stage/subs"; sublog="$stage/subs.log"
     rm -rf -- "$sdir"; mkdir -p -- "$sdir" || return 0
+    fetched_subs=()
     echo "QSPHASE|Fetching subtitles"
 
     [ -n "$langs" ] && lopt=(--sub-langs "$langs")
+    # This pass lists both tables and downloads any matching manual subtitles.
     subs_call --list-subs --no-simulate --write-subs "${lopt[@]}"
-    auto="$(sub_codes "automatic captions")"
 
-    # Respect the language selection: do not silently replace a requested
-    # language with an unrelated subtitle track just because it is available.
-    # If no matching manual track was saved, try matching automatic captions.
-    if ! have_subs && [ "$subs" = auto ] && [ "$kind" = video ] \
-            && printf '%s\n' "$auto" | grep -q -- '-orig$'; then
-        subs_call --write-auto-subs "${lopt[@]}"
+    # Add matching automatic captions only where no manual track for that
+    # language was offered. The helper uses the same table parsing and track
+    # grouping as the download sheet, so a mixed manual+auto choice works.
+    auto_codes="$(python3 -I "$script_dir/subtitle-tracks.py" \
+        --auto-codes-from-log "$sublog" "$langs" 2>/dev/null)"
+    if [ -n "$auto_codes" ]; then
+        subs_call --write-auto-subs --sub-langs "$auto_codes"
     fi
 
-    find "$sdir" -maxdepth 1 -type f \( -name '*.srt' -o -name '*.vtt' \) \
-        -exec mv -f -- {} "$out"/ \; 2>/dev/null
+    while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        base="${f##*/}"
+        if mv -f -- "$f" "$out/$base"; then
+            fetched_subs+=("$out/$base")
+        fi
+    done < <(find "$sdir" -maxdepth 1 -type f \( -name '*.srt' -o -name '*.vtt' \) -print | sort)
     return 0
 }
 
@@ -406,7 +453,7 @@ elif ! started; then
             else
                 echo "QSPHASE|Connecting to the original page"
             fi
-            run "$url" && ok=0
+            run_with_cookie_login "$url" && ok=0
             ;;
     esac
     if [ "$ok" -ne 0 ] && [ "$x_source" = yes ] && ! started; then
@@ -454,10 +501,10 @@ fi
 if [ "$ok" -ne 0 ] && [ -n "$query" ] && ! started; then
     if [ "$allow_similar" = yes ]; then
         echo "QSPHASE|Searching for a matching audio or video upload"
-        run "ytsearch1:$query" && ok=0
+        run_with_cookie_login "ytsearch1:$query" && ok=0
         if [ "$ok" -ne 0 ] && ! started; then
             echo "QSPHASE|Trying another source"
-            run "scsearch1:$query" && ok=0
+            run_with_cookie_login "scsearch1:$query" && ok=0
         fi
     else
         echo "QSASK|$resolve_error"
@@ -490,6 +537,12 @@ if [ "$ok" -eq 0 ]; then
 
     if [ "$subs" != off ] && [ -n "$file" ]; then
         fetch_subtitles "$file" "$(tail -n 1 "$pageurl")"
+        if [ "$kind" = "video" ] && [ "$subs" = "attach" ] \
+                && [ "${#fetched_subs[@]}" -gt 0 ] && [ -f "$file" ]; then
+            echo "QSPHASE|Attaching the selected subtitles to the video"
+            python3 -I "$script_dir/embed-subtitles.py" "$file" "${fetched_subs[@]}" \
+                || echo "WARN: the subtitles could not be attached; they remain beside the video" >&2
+        fi
     fi
     echo "QSPHASE|Saving the finished file to your library"
     printf 'QSMETA:%s\n' "$(tail -n 1 "$meta")"

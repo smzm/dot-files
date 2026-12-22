@@ -35,6 +35,12 @@ Singleton {
     property var article: emptyArticle()
     property string pendingArticleId: ""
     property string articleRequestId: ""
+    // A tweet video can move to a full-screen surface on its monitor while
+    // the same player keeps running.
+    property bool videoFullscreen: false
+    property string videoFullscreenScreen: ""
+    property var videoController: null
+    property var videoSurface: null
 
     property var queue: []
     readonly property string script: Quickshell.shellPath("popups/feeds/scripts/rss-ctl.py")
@@ -50,6 +56,8 @@ Singleton {
     // ---- settings, with defaults for before the first answer ----
     readonly property bool unreadOnly: settings.unreadOnly === true
     readonly property int autoReadHours: settings.autoReadHours !== undefined ? settings.autoReadHours : 0
+    // Refresh on the timer and when the reader opens. Manual refresh still works.
+    readonly property bool autoRefresh: settings.autoRefresh !== false
     readonly property int refreshMinutes: settings.refreshMinutes !== undefined ? settings.refreshMinutes : 30
     readonly property bool iconFollowsText: settings.iconFollowsText !== false
     // Posts scrolled past in the list are marked read.
@@ -168,11 +176,31 @@ Singleton {
     function emptyArticle(title, url) {
         return {
             title: title || "", url: url || "", content: "", engine: "", note: "",
-            blocks: [], image: "", author: "", site: "", minutes: 0
+            blocks: [], image: "", media: [], author: "", site: "", minutes: 0
         }
     }
 
+    function enterTweetVideoFullscreen(controller, screenName) {
+        if (!controller)
+            return
+        videoController = controller
+        videoFullscreenScreen = String(screenName || "")
+        videoFullscreen = true
+    }
+
+    function exitTweetVideoFullscreen() {
+        videoFullscreen = false
+        videoFullscreenScreen = ""
+        videoSurface = null
+    }
+
+    function clearTweetVideo() {
+        exitTweetVideoFullscreen()
+        videoController = null
+    }
+
     function open(post) {
+        clearTweetVideo()
         articlePostId = post.id
         articleError = ""
         articleLoading = true
@@ -223,6 +251,7 @@ Singleton {
             blocks: Array.isArray(data.blocks) && data.blocks.length > 0
                 ? data.blocks : Feeds.paragraphs(data.content),
             image: data.image || "",
+            media: Array.isArray(data.media) ? data.media : [],
             author: data.author || "",
             site: data.site || "",
             minutes: data.minutes || 0
@@ -230,6 +259,7 @@ Singleton {
     }
 
     function closeArticle() {
+        clearTweetVideo()
         articlePostId = ""
         pendingArticleId = ""
         articleLoading = false
@@ -402,7 +432,7 @@ Singleton {
     Timer {
         interval: 60000
         repeat: true
-        running: root.feeds.length > 0
+        running: root.feeds.length > 0 && root.autoRefresh && root.refreshMinutes > 0
         triggeredOnStart: true
         onTriggered: {
             if (Date.now() - root.lastRefresh >= root.refreshMinutes * 60000)

@@ -1186,13 +1186,13 @@ class LoginTests(unittest.TestCase):
             self.assertTrue(s["profiles"]["u1"]["authSaved"])
             self.assertEqual(s["last"], "u1")
 
-    def test_a_failed_connection_does_not_count_as_a_saved_login(self):
+    def test_the_login_is_kept_after_a_failure_that_is_not_about_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             _, error, s = self.connect(
                 tmp, ("alice", "secret"), up_error="Timed out", last="u-previous"
             )
             self.assertEqual(error, "Timed out")
-            self.assertFalse(s["profiles"]["u1"].get("authSaved"))
+            self.assertTrue(s["profiles"]["u1"]["authSaved"])
             self.assertEqual(s["last"], "u-previous")
 
     def test_wrong_password_asks_again_and_shows_the_reason(self):

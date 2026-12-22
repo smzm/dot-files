@@ -28,7 +28,7 @@ PanelWindow {
         top: BarState.bottomDocked ? 0 : (pill ? Math.round(pill.y) : 0)
         bottom: BarState.bottomDocked && pill
             ? Math.round(Theme.barHeight - pill.y - pill.height) : 0
-        left: pill ? Math.round(pill.x) : 0
+        left: pill ? Math.round(pill.x + pill.shiftX) : 0
     }
     implicitWidth: pill ? pill.width : 48
     implicitHeight: pill ? pill.height : 26
@@ -78,7 +78,7 @@ PanelWindow {
     EqualizerBars {
         // Compensate for the pill's fractional position: layer-shell margins
         // are whole pixels but the bar layout is not.
-        x: root.pill ? root.pill.x - Math.round(root.pill.x) : 0
+        x: root.pill ? root.pill.x + root.pill.shiftX - Math.round(root.pill.x + root.pill.shiftX) : 0
         y: root.pill ? root.pill.y - Math.round(root.pill.y) : 0
         width: parent.width
         height: parent.height

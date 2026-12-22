@@ -1,5 +1,7 @@
 import QtQuick
 import QtQuick.Effects
+import QtMultimedia
+import Quickshell.Widgets
 import "Feeds.js" as Feeds
 import "../../common/PersianCalendar.js" as PC
 import "../../common"
@@ -29,6 +31,7 @@ Rectangle {
     id: card
 
     property bool active: false
+    property string screenName: ""
     property bool managing: false
     // The feed whose details are open on the manage page.
     property string openFeed: ""
@@ -45,6 +48,20 @@ Rectangle {
         ? articlePost.title : (FeedData.article.title || "Article")
     readonly property bool articleRtl: Feeds.isRtl(articleHeadline)
     readonly property var articleBlocks: FeedData.article.blocks || []
+    readonly property var articleMedia: FeedData.article.media || []
+    // Posts from X are shown as the tweet itself: author, text and media.
+    readonly property bool articleIsTweet: FeedData.article.engine === "post"
+    readonly property bool articleHasContent: articleIsTweet || articleBlocks.length > 0
+    readonly property string articleAuthorName: {
+        const title = FeedData.article.author || (articleFeed ? articleFeed.title : "") || ""
+        const handle = articleFeed && articleFeed.handle ? String(articleFeed.handle) : ""
+        const suffix = handle ? " (@" + handle + ")" : ""
+        if (suffix !== "" && title.toLocaleLowerCase().endsWith(suffix.toLocaleLowerCase()))
+            return title.slice(0, title.length - suffix.length)
+        return title || (handle ? "@" + handle : "Post")
+    }
+    readonly property string articleAuthorHandle: articleFeed && articleFeed.handle
+        ? "@" + articleFeed.handle : ""
     readonly property string articleDate: {
         if (!articlePost || !articlePost.date)
             return ""
@@ -56,6 +73,8 @@ Rectangle {
         return Qt.formatDate(d, "d MMM yyyy")
     }
     readonly property string articleReadTime: {
+        if (articleIsTweet)
+            return ""
         const m = FeedData.article.minutes || 0
         if (m <= 0)
             return ""
@@ -72,6 +91,7 @@ Rectangle {
 
     // For the tests.
     readonly property alias postList: list
+    readonly property alias autoRefreshSwitch: autoRefreshToggle
     readonly property alias scrollReadSwitch: scrollReadToggle
     readonly property alias lightpandaSwitch: lightpandaToggle
     readonly property alias imagesSwitch: imagesToggle
@@ -162,6 +182,10 @@ Rectangle {
         if (active) {
             now = Date.now()
             Qt.callLater(noteVisible)
+            // Opening the feed reader checks every feed for new posts when
+            // automatic fetching is switched on.
+            if (FeedData.autoRefresh)
+                FeedData.refresh()
         } else {
             seenIds = ({})
             FeedData.releaseHeld()
@@ -233,7 +257,7 @@ Rectangle {
             same = ids[i] === rowIds[i]
         if (same)
             return
-        const keep = list.contentY
+        const keep = list.contentY - list.originY
         rows.clear()
         for (const id of ids)
             rows.append({ pid: id })
@@ -242,7 +266,8 @@ Rectangle {
             lastView = view
             list.positionViewAtBeginning()
         } else {
-            list.contentY = keep
+            list.forceLayout()
+            list.contentY = list.originY + keep
             list.returnToBounds()
         }
         Qt.callLater(noteVisible)
@@ -407,6 +432,350 @@ Rectangle {
             asynchronous: true
             smooth: true
             mipmap: true
+        }
+    }
+
+    // A photo, video or animated GIF attached to a tweet, shown inline in
+    // the reader. Videos start paused on their poster and gain a seek bar,
+    // time, volume and fullscreen controls.
+    component TweetMedia: Item {
+        id: mediaRoot
+
+        property var media: null
+        property bool started: false
+        property real pendingSeekMs: -1
+        property string screenName: ""
+        property real cellWidth: 0
+        property real minHeight: 130
+        property real maxHeight: 520
+        property bool live: true
+
+        readonly property string kind: media && media.type ? String(media.type) : "photo"
+        readonly property bool isVideo: kind === "video" || kind === "animated_gif"
+        readonly property bool isGif: kind === "animated_gif"
+        readonly property bool hasControls: kind === "video"
+        readonly property string videoUrl: media && media.url ? String(media.url) : ""
+        readonly property string poster: {
+            if (!media)
+                return ""
+            if (isVideo)
+                return media.poster ? String(media.poster) : ""
+            return media.url ? String(media.url) : ""
+        }
+        readonly property real ratio: {
+            const w = Number(media && media.width) || 0
+            const h = Number(media && media.height) || 0
+            return w > 0 && h > 0 ? w / h : 16 / 9
+        }
+        readonly property real frameHeight: Math.round(Math.max(minHeight, Math.min(maxHeight, width / ratio)))
+        readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
+        readonly property bool sourceReady: started
+            && (player.mediaStatus === MediaPlayer.LoadedMedia
+                || player.mediaStatus === MediaPlayer.BufferedMedia
+                || player.mediaStatus === MediaPlayer.BufferingMedia
+                || player.mediaStatus === MediaPlayer.StalledMedia
+                || player.mediaStatus === MediaPlayer.EndOfMedia)
+        readonly property real positionMs: pendingSeekMs >= 0
+            ? pendingSeekMs : player.position
+        readonly property real durationMs: player.duration > 0
+            ? player.duration : (Number(media && media.duration) || 0)
+        readonly property real volume: audio.volume
+        readonly property bool muted: audio.muted
+        readonly property bool fullscreen: FeedData.videoFullscreen
+            && FeedData.videoController === mediaRoot
+        readonly property bool controlsShown: hasControls
+            && (mediaHover.hovered || !playing || !started || videoControls.busy)
+
+        function startPlayback() {
+            if (!isVideo)
+                return
+            if (!started) {
+                started = true
+                player.source = videoUrl
+                player.play()
+            }
+        }
+
+        function togglePlayback() {
+            if (!isVideo)
+                return
+            if (!started) {
+                startPlayback()
+            } else if (player.playbackState === MediaPlayer.PlayingState) {
+                player.pause()
+            } else {
+                if (player.mediaStatus === MediaPlayer.EndOfMedia
+                        && (durationMs <= 0 || player.position >= durationMs - 100)) {
+                    pendingSeekMs = -1
+                    player.position = 0
+                }
+                player.play()
+            }
+        }
+
+        function seekTo(ms) {
+            if (!isVideo || durationMs <= 0)
+                return
+            const target = Math.max(0, Math.min(durationMs, Number(ms) || 0))
+            // Before the media is loaded (or while it is still loading) a
+            // position assignment is lost, so remember it and apply it once
+            // the player reports loaded/buffered media.
+            if (!sourceReady) {
+                pendingSeekMs = target
+                return
+            }
+            pendingSeekMs = -1
+            player.position = target
+        }
+
+        function setVolume(value) {
+            const next = Math.max(0, Math.min(1, Number(value) || 0))
+            audio.volume = next
+            if (next > 0)
+                audio.muted = false
+        }
+
+        function toggleMute() {
+            audio.muted = !audio.muted
+        }
+
+        function toggleFullscreen() {
+            if (fullscreen) {
+                FeedData.exitTweetVideoFullscreen()
+                return
+            }
+            FeedData.enterTweetVideoFullscreen(mediaRoot, mediaRoot.screenName)
+        }
+
+        width: cellWidth > 0 ? cellWidth : (parent ? parent.width : 0)
+        height: frameHeight
+
+        onLiveChanged: {
+            if (!live) {
+                player.stop()
+                player.source = ""
+                mediaRoot.started = false
+                mediaRoot.pendingSeekMs = -1
+            }
+        }
+
+        // A closed popup shows nothing: drop the video unless it is fullscreen.
+        Connections {
+            target: card
+            function onActiveChanged() {
+                if (!card.active && !mediaRoot.fullscreen) {
+                    player.stop()
+                    player.source = ""
+                    mediaRoot.started = false
+                    mediaRoot.pendingSeekMs = -1
+                }
+            }
+        }
+
+        onMediaChanged: {
+            player.stop()
+            player.source = ""
+            mediaRoot.started = false
+            mediaRoot.pendingSeekMs = -1
+        }
+
+        HoverHandler {
+            id: mediaHover
+            enabled: mediaRoot.isVideo
+            cursorShape: mediaRoot.isVideo ? Qt.PointingHandCursor : Qt.ArrowCursor
+        }
+
+        ClippingRectangle {
+            anchors.fill: parent
+            radius: 14
+            color: "#0B0B0C"
+
+            // The poster (or the photo itself) sits under the video output.
+            Image {
+                id: posterImage
+
+                anchors.fill: parent
+                visible: !mediaRoot.started || !mediaRoot.isVideo
+                source: mediaRoot.poster
+                sourceSize.width: 1000
+                fillMode: Image.PreserveAspectFit
+                asynchronous: true
+                smooth: true
+                mipmap: true
+            }
+
+            VideoOutput {
+                id: videoOut
+
+                anchors.fill: parent
+                visible: mediaRoot.started
+                fillMode: VideoOutput.PreserveAspectFit
+            }
+
+            MediaPlayer {
+                id: player
+
+                // Fullscreen moves the same player to the overlay surface.
+                // Keep drawing inline until that surface has actually been
+                // claimed, so there is no black frame during the hand-off.
+                videoOutput: mediaRoot.fullscreen && FeedData.videoSurface
+                    ? FeedData.videoSurface : videoOut
+                audioOutput: AudioOutput {
+                    id: audio
+                    volume: 0.9
+                }
+                loops: mediaRoot.isGif ? MediaPlayer.Infinite : 1
+
+                onMediaStatusChanged: {
+                    if (mediaRoot.pendingSeekMs >= 0
+                            && (mediaStatus === MediaPlayer.LoadedMedia
+                                || mediaStatus === MediaPlayer.BufferedMedia)) {
+                        const target = mediaRoot.pendingSeekMs
+                        mediaRoot.pendingSeekMs = -1
+                        player.position = target
+                    }
+                }
+            }
+
+            // Play/pause and the whole surface can be clicked.
+            MouseArea {
+                id: mediaMouse
+
+                anchors.fill: parent
+                enabled: mediaRoot.isVideo
+                hoverEnabled: mediaRoot.isVideo
+                cursorShape: mediaRoot.isVideo ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: mediaRoot.togglePlayback()
+                onWheel: wheel => { wheel.accepted = false }
+            }
+
+            // GIF badge (videos show their duration in the controls).
+            Rectangle {
+                visible: mediaRoot.isGif
+                anchors { left: parent.left; bottom: parent.bottom; margins: 10 }
+                width: label.implicitWidth + 14
+                height: 22
+                radius: 7
+                color: "#B3000000"
+
+                Text {
+                    id: label
+                    anchors.centerIn: parent
+                    text: "GIF"
+                    color: "#FFFFFF"
+                    font.family: Theme.font
+                    font.pixelSize: 9 * Theme.fontScale
+                    font.weight: Font.DemiBold
+                }
+            }
+
+            // Big play mark while paused.
+            Rectangle {
+                anchors.centerIn: parent
+                width: 54
+                height: 54
+                radius: 27
+                color: "#A6000000"
+                visible: mediaRoot.isVideo && (!mediaRoot.playing || !mediaRoot.started)
+                    && !videoControls.busy
+                opacity: visible ? 1 : 0
+
+                Icon {
+                    anchors.centerIn: parent
+                    name: mediaRoot.playing ? "pause" : "play"
+                    size: 22
+                    color: "#FFFFFF"
+                }
+
+                Behavior on opacity { NumberAnimation { duration: 140 } }
+            }
+
+            TweetVideoControls {
+                id: videoControls
+
+                anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                controller: mediaRoot
+                visible: mediaRoot.hasControls
+                opacity: mediaRoot.controlsShown ? 1 : 0
+
+                Behavior on opacity { NumberAnimation { duration: 160 } }
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 14
+            color: "transparent"
+            border.width: 1
+            border.color: Theme.border
+        }
+    }
+
+    // A tweet's photos and videos in the familiar layout: one attachment at
+    // full width, otherwise pairs side by side, with an odd last item full
+    // width. Every attachment is shown.
+    component TweetGallery: Column {
+        id: gallery
+
+        property var items: []
+        property bool live: true
+        property string screenName: ""
+        readonly property real gap: 6
+
+        readonly property var rows: {
+            const list = Array.isArray(items) ? items : []
+            const out = []
+            let i = 0
+            while (i < list.length) {
+                const left = list.length - i
+                if (left === 1 || left === 3) {
+                    out.push({ full: true, a: list[i], b: null })
+                    i += 1
+                } else {
+                    out.push({ full: false, a: list[i], b: i + 1 < list.length ? list[i + 1] : null })
+                    i += 2
+                }
+            }
+            return out
+        }
+
+        width: parent ? parent.width : 0
+        spacing: gap
+
+        Repeater {
+            model: gallery.rows
+
+            delegate: Item {
+                id: rowItem
+
+                required property var modelData
+                readonly property real cellWidth: modelData.b
+                    ? Math.floor((gallery.width - gallery.gap) / 2)
+                    : gallery.width
+
+                width: gallery.width
+                height: Math.max(left.height, right.visible ? right.height : 0)
+
+                TweetMedia {
+                    id: left
+                    media: rowItem.modelData.a
+                    screenName: gallery.screenName
+                    cellWidth: rowItem.cellWidth
+                    maxHeight: rowItem.modelData.b ? 360 : 520
+                    live: gallery.live
+                }
+
+                TweetMedia {
+                    id: right
+                    visible: !!rowItem.modelData.b
+                    x: rowItem.cellWidth + gallery.gap
+                    media: rowItem.modelData.b
+                    screenName: gallery.screenName
+                    cellWidth: rowItem.cellWidth
+                    maxHeight: 360
+                    live: gallery.live
+                }
+            }
         }
     }
 
@@ -1090,7 +1459,7 @@ Rectangle {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
-                    text: FeedData.feeds.length === 0 ? "Add a feed, or the address of a site that has one."
+                    text: FeedData.feeds.length === 0 ? "Add a feed, a site address, or a public @X account."
                         : FeedData.unreadOnly && FeedData.posts.length > 0 ? "Nothing unread in this view."
                         : "Refresh to fetch the latest posts."
                     color: Theme.textMuted
@@ -1152,7 +1521,7 @@ Rectangle {
                         Field {
                             id: addField
                             width: parent.width - addButton.width - 8
-                            placeholder: "Feed or website address"
+                            placeholder: "Feed, website, or @X account"
                             maxLength: 500
                             onAccepted: card.submitFeed()
                         }
@@ -1591,26 +1960,68 @@ Rectangle {
 
                     Item { width: 1; height: 16 }
 
+                    Item {
+                        width: parent.width
+                        height: 34
+
+                        Column {
+                            anchors { left: parent.left; right: autoRefreshToggle.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                            spacing: 2
+
+                            Text {
+                                text: "Auto refresh feeds"
+                                color: Theme.text
+                                font.family: Theme.font
+                                font.pixelSize: 12 * Theme.fontScale
+                            }
+
+                            Text {
+                                width: parent.width
+                                elide: Text.ElideRight
+                                text: FeedData.refreshMinutes === 0
+                                    ? "Only when the reader opens."
+                                    : "Fetch on a timer and when the reader opens."
+                                color: Theme.textMuted
+                                opacity: 0.8
+                                font.family: Theme.font
+                                font.pixelSize: 10 * Theme.fontScale
+                            }
+                        }
+
+                        Toggle {
+                            id: autoRefreshToggle
+                            anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                            on: FeedData.autoRefresh
+                            onToggled: value => FeedData.setSetting("autoRefresh", value)
+                        }
+                    }
+
+                    Item { visible: FeedData.autoRefresh; width: 1; height: 16 }
+
                     Text {
+                        visible: FeedData.autoRefresh
                         text: "Refresh every"
                         color: Theme.text
                         font.family: Theme.font
                         font.pixelSize: 12 * Theme.fontScale
                     }
 
-                    Item { width: 1; height: 8 }
+                    Item { visible: FeedData.autoRefresh; width: 1; height: 8 }
 
                     Flow {
+                        visible: FeedData.autoRefresh
                         width: parent.width
                         spacing: 6
 
                         Repeater {
-                            model: [15, 30, 60, 120, 360]
+                            model: [0, 15, 30, 60, 120, 360]
 
                             delegate: Chip {
                                 required property int modelData
 
-                                label: modelData < 60 ? modelData + " min" : (modelData / 60) + " h"
+                                label: modelData === 0 ? "Never"
+                                    : modelData < 60 ? modelData + " min"
+                                    : (modelData / 60) + " h"
                                 selected: FeedData.refreshMinutes === modelData
                                 onClicked: FeedData.setSetting("refreshMinutes", modelData)
                             }
@@ -1820,6 +2231,7 @@ Rectangle {
                         text: FeedData.articleLoading
                             ? (FeedData.useLightpanda ? "Opening with Lightpanda\u2026" : "Opening\u2026")
                             : FeedData.article.engine === "lightpanda" ? "Rendered with Lightpanda"
+                            : card.articleIsTweet ? "Post from X"
                             : FeedData.article.note !== "" ? "In-app reader \u00B7 " + FeedData.article.note
                             : "In-app reader"
                         elide: Text.ElideRight
@@ -2044,6 +2456,7 @@ Rectangle {
                         Flow {
                             id: byline
 
+                            visible: !card.articleIsTweet
                             readonly property bool rtl: card.articleRtl
                             width: parent.width
                             spacing: 7
@@ -2076,9 +2489,92 @@ Rectangle {
 
                         Item { width: 1; height: 8 }
 
+                        // Tweet author: avatar, display name, handle and date.
+                        Item {
+                            visible: card.articleIsTweet
+                            width: parent.width
+                            height: 46
+
+                            SourceIcon {
+                                id: tweetAvatar
+                                anchors.verticalCenter: parent.verticalCenter
+                                feed: card.articleFeed
+                                size: 42
+                            }
+
+                            Column {
+                                anchors {
+                                    left: tweetAvatar.right; leftMargin: 10
+                                    right: parent.right; verticalCenter: parent.verticalCenter
+                                }
+                                spacing: 2
+
+                                Text {
+                                    width: parent.width
+                                    text: card.articleAuthorName
+                                    elide: Text.ElideRight
+                                    color: Theme.text
+                                    font.family: Feeds.needsPersianFont(text) ? Theme.persianFont : Theme.font
+                                    font.pixelSize: 14 * Theme.fontScale
+                                    font.weight: Font.Bold
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    elide: Text.ElideRight
+                                    text: card.articleAuthorHandle
+                                        + (card.articleDate !== "" ? " \u00B7 " + card.articleDate : "")
+                                    color: Theme.textMuted
+                                    font.family: Feeds.needsPersianFont(text) ? Theme.persianFont : Theme.font
+                                    font.pixelSize: 10 * Theme.fontScale
+                                }
+                            }
+                        }
+
+                        Item { visible: card.articleIsTweet; width: 1; height: 14 }
+
+                        // The tweet itself, with line breaks kept as written.
+                        Text {
+                            id: tweetText
+
+                            readonly property bool fa: Feeds.needsPersianFont(text)
+                            visible: card.articleIsTweet && text !== ""
+                            width: parent.width
+                            text: card.articleIsTweet ? (FeedData.article.content || "") : ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            horizontalAlignment: Feeds.isRtl(text) ? Text.AlignRight : Text.AlignLeft
+                            color: Theme.text
+                            font.family: fa ? Theme.persianFont : Theme.font
+                            font.pixelSize: Math.round(articleReader.bodySize * (fa ? 1.12 : 1.12))
+                            lineHeight: fa ? 1.75 : 1.45
+                            lineHeightMode: Text.ProportionalHeight
+                        }
+
+                        Item {
+                            visible: card.articleIsTweet && card.articleMedia.length > 0
+                            width: 1
+                            height: 14
+                        }
+
+                        TweetGallery {
+                            visible: card.articleMedia.length > 0
+                            width: parent.width
+                            items: card.articleMedia
+                            screenName: card.screenName
+                            live: card.articleVisible && !card.managing
+                        }
+
+                        Item {
+                            visible: card.articleIsTweet && card.articleMedia.length > 0
+                            width: 1
+                            height: 14
+                        }
+
                         Text {
                             id: articleTitle
 
+                            visible: !card.articleIsTweet
                             width: parent.width
                             text: card.articleHeadline
                             wrapMode: Text.Wrap
@@ -2094,6 +2590,7 @@ Rectangle {
                         }
 
                         Item {
+                            visible: !card.articleIsTweet
                             width: parent.width
                             height: 3 + 20
 
@@ -2109,7 +2606,7 @@ Rectangle {
 
                         // The article, one block at a time.
                         Repeater {
-                            model: card.articleBlocks
+                            model: card.articleIsTweet ? [] : card.articleBlocks
 
                             delegate: Item {
                                 id: blk
@@ -2204,10 +2701,10 @@ Rectangle {
                         }
 
                         // Footer: where it came from, and a way out to the page.
-                        Item { width: 1; height: 10; visible: card.articleBlocks.length > 0 }
+                        Item { width: 1; height: 10; visible: card.articleHasContent }
 
                         Rectangle {
-                            visible: card.articleBlocks.length > 0
+                            visible: card.articleHasContent
                             width: parent.width
                             height: 1
                             color: Theme.border
@@ -2216,7 +2713,7 @@ Rectangle {
                         Item { width: 1; height: 14 }
 
                         Column {
-                            visible: card.articleBlocks.length > 0
+                            visible: card.articleHasContent
                             width: parent.width
                             spacing: 10
 
@@ -2235,7 +2732,7 @@ Rectangle {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 implicitHeight: 32
                                 kind: "tonal"
-                                label: "Open original"
+                                label: card.articleIsTweet ? "View on X" : "Open original"
                                 icon: "globe"
                                 enabled: !!card.articlePost && !!card.articlePost.link
                                 onClicked: FeedData.openExternal(card.articlePost)

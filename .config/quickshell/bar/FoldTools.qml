@@ -21,15 +21,26 @@ import "../popups/reminders"
 Item {
     id: root
 
-    property bool open: false
+    // Set to a tool's name to show just that tool, without the "<" button:
+    // that is a tool which was moved out of the group.
+    property string single: ""
+    readonly property bool open: single !== "" || BarState.toolsOpen
     property bool showReminder: true
     property bool showNotes: true
     property bool showFeeds: true
     property bool showFlashcards: true
     property bool showNotifications: true
-    readonly property int visibleToolCount: (showReminder ? 1 : 0)
-        + (showNotes ? 1 : 0) + (showFeeds ? 1 : 0) + (showFlashcards ? 1 : 0)
-        + (showNotifications ? 1 : 0)
+    function enabledTool(name) {
+        return name === "reminder" ? showReminder : name === "notes" ? showNotes
+            : name === "feeds" ? showFeeds : name === "flashcards" ? showFlashcards
+            : showNotifications
+    }
+    // The tools shown here, left to right.
+    readonly property var tools: single !== "" ? (enabledTool(single) ? [single] : [])
+        : BarState.orderedTools.filter(t => enabledTool(t) && BarState.toolsOut.indexOf(t) < 0)
+    readonly property int visibleToolCount: tools.length
+    // Where the strip of tools starts, in this item's coordinates.
+    readonly property real stripLeft: reveal.x + toolRow.x
     readonly property bool anyToolEnabled: visibleToolCount > 0
     // True while the reminder popup is showing, so its button stays lit.
     property bool reminderActive: false
@@ -94,10 +105,11 @@ Item {
     }
 
     readonly property int gap: 8
-    readonly property real toolsWidth: toolRow.implicitWidth + gap
+    readonly property real toolsWidth: toolRow.implicitWidth + (single !== "" ? 0 : gap)
 
     implicitHeight: 26
-    implicitWidth: toggle.width + toolsWidth * ease(progress)
+    implicitWidth: single !== "" ? (tools.length ? 26 : 0)
+        : toggle.width + toolsWidth * ease(progress)
 
     onOpenChanged: {
         if (open)
@@ -194,12 +206,17 @@ Item {
     component Slot: Item {
         id: slot
 
-        property int order: 0
+        // Nearest the "<" leaves first.
+        readonly property int order: Math.max(0, root.tools.length - 1 - place)
+        property string name: ""
         default property alias content: holder.data
+        readonly property int place: root.tools.indexOf(name)
         readonly property real p: root.toolProgress(order)
         readonly property real slideX:
             (reveal.width - toolRow.x - slot.x) * (1 - slot.p)
 
+        visible: place >= 0
+        x: Math.max(0, place) * 32
         width: 26
         height: 26
         opacity: Math.min(1, p * 1.5)
@@ -221,25 +238,25 @@ Item {
     Item {
         id: reveal
 
-        anchors { right: toggle.left; verticalCenter: parent.verticalCenter }
+        x: root.single !== "" ? 0 : toggle.x - width
+        anchors.verticalCenter: parent.verticalCenter
         width: root.toolsWidth
         height: parent.height
         clip: true
         visible: root.progress > 0.001
 
-        Row {
+        // Placed by hand rather than in a Row, so the order can be changed.
+        Item {
             id: toolRow
 
-            anchors { right: parent.right; rightMargin: root.gap; verticalCenter: parent.verticalCenter }
-            spacing: 6
+            implicitWidth: root.tools.length ? root.tools.length * 32 - 6 : 0
+            width: implicitWidth
+            height: 26
+            anchors { right: parent.right; rightMargin: root.single !== "" ? 0 : root.gap; verticalCenter: parent.verticalCenter }
 
             Slot {
                 id: feedsSlot
-                // Left-most visible tool, so it leaves last.
-                visible: root.showFeeds
-                order: (root.showNotifications ? 1 : 0)
-                    + (root.showNotes ? 1 : 0) + (root.showReminder ? 1 : 0)
-                    + (root.showFlashcards ? 1 : 0)
+                name: "feeds"
 
                 ToolButton {
                     id: feedsBtn
@@ -256,10 +273,7 @@ Item {
 
             Slot {
                 id: flashcardsSlot
-                // Just left of the reminder button.
-                visible: root.showFlashcards
-                order: (root.showNotifications ? 1 : 0) + (root.showNotes ? 1 : 0)
-                    + (root.showReminder ? 1 : 0)
+                name: "flashcards"
 
                 ToolButton {
                     id: flashcardsBtn
@@ -276,8 +290,7 @@ Item {
 
             Slot {
                 id: reminderSlot
-                visible: root.showReminder
-                order: (root.showNotifications ? 1 : 0) + (root.showNotes ? 1 : 0)
+                name: "reminder"
 
                 ToolButton {
                     id: reminderBtn
@@ -294,8 +307,7 @@ Item {
 
             Slot {
                 id: notesSlot
-                visible: root.showNotes
-                order: root.showNotifications ? 1 : 0
+                name: "notes"
 
                 ToolButton {
                     id: notesBtn
@@ -311,8 +323,7 @@ Item {
 
             Slot {
                 id: notifySlot
-                visible: root.showNotifications
-                order: 0
+                name: "notification"
 
                 ToolButton {
                     id: notifyBtn
@@ -336,6 +347,7 @@ Item {
     Rectangle {
         id: toggle
 
+        visible: root.single === ""
         anchors { right: parent.right; verticalCenter: parent.verticalCenter }
         width: 26
         height: 26
@@ -362,7 +374,7 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: root.open = !root.open
+            onClicked: BarState.toolsOpen = !BarState.toolsOpen
         }
     }
 }

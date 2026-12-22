@@ -5,6 +5,7 @@ import Quickshell.Io
 import "bar"
 import "dock"
 import "popups/media"
+import "popups/feeds"
 import "popups/pass"
 import "popups/reminders"
 import "popups/scheduler"
@@ -133,5 +134,11 @@ ShellRoot {
     Variants {
         model: Quickshell.screens
         FullScreenVideo {}
+    }
+
+    // Full-screen tweet video from the feed reader.
+    Variants {
+        model: Quickshell.screens
+        FeedVideoFullscreen {}
     }
 }

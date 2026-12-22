@@ -7,7 +7,7 @@ them. Standard library only.
 
     rss-ctl.py state
     rss-ctl.py refresh [feed id]
-    rss-ctl.py add-feed <url> [group id]
+    rss-ctl.py add-feed <url or @x account> [group id]
     rss-ctl.py remove-feed <feed id>
     rss-ctl.py rename-feed <feed id> <title>
     rss-ctl.py move-feed <feed id> <group id, or empty for none>
@@ -58,8 +58,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HOME = Path.home()
-STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "quickshell"
-CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache") / "quickshell" / "feed-icons"
+STATE_DIR = (
+    Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "quickshell"
+)
+CACHE_DIR = (
+    Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache")
+    / "quickshell"
+    / "feed-icons"
+)
 STORE = STATE_DIR / "feeds.json"
 LOCK = STATE_DIR / "feeds.lock"
 
@@ -81,10 +87,52 @@ MAX_FEEDS = 100
 MAX_GROUPS = 40
 MAX_NAME = 60
 MAX_TITLE = 300
+X_TIMELINE_URL = "https://syndication.twitter.com/srv/timeline-profile/screen-name/{}"
+# Keep X requests rare and spaced out so its public timeline endpoint never
+# rate-limits the reader. Requests for one account are cached for at least this
+# long, different accounts are fetched one at a time, and a 429 pauses all X
+# fetching for a cooldown window.
+X_MIN_INTERVAL_MS = 15 * 60 * 1000
+X_REQUEST_GAP = 3.0
+X_BATCH_LIMIT = 5
+# Bumped whenever saved X posts need to be re-fetched to pick up new fields
+# (for example photo and video attachments).
+X_MEDIA_VERSION = 1
+X_COOLDOWN_MS = 30 * 60 * 1000
+X_COOLDOWN_MIN_MS = 15 * 60 * 1000
+X_HOSTS = {"x.com", "twitter.com", "mobile.x.com", "mobile.twitter.com"}
+# Public, no-key mirror used only to hydrate media for tweets saved before
+# attachments were stored, or when the public timeline omitted them.
+FX_STATUS_URL = "https://api.fxtwitter.com/status/{}"
+X_STATUS_PATH = re.compile(r"/status/(\d+)")
+X_MEDIA_BITRATE_CAP = 2_500_000
+X_RESERVED = {
+    "about",
+    "account",
+    "compose",
+    "download",
+    "explore",
+    "home",
+    "help",
+    "i",
+    "intent",
+    "login",
+    "logout",
+    "messages",
+    "notifications",
+    "privacy",
+    "search",
+    "settings",
+    "share",
+    "signup",
+    "tos",
+}
 
 DEFAULT_SETTINGS = {
     # Hours a post may stay unread before it is marked read. 0 = never.
     "autoReadHours": 0,
+    # Automatically refresh feeds on the timer and when the reader opens.
+    "autoRefresh": True,
     # Minutes between automatic refreshes.
     "refreshMinutes": 30,
     # Posts kept per feed; the oldest go first.
@@ -108,11 +156,18 @@ DEFAULT_SETTINGS = {
 }
 SETTING_LIMITS = {
     "autoReadHours": (0, 24 * 60),
-    "refreshMinutes": (5, 24 * 60),
+    "refreshMinutes": (0, 24 * 60),
     "maxPerFeed": (10, 500),
     "readerSize": (0, 4),
 }
-BOOL_SETTINGS = ("unreadOnly", "iconFollowsText", "markOnScroll", "useLightpanda", "readerImages")
+BOOL_SETTINGS = (
+    "autoRefresh",
+    "unreadOnly",
+    "iconFollowsText",
+    "markOnScroll",
+    "useLightpanda",
+    "readerImages",
+)
 
 
 def now_ms():
@@ -129,15 +184,25 @@ def fail(message):
 
 
 class FeedError(Exception):
-    pass
+    def __init__(self, message, code=0, retry_after=0):
+        super().__init__(message)
+        self.code = code
+        self.retry_after = retry_after
 
 
 # ---------------------------------------------------------------- storage ---
 
 
 def empty_store():
-    return {"feeds": [], "groups": [], "posts": [], "settings": dict(DEFAULT_SETTINGS),
-            "lastRefresh": 0}
+    return {
+        "feeds": [],
+        "groups": [],
+        "posts": [],
+        "settings": dict(DEFAULT_SETTINGS),
+        "lastRefresh": 0,
+        "xCooldownUntil": 0,
+        "xMediaVersion": 0,
+    }
 
 
 def load():
@@ -155,6 +220,14 @@ def load():
         store["settings"].update(clean_settings(data["settings"]))
     try:
         store["lastRefresh"] = int(data.get("lastRefresh", 0))
+    except (TypeError, ValueError):
+        pass
+    try:
+        store["xCooldownUntil"] = int(data.get("xCooldownUntil", 0))
+    except (TypeError, ValueError):
+        pass
+    try:
+        store["xMediaVersion"] = int(data.get("xMediaVersion", 0))
     except (TypeError, ValueError):
         pass
     return store
@@ -317,12 +390,16 @@ def parse_feed(data, base_url):
             if local(entry.tag) != "entry":
                 continue
             link = atom_link(entry)
-            posts.append({
-                "guid": child_text(entry, "id") or link,
-                "title": clean_text(child_text(entry, "title")),
-                "link": urllib.parse.urljoin(base_url, link),
-                "date": parse_date(child_text(entry, "published", "updated", "date")),
-            })
+            posts.append(
+                {
+                    "guid": child_text(entry, "id") or link,
+                    "title": clean_text(child_text(entry, "title")),
+                    "link": urllib.parse.urljoin(base_url, link),
+                    "date": parse_date(
+                        child_text(entry, "published", "updated", "date")
+                    ),
+                }
+            )
     elif kind in ("rss", "rdf"):
         channel = next((c for c in root if local(c.tag) == "channel"), root)
         title = clean_text(child_text(channel, "title"))
@@ -332,12 +409,16 @@ def parse_feed(data, base_url):
             items = [c for c in root if local(c.tag) == "item"]
         for item in items:
             link = child_text(item, "link")
-            posts.append({
-                "guid": child_text(item, "guid") or link,
-                "title": clean_text(child_text(item, "title")),
-                "link": urllib.parse.urljoin(base_url, link),
-                "date": parse_date(child_text(item, "pubDate", "date", "published", "updated")),
-            })
+            posts.append(
+                {
+                    "guid": child_text(item, "guid") or link,
+                    "title": clean_text(child_text(item, "title")),
+                    "link": urllib.parse.urljoin(base_url, link),
+                    "date": parse_date(
+                        child_text(item, "pubDate", "date", "published", "updated")
+                    ),
+                }
+            )
     else:
         raise FeedError("Not a feed")
     out = []
@@ -350,6 +431,324 @@ def parse_feed(data, base_url):
             post["link"] = ""
         out.append(post)
     return title, urllib.parse.urljoin(base_url, site) if site else "", out
+
+
+# --------------------------------------------------------------- X accounts ---
+
+NEXT_DATA = re.compile(
+    r'<script[^>]*\bid=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>', re.S | re.I
+)
+X_HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
+
+
+def valid_x_handle(handle):
+    return bool(X_HANDLE.match(handle or "")) and handle.casefold() not in X_RESERVED
+
+
+def x_handle_from_input(text):
+    """The public X handle in `@name`, `x.com/name` or `twitter.com/name`."""
+    text = (text or "").strip()
+    if text.startswith("@"):
+        handle = text[1:]
+        return handle if valid_x_handle(handle) else None
+    candidate = text if "://" in text else "https://" + text
+    try:
+        parts = urllib.parse.urlsplit(candidate)
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https"):
+        return None
+    host = parts.netloc.lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host not in X_HOSTS:
+        return None
+    segments = [part for part in parts.path.split("/") if part]
+    if not segments:
+        return None
+    handle = segments[0][1:] if segments[0].startswith("@") else segments[0]
+    return handle if valid_x_handle(handle) else None
+
+
+def clean_tweet_text(text, limit=MAX_ARTICLE_CHARS):
+    if not text:
+        return ""
+    return html.unescape(html.unescape(text)).strip()[:limit]
+
+
+def as_int(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def pick_x_mp4(variants):
+    """The best reasonably sized MP4 variant (avoid 4K streams when possible)."""
+    mp4 = [
+        v
+        for v in (variants if isinstance(variants, list) else [])
+        if isinstance(v, dict)
+        and v.get("content_type") == "video/mp4"
+        and actual_url(str(v.get("url") or ""))
+    ]
+    if not mp4:
+        return None
+    reasonable = [
+        v
+        for v in mp4
+        if 0 < as_int(v.get("bitrate"), 0) <= X_MEDIA_BITRATE_CAP
+    ]
+    if reasonable:
+        return max(reasonable, key=lambda v: as_int(v.get("bitrate"), 0))
+    return min(mp4, key=lambda v: as_int(v.get("bitrate"), 0) or 10**12)
+
+
+def parse_x_media(tweet):
+    """Photo and video attachments of a tweet, ready for the reader."""
+    entities = tweet.get("extended_entities", {})
+    if not isinstance(entities, dict) or not entities.get("media"):
+        entities = tweet.get("entities", {})
+    raw = entities.get("media", []) if isinstance(entities, dict) else []
+    out = []
+    seen = set()
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("type") or "").lower()
+        info = item.get("original_info", {})
+        info = info if isinstance(info, dict) else {}
+        width = as_int(info.get("width"))
+        height = as_int(info.get("height"))
+        if kind == "photo":
+            url = str(
+                item.get("media_url_https") or item.get("media_url") or ""
+            ).strip()
+            if not actual_url(url) or url in seen:
+                continue
+            seen.add(url)
+            out.append({"type": "photo", "url": url, "width": width, "height": height})
+            continue
+        if kind not in ("video", "animated_gif"):
+            continue
+        video_info = item.get("video_info", {})
+        video_info = video_info if isinstance(video_info, dict) else {}
+        best = pick_x_mp4(video_info.get("variants", []))
+        if not best:
+            continue
+        url = str(best.get("url") or "").strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        ratio = video_info.get("aspect_ratio", [])
+        if (width <= 0 or height <= 0) and isinstance(ratio, list) and len(ratio) == 2:
+            width = as_int(ratio[0])
+            height = as_int(ratio[1])
+        poster = str(item.get("media_url_https") or "").strip()
+        if not actual_url(poster):
+            poster = ""
+        out.append(
+            {
+                "type": "animated_gif" if kind == "animated_gif" else "video",
+                "url": url,
+                "poster": poster,
+                "width": width,
+                "height": height,
+                "duration": as_int(video_info.get("duration_millis")),
+            }
+        )
+    return out
+
+
+def actual_url(url):
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
+
+
+def fetch_fx_media(link):
+    """Media for a saved tweet via the public fxtwitter mirror.
+
+    Returns None when the lookup failed (so it can be retried later), or a
+    list (possibly empty when the tweet truly has no attachments)."""
+    match = X_STATUS_PATH.search(link or "")
+    if not match:
+        return []
+    try:
+        data, _, _ = fetch(
+            FX_STATUS_URL.format(match.group(1)),
+            {"Accept": "application/json"},
+        )
+        payload = json.loads(data.decode("utf-8", "replace"))
+    except (FeedError, urllib.error.URLError, OSError, ValueError):
+        return None
+    tweet = payload.get("tweet") if isinstance(payload, dict) else None
+    if not isinstance(tweet, dict):
+        return None
+    block = tweet.get("media")
+    block = block if isinstance(block, dict) else {}
+    items = block.get("all")
+    if not isinstance(items, list):
+        items = []
+        for key in ("photos", "videos", "gifs"):
+            part = block.get(key)
+            if isinstance(part, list):
+                items.extend(part)
+    out = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("type") or "").lower()
+        width = as_int(item.get("width"))
+        height = as_int(item.get("height"))
+        if kind == "photo":
+            url = str(item.get("url") or "").strip()
+            if not actual_url(url) or url in seen:
+                continue
+            seen.add(url)
+            out.append({"type": "photo", "url": url, "width": width, "height": height})
+            continue
+        if kind not in ("video", "gif", "animated_gif"):
+            continue
+        variants = item.get("variants")
+        if not isinstance(variants, list):
+            formats = item.get("formats")
+            variants = [
+                {
+                    "content_type": "video/mp4",
+                    "bitrate": as_int(f.get("bitrate"), 0),
+                    "url": f.get("url"),
+                }
+                for f in (formats if isinstance(formats, list) else [])
+                if isinstance(f, dict) and f.get("container") == "mp4"
+            ]
+        best = pick_x_mp4(variants)
+        if best is None:
+            direct = str(item.get("url") or "").strip()
+            if not actual_url(direct):
+                continue
+            url = direct
+        else:
+            url = str(best.get("url") or "").strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        poster = str(item.get("thumbnail_url") or "").strip()
+        if not actual_url(poster):
+            poster = ""
+        try:
+            duration = int(float(item.get("duration") or 0) * 1000)
+        except (TypeError, ValueError):
+            duration = 0
+        out.append(
+            {
+                "type": "animated_gif" if kind in ("gif", "animated_gif") else "video",
+                "url": url,
+                "poster": poster,
+                "width": width,
+                "height": height,
+                "duration": duration,
+            }
+        )
+    return out
+
+
+def parse_x_timeline(data, handle):
+    """(title, site, posts, avatar) from X's public syndication timeline page.
+
+    Raises FeedError when the account is missing, private or X returned no
+    usable timeline. Only public accounts work; no login or API key is used.
+    """
+    page = data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data)
+    match = NEXT_DATA.search(page)
+    if not match:
+        raise FeedError("X did not return a public timeline")
+    try:
+        payload = json.loads(match.group(1))
+    except (TypeError, ValueError):
+        raise FeedError("X returned an unreadable timeline")
+    props = payload.get("props", {}) if isinstance(payload, dict) else {}
+    page_props = props.get("pageProps", {}) if isinstance(props, dict) else {}
+    context = (
+        page_props.get("contextProvider", {}) if isinstance(page_props, dict) else {}
+    )
+    if isinstance(context, dict) and context.get("hasResults") is False:
+        raise FeedError("No public X account named @" + handle)
+    timeline = page_props.get("timeline", {}) if isinstance(page_props, dict) else {}
+    entries = timeline.get("entries", []) if isinstance(timeline, dict) else []
+    if not isinstance(entries, list):
+        entries = []
+
+    screen = handle
+    display = ""
+    avatar = ""
+    posts = []
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("type") != "tweet":
+            continue
+        content = entry.get("content", {})
+        tweet = content.get("tweet", {}) if isinstance(content, dict) else {}
+        if not isinstance(tweet, dict):
+            continue
+        tid = str(tweet.get("id_str") or tweet.get("id") or "").strip()
+        if not tid:
+            continue
+        user = tweet.get("user", {}) if isinstance(tweet.get("user"), dict) else {}
+        user_screen = str(user.get("screen_name") or "").strip()
+        if user_screen.casefold() == handle.casefold():
+            screen = user_screen
+            display = str(user.get("name") or "").strip() or display
+            avatar = str(user.get("profile_image_url_https") or "").strip() or avatar
+        raw_text = str(tweet.get("full_text") or tweet.get("text") or "")
+        media = parse_x_media(tweet)
+        # X appends t.co links for attached media; the reader shows the media
+        # itself, so keep those short links out of the tweet text.
+        media_entities = tweet.get("extended_entities", {})
+        if not isinstance(media_entities, dict) or not media_entities.get("media"):
+            media_entities = tweet.get("entities", {})
+        raw_media = (
+            media_entities.get("media", []) if isinstance(media_entities, dict) else []
+        )
+        for item in raw_media if isinstance(raw_media, list) else []:
+            short = str(item.get("url") or "").strip() if isinstance(item, dict) else ""
+            if short:
+                raw_text = raw_text.replace(short, "")
+        raw_text = re.sub(r"[ \t]+\n", "\n", raw_text)
+        raw_text = re.sub(r"[ \t]{2,}", " ", raw_text)
+        raw_text = re.sub(r"\n{3,}", "\n\n", raw_text).strip()
+        text = clean_tweet_text(raw_text)
+        if any(m["type"] == "video" for m in media):
+            fallback = "Video"
+        elif any(m["type"] == "animated_gif" for m in media):
+            fallback = "GIF"
+        elif media:
+            fallback = "Photo"
+        else:
+            fallback = "(untitled)"
+        permalink = str(tweet.get("permalink") or "").strip()
+        if permalink.startswith(("http://", "https://")):
+            link = permalink
+        elif permalink:
+            link = urllib.parse.urljoin("https://x.com/", permalink.lstrip("/"))
+        else:
+            link = "https://x.com/%s/status/%s" % (urllib.parse.quote(handle), tid)
+        post = {
+            "guid": tid,
+            "title": clean_text(text, MAX_TITLE) or fallback,
+            "link": link,
+            "date": parse_date(tweet.get("created_at", "")),
+            "content": text,
+        }
+        if media:
+            post["media"] = media
+        posts.append(post)
+
+    title = (display + " (@" + screen + ")") if display else "@" + screen
+    site = "https://x.com/" + urllib.parse.quote(screen)
+    return title, site, posts, avatar
 
 
 # -------------------------------------------------------------- networking ---
@@ -381,12 +780,15 @@ def fetch(url, headers=None, limit=MAX_BYTES, truncate=False):
     body larger than limit is cut to limit instead of rejected."""
     if not valid_url(url):
         raise FeedError("Only http and https addresses work")
-    request = urllib.request.Request(url, headers={
-        "User-Agent": USER_AGENT,
-        "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.5",
-        "Accept-Encoding": "identity",
-        **(headers or {}),
-    })
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.5",
+            "Accept-Encoding": "identity",
+            **(headers or {}),
+        },
+    )
     try:
         with OPENER.open(request, timeout=TIMEOUT) as response:
             data = response.read(limit if truncate else limit + 1)
@@ -396,7 +798,40 @@ def fetch(url, headers=None, limit=MAX_BYTES, truncate=False):
     except urllib.error.HTTPError as error:
         if error.code == 304:
             raise
-        raise FeedError("HTTP %d" % error.code)
+        retry_after = 0
+        raw_retry = ""
+        try:
+            raw_retry = (
+                (error.headers.get("Retry-After") or "").strip()
+                if error.headers
+                else ""
+            )
+        except (AttributeError, OSError):
+            pass
+        if raw_retry:
+            try:
+                retry_after = max(0, int(raw_retry))
+            except ValueError:
+                try:
+                    when = email.utils.parsedate_to_datetime(raw_retry)
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=timezone.utc)
+                    retry_after = max(
+                        0, int((when - datetime.now(timezone.utc)).total_seconds())
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    retry_after = 0
+        if not retry_after and error.headers:
+            # X reports its limit window as a Unix timestamp.
+            raw_reset = (error.headers.get("x-rate-limit-reset") or "").strip()
+            if raw_reset:
+                try:
+                    retry_after = max(0, int(raw_reset) - int(time.time()))
+                except ValueError:
+                    retry_after = 0
+        raise FeedError(
+            "HTTP %d" % error.code, code=error.code, retry_after=retry_after
+        )
     except urllib.error.URLError as error:
         raise FeedError(str(error.reason)[:80] or "Could not connect")
     except (TimeoutError, OSError):
@@ -417,30 +852,82 @@ class ArticleTextExtractor(HTMLParser):
     """
 
     BLOCKS = {
-        "address", "article", "blockquote", "br", "dd", "div", "dl",
-        "dt", "figcaption", "h1", "h2", "h3", "h4", "h5", "h6",
-        "hr", "li", "main", "ol", "p", "pre", "section", "table",
-        "td", "th", "tr", "ul",
+        "address",
+        "article",
+        "blockquote",
+        "br",
+        "dd",
+        "div",
+        "dl",
+        "dt",
+        "figcaption",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "hr",
+        "li",
+        "main",
+        "ol",
+        "p",
+        "pre",
+        "section",
+        "table",
+        "td",
+        "th",
+        "tr",
+        "ul",
     }
     SKIP = {
-        "script", "style", "noscript", "svg", "nav", "footer", "header",
-        "aside", "form", "button", "iframe", "object", "canvas", "template",
+        "script",
+        "style",
+        "noscript",
+        "svg",
+        "nav",
+        "footer",
+        "header",
+        "aside",
+        "form",
+        "button",
+        "iframe",
+        "object",
+        "canvas",
+        "template",
     }
     VOID = {
-        "area", "base", "br", "col", "embed", "hr", "img", "input",
-        "link", "meta", "param", "source", "track", "wbr",
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
     }
     PRIMARY_CLASS = re.compile(
         r"(?:^|[-_ ])(?:article|content|entry|post|story|main)(?:$|[-_ ])", re.I
     )
     NOISE_CLASS = re.compile(
         r"(?:^|[-_ ])(?:ad|ads|advert|banner|breadcrumb|cookie|menu|nav|"
-        r"header|newsletter|related|share|sidebar|social|toolbar)(?:$|[-_ ])", re.I
+        r"header|newsletter|related|share|sidebar|social|toolbar)(?:$|[-_ ])",
+        re.I,
     )
     META_KEYS = {
-        "og:image": "image", "og:image:url": "image", "og:image:secure_url": "image",
-        "twitter:image": "image", "twitter:image:src": "image",
-        "author": "author", "og:site_name": "site",
+        "og:image": "image",
+        "og:image:url": "image",
+        "og:image:secure_url": "image",
+        "twitter:image": "image",
+        "twitter:image:src": "image",
+        "author": "author",
+        "og:site_name": "site",
     }
     HEADING_LEVEL = {"h1": 1, "h2": 1, "h3": 2}
 
@@ -481,8 +968,10 @@ class ArticleTextExtractor(HTMLParser):
                 return
 
     def _flush(self):
-        for buf, out, linked in ((self.buf_primary, self.blocks_primary, "links_primary"),
-                                 (self.buf_fallback, self.blocks_fallback, "links_fallback")):
+        for buf, out, linked in (
+            (self.buf_primary, self.blocks_primary, "links_primary"),
+            (self.buf_fallback, self.blocks_fallback, "links_fallback"),
+        ):
             link_chars = getattr(self, linked)
             setattr(self, linked, 0)
             if not buf:
@@ -490,7 +979,9 @@ class ArticleTextExtractor(HTMLParser):
             raw = "".join(buf).replace("\xa0", " ")
             buf.clear()
             if self.kind == "pre":
-                text = "\n".join(line.rstrip() for line in raw.strip("\n").splitlines()).strip("\n")
+                text = "\n".join(
+                    line.rstrip() for line in raw.strip("\n").splitlines()
+                ).strip("\n")
                 if not text.strip():
                     continue
             else:
@@ -498,8 +989,11 @@ class ArticleTextExtractor(HTMLParser):
                 text = "\n".join(line for line in lines if line)
                 if len(text) < 2:
                     continue
-            block = {"type": self.kind, "text": text,
-                     "links": min(1.0, link_chars / max(1, len(text)))}
+            block = {
+                "type": self.kind,
+                "text": text,
+                "links": min(1.0, link_chars / max(1, len(text))),
+            }
             if self.kind == "heading":
                 block["level"] = self.level
             out.append(block)
@@ -540,8 +1034,11 @@ class ArticleTextExtractor(HTMLParser):
 
         classes = ((attrs.get("class") or "") + " " + (attrs.get("id") or "")).strip()
         role = (attrs.get("role") or "").lower()
-        hidden = ("hidden" in attrs or (attrs.get("aria-hidden") or "").lower() == "true"
-                  or (attrs.get("type") or "").lower() == "hidden")
+        hidden = (
+            "hidden" in attrs
+            or (attrs.get("aria-hidden") or "").lower() == "true"
+            or (attrs.get("type") or "").lower() == "hidden"
+        )
         if tag in self.SKIP or hidden or self.NOISE_CLASS.search(classes):
             if tag not in self.VOID:
                 self.skip_depth = 1
@@ -552,9 +1049,12 @@ class ArticleTextExtractor(HTMLParser):
         if tag == "title":
             self.in_title = True
 
-        primary = (tag in ("article", "main") or role == "main"
-                   or (attrs.get("itemprop") or "").lower() == "articlebody"
-                   or bool(self.PRIMARY_CLASS.search(classes)))
+        primary = (
+            tag in ("article", "main")
+            or role == "main"
+            or (attrs.get("itemprop") or "").lower() == "articlebody"
+            or bool(self.PRIMARY_CLASS.search(classes))
+        )
         if primary:
             self.saw_primary = True
             self.primary_depth += 1
@@ -580,13 +1080,23 @@ class ArticleTextExtractor(HTMLParser):
             self.in_title = False
         # Close through the matching open tag. This also handles common
         # wrappers such as <div class="article-content">, not only <main>.
-        match = next((i for i in range(len(self.tag_stack) - 1, -1, -1)
-                      if self.tag_stack[i][0] == tag), -1)
+        match = next(
+            (
+                i
+                for i in range(len(self.tag_stack) - 1, -1, -1)
+                if self.tag_stack[i][0] == tag
+            ),
+            -1,
+        )
         if match >= 0:
             closed = self.tag_stack[match:]
             del self.tag_stack[match:]
-            self.link_depth = max(0, self.link_depth - sum(1 for name, _ in closed if name == "a"))
-            self.primary_depth = max(0, self.primary_depth - sum(1 for _, primary in closed if primary))
+            self.link_depth = max(
+                0, self.link_depth - sum(1 for name, _ in closed if name == "a")
+            )
+            self.primary_depth = max(
+                0, self.primary_depth - sum(1 for _, primary in closed if primary)
+            )
         if tag in self.BLOCKS and tag != "br":
             self._boundary()
             self._set_kind()
@@ -631,7 +1141,9 @@ class ArticleTextExtractor(HTMLParser):
         preferred = self._format(self.primary)
         fallback = self._format(self.fallback)
         # A meaningful article container wins; otherwise use body text.
-        return (preferred if self.saw_primary and preferred else fallback)[:MAX_ARTICLE_CHARS]
+        return (preferred if self.saw_primary and preferred else fallback)[
+            :MAX_ARTICLE_CHARS
+        ]
 
     def blocks(self, titles=()):
         """The article as typed blocks: its own title, then what follows.
@@ -642,9 +1154,21 @@ class ArticleTextExtractor(HTMLParser):
         `titles` are the names the article goes by (the page title and the
         feed's title for it)."""
         self._flush()
-        chosen = self.blocks_primary if self.saw_primary and self.blocks_primary else self.blocks_fallback
-        keys = [k for k in (self._key(t) for t in ([titles] if isinstance(titles, str) else titles)) if len(k) >= 6]
-        items = [b for b in chosen if b["type"] == "heading" or b["links"] <= LINK_LIMIT]
+        chosen = (
+            self.blocks_primary
+            if self.saw_primary and self.blocks_primary
+            else self.blocks_fallback
+        )
+        keys = [
+            k
+            for k in (
+                self._key(t) for t in ([titles] if isinstance(titles, str) else titles)
+            )
+            if len(k) >= 6
+        ]
+        items = [
+            b for b in chosen if b["type"] == "heading" or b["links"] <= LINK_LIMIT
+        ]
 
         def is_title(block):
             if block["type"] != "heading":
@@ -654,7 +1178,7 @@ class ArticleTextExtractor(HTMLParser):
 
         at = next((i for i, b in enumerate(items) if is_title(b)), -1)
         if at >= 0:
-            below = items[at + 1:]
+            below = items[at + 1 :]
             # Only cut when real text follows the title.
             if sum(len(b["text"]) for b in below if b["type"] == "p") >= 40:
                 items = below
@@ -662,7 +1186,11 @@ class ArticleTextExtractor(HTMLParser):
                 items = below
         out, total = [], 0
         for block in items:
-            if out and out[-1]["type"] == block["type"] and out[-1]["text"] == block["text"]:
+            if (
+                out
+                and out[-1]["type"] == block["type"]
+                and out[-1]["text"] == block["text"]
+            ):
                 continue
             total += len(block["text"])
             if total > MAX_ARTICLE_CHARS or len(out) >= MAX_BLOCKS:
@@ -762,14 +1290,21 @@ def extract_html(page, fallback_title, base_url=""):
     title = parser.title or fallback_title
     blocks = parser.blocks([title, fallback_title])
     site = parser.meta.get("site", "").strip().lower()
-    if blocks and site and blocks[0]["type"] != "pre" and blocks[0]["text"].strip().lower() == site:
+    if (
+        blocks
+        and site
+        and blocks[0]["type"] != "pre"
+        and blocks[0]["text"].strip().lower() == site
+    ):
         blocks = blocks[1:]
     content = "\n".join(b["text"] for b in blocks)[:MAX_ARTICLE_CHARS]
     author = parser.meta.get("author", "")
     extras = {
         "blocks": blocks,
         "image": article_image(parser.meta.get("image", ""), base_url),
-        "author": "" if author.lower().startswith(("http://", "https://")) else author[:80],
+        "author": ""
+        if author.lower().startswith(("http://", "https://"))
+        else author[:80],
         "site": parser.meta.get("site", "")[:80],
         "minutes": reading_minutes(content),
     }
@@ -792,9 +1327,17 @@ def command_article(pid):
         with locked():
             store = load()
             post = next((p for p in store["posts"] if p.get("id") == pid), None)
+            feed = (
+                next(
+                    (f for f in store["feeds"] if f.get("id") == post.get("feed")),
+                    {},
+                )
+                if post
+                else {}
+            )
             wanted = store["settings"].get("useLightpanda", True) is not False
     except OSError:
-        post, wanted = None, True
+        post, feed, wanted = None, {}, True
     if not post:
         emit({"ok": False, "id": pid, "error": "This post is no longer available"})
         return 1
@@ -802,6 +1345,49 @@ def command_article(pid):
     if not valid_url(url):
         emit({"ok": False, "id": pid, "error": "This post has no readable web address"})
         return 1
+
+    # X posts arrive with their text and media already saved, so opening one
+    # shows the tweet itself instead of trying to scrape the JavaScript-only
+    # page. The key is present even when the tweet has no text.
+    if "content" in post:
+        saved = post.get("content", "")
+        media = post.get("media", [])
+        if not media and not post.get("mediaChecked"):
+            found = fetch_fx_media(url)
+            if found is not None:
+                media = found
+                try:
+                    with locked():
+                        latest = load()
+                        target = next(
+                            (p for p in latest["posts"] if p.get("id") == pid),
+                            None,
+                        )
+                        if target is not None:
+                            if media:
+                                target["media"] = media
+                            target["mediaChecked"] = True
+                            save(latest)
+                except OSError:
+                    pass
+        emit(
+            {
+                "ok": True,
+                "id": pid,
+                "title": post.get("title", "Post"),
+                "url": url,
+                "content": saved,
+                "engine": "post",
+                "note": "",
+                "blocks": blocks_from_text(saved),
+                "image": "",
+                "media": media,
+                "author": feed.get("title", ""),
+                "site": feed.get("site", ""),
+                "minutes": reading_minutes(saved),
+            }
+        )
+        return 0
 
     note = ""
     if wanted and not looks_like_pdf(url):
@@ -811,13 +1397,23 @@ def command_article(pid):
         else:
             try:
                 title, content, extras = extract_html(
-                    render_with_lightpanda(binary, url), post.get("title", "Article"), url)
+                    render_with_lightpanda(binary, url),
+                    post.get("title", "Article"),
+                    url,
+                )
                 if len(content) >= MIN_ARTICLE_CHARS:
-                    emit({
-                        "ok": True, "id": pid, "title": title, "url": url,
-                        "content": content, "engine": "lightpanda", "note": "",
-                        **extras,
-                    })
+                    emit(
+                        {
+                            "ok": True,
+                            "id": pid,
+                            "title": title,
+                            "url": url,
+                            "content": content,
+                            "engine": "lightpanda",
+                            "note": "",
+                            **extras,
+                        }
+                    )
                     return 0
                 note = "Lightpanda found no readable text"
             except FeedError as error:
@@ -826,14 +1422,20 @@ def command_article(pid):
     try:
         data, final, response = fetch(
             url,
-            {"Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.5"},
+            {
+                "Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.5"
+            },
             limit=MAX_ARTICLE_BYTES,
         )
-        content_type = response.get_content_type() if hasattr(response, "get_content_type") else ""
+        content_type = (
+            response.get_content_type() if hasattr(response, "get_content_type") else ""
+        )
         is_pdf = content_type == "application/pdf" or data.startswith(b"%PDF-")
         if is_pdf:
             if not shutil.which("pdftotext"):
-                raise FeedError("This is a PDF paper. Install Poppler (pdftotext) to read it here")
+                raise FeedError(
+                    "This is a PDF paper. Install Poppler (pdftotext) to read it here"
+                )
             try:
                 extracted = subprocess.run(
                     ["pdftotext", "-layout", "-", "-"],
@@ -847,28 +1449,49 @@ def command_article(pid):
                 raise FeedError("Could not extract text from this PDF")
             if extracted.returncode != 0:
                 raise FeedError("Could not extract text from this PDF")
-            content = ArticleTextExtractor._format([extracted.stdout.decode("utf-8", "replace")])
+            content = ArticleTextExtractor._format(
+                [extracted.stdout.decode("utf-8", "replace")]
+            )
             title = post.get("title", "Paper")
-            extras = {"blocks": blocks_from_text(content), "image": "", "author": "",
-                      "site": "", "minutes": reading_minutes(content)}
+            extras = {
+                "blocks": blocks_from_text(content),
+                "image": "",
+                "author": "",
+                "site": "",
+                "minutes": reading_minutes(content),
+            }
         else:
-            if content_type and content_type not in ("text/html", "application/xhtml+xml"):
-                raise FeedError("The source did not return an HTML article or PDF paper")
-            charset = response.get_content_charset() if hasattr(response, "get_content_charset") else None
+            if content_type and content_type not in (
+                "text/html",
+                "application/xhtml+xml",
+            ):
+                raise FeedError(
+                    "The source did not return an HTML article or PDF paper"
+                )
+            charset = (
+                response.get_content_charset()
+                if hasattr(response, "get_content_charset")
+                else None
+            )
             title, content, extras = extract_html(
-                data.decode(charset or "utf-8", "replace"), post.get("title", "Article"), final)
+                data.decode(charset or "utf-8", "replace"),
+                post.get("title", "Article"),
+                final,
+            )
         if len(content) < MIN_ARTICLE_CHARS:
             raise FeedError("Could not find readable text on this source")
-        emit({
-            "ok": True,
-            "id": pid,
-            "title": title,
-            "url": final,
-            "content": content,
-            "engine": "direct",
-            "note": note,
-            **extras,
-        })
+        emit(
+            {
+                "ok": True,
+                "id": pid,
+                "title": title,
+                "url": final,
+                "content": content,
+                "engine": "direct",
+                "note": note,
+                **extras,
+            }
+        )
         return 0
     except FeedError as error:
         emit({"ok": False, "id": pid, "error": str(error)})
@@ -892,7 +1515,11 @@ def discover_feed(page, base):
     for attrs in link_tags(page):
         rels = attrs.get("rel", "").lower().split()
         kind = attrs.get("type", "").lower()
-        if "alternate" in rels and ("rss" in kind or "atom" in kind) and attrs.get("href"):
+        if (
+            "alternate" in rels
+            and ("rss" in kind or "atom" in kind)
+            and attrs.get("href")
+        ):
             return urllib.parse.urljoin(base, attrs["href"])
     return ""
 
@@ -909,7 +1536,9 @@ def sniff_extension(data):
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "webp"
     head = data[:400].lstrip().lower()
-    if head.startswith(b"<svg") or (head.startswith(b"<?xml") and b"<svg" in data[:600].lower()):
+    if head.startswith(b"<svg") or (
+        head.startswith(b"<?xml") and b"<svg" in data[:600].lower()
+    ):
         return "svg"
     return ""
 
@@ -918,8 +1547,9 @@ def icon_candidates(site):
     """Where a site's small picture may be, best first."""
     out = []
     try:
-        data, final, _ = fetch(site, {"Accept": "text/html,*/*;q=0.5"}, limit=300 * 1024,
-                               truncate=True)
+        data, final, _ = fetch(
+            site, {"Accept": "text/html,*/*;q=0.5"}, limit=300 * 1024, truncate=True
+        )
         page = data.decode("utf-8", "replace")
         scored = []
         for attrs in link_tags(page):
@@ -934,7 +1564,13 @@ def icon_candidates(site):
             score = 0 if "png" in ptype or href.lower().endswith(".png") else 1
             if "apple-touch-icon" in rels:
                 score += 1
-            scored.append((score, abs(size - 48) if size else 40, urllib.parse.urljoin(final, href)))
+            scored.append(
+                (
+                    score,
+                    abs(size - 48) if size else 40,
+                    urllib.parse.urljoin(final, href),
+                )
+            )
         out.extend(url for _, _, url in sorted(scored))
         base = final
     except (FeedError, urllib.error.URLError, OSError):
@@ -944,11 +1580,8 @@ def icon_candidates(site):
     return out
 
 
-def fetch_icon(feed_id, site):
-    """Return the disk-cached site icon, fetching it only when not cached."""
-    if not site or not valid_url(site):
-        return ""
-
+def cached_icon(feed_id):
+    """The cached icon path, "" for a fresh miss marker, or None to fetch."""
     # The feed store may temporarily lose its icon path (for example after a
     # restore). Check the cache itself before doing any network work.
     try:
@@ -962,10 +1595,15 @@ def fetch_icon(feed_id, site):
         miss.unlink(missing_ok=True)
     except OSError:
         pass
+    return None
 
-    for url in icon_candidates(site)[:4]:
+
+def store_icon(feed_id, urls):
+    for url in urls[:4]:
         try:
-            data, _, _ = fetch(url, {"Accept": "image/*,*/*;q=0.5"}, limit=MAX_ICON_BYTES)
+            data, _, _ = fetch(
+                url, {"Accept": "image/*,*/*;q=0.5"}, limit=MAX_ICON_BYTES
+            )
         except (FeedError, urllib.error.URLError, OSError):
             continue
         ext = sniff_extension(data)
@@ -990,8 +1628,107 @@ def fetch_icon(feed_id, site):
     return ""
 
 
+def fetch_icon(feed_id, site):
+    """Return the disk-cached site icon, fetching it only when not cached."""
+    if not site or not valid_url(site):
+        return ""
+    cached = cached_icon(feed_id)
+    if cached is not None:
+        return cached
+    return store_icon(feed_id, icon_candidates(site))
+
+
+def fetch_x_avatar(feed_id, avatar_url, site=""):
+    cached = cached_icon(feed_id)
+    if cached is not None:
+        return cached
+    if valid_url(avatar_url):
+        return store_icon(feed_id, [avatar_url])
+    if site and valid_url(site):
+        return fetch_icon(feed_id, site)
+    return ""
+
+
+def fetch_x_timeline(handle, headers=None):
+    """Fetch and parse one public X account's syndication timeline."""
+    url = X_TIMELINE_URL.format(urllib.parse.quote(handle, safe=""))
+    try:
+        data, final, response = fetch(
+            url,
+            {
+                "Accept": "text/html,application/xhtml+xml,*/*;q=0.5",
+                **(headers or {}),
+            },
+        )
+    except FeedError as error:
+        if error.code == 429:
+            raise FeedError(
+                "X is rate-limiting requests; try again later",
+                code=429,
+                retry_after=error.retry_after,
+            )
+        raise
+    title, site, posts, avatar = parse_x_timeline(data, handle)
+    return title, site, posts, avatar, response
+
+
+def x_cooldown_until(error):
+    wait = X_COOLDOWN_MS
+    if getattr(error, "retry_after", 0) > 0:
+        wait = max(X_COOLDOWN_MIN_MS, int(error.retry_after) * 1000)
+    return now_ms() + wait
+
+
+def save_x_cooldown(until):
+    try:
+        with locked():
+            store = load()
+            store["xCooldownUntil"] = max(
+                int(store.get("xCooldownUntil", 0) or 0), int(until)
+            )
+            save(store)
+    except OSError:
+        pass
+
+
+def pull_x(feed):
+    """Download one X account's public posts. Returns a result dict."""
+    headers = {}
+    if feed.get("etag"):
+        headers["If-None-Match"] = feed["etag"]
+    if feed.get("modified"):
+        headers["If-Modified-Since"] = feed["modified"]
+    result = {"id": feed["id"], "error": "", "posts": None}
+    handle = str(feed.get("handle") or "").strip()
+    if not handle:
+        handle = x_handle_from_input(feed.get("url", "")) or ""
+    if not handle:
+        result["error"] = "This X account has no name"
+        return result
+    result["x_requested"] = True
+    try:
+        title, site, posts, avatar, response = fetch_x_timeline(handle, headers)
+        result.update(
+            posts=posts,
+            title=title,
+            site=site,
+            avatar=avatar,
+            etag=response.get("ETag", ""),
+            modified=response.get("Last-Modified", ""),
+        )
+    except urllib.error.HTTPError:
+        pass  # 304: nothing new
+    except FeedError as error:
+        result["error"] = str(error)
+        if error.code == 429:
+            result["x_cooldown_until"] = x_cooldown_until(error)
+    return result
+
+
 def pull(feed):
     """Download one feed. Returns a result dict; never raises."""
+    if feed.get("kind") == "x":
+        return pull_x(feed)
     headers = {}
     if feed.get("etag"):
         headers["If-None-Match"] = feed["etag"]
@@ -1001,8 +1738,13 @@ def pull(feed):
     try:
         data, final, response = fetch(feed["url"], headers)
         title, site, posts = parse_feed(data, final)
-        result.update(posts=posts, title=title, site=site,
-                      etag=response.get("ETag", ""), modified=response.get("Last-Modified", ""))
+        result.update(
+            posts=posts,
+            title=title,
+            site=site,
+            etag=response.get("ETag", ""),
+            modified=response.get("Last-Modified", ""),
+        )
     except urllib.error.HTTPError:
         pass  # 304: nothing new
     except FeedError as error:
@@ -1013,39 +1755,77 @@ def pull(feed):
 def merge_posts(store, feed, posts, now):
     """Add posts we have not seen. Known ones keep their read state."""
     known = {p["id"]: p for p in store["posts"] if p.get("feed") == feed["id"]}
+    from_x = feed.get("kind") == "x"
     for post in posts:
-        pid = hashlib.sha1((feed["id"] + "|" + post["guid"]).encode("utf-8")).hexdigest()[:16]
+        pid = hashlib.sha1(
+            (feed["id"] + "|" + post["guid"]).encode("utf-8")
+        ).hexdigest()[:16]
         old = known.get(pid)
         if old:
             old["title"] = post["title"]
             if post["link"]:
                 old["link"] = post["link"]
+            if "content" in post:
+                old["content"] = post["content"]
+            if "media" in post:
+                old["media"] = post["media"]
+            if from_x:
+                old["mediaChecked"] = True
             continue
         # A post with no date counts as published when it was first seen.
         date = min(post["date"], now) if post["date"] else now
-        entry = {"id": pid, "feed": feed["id"], "title": post["title"],
-                 "link": post["link"], "date": date, "seen": now, "read": False}
+        entry = {
+            "id": pid,
+            "feed": feed["id"],
+            "title": post["title"],
+            "link": post["link"],
+            "date": date,
+            "seen": now,
+            "read": False,
+        }
+        if "content" in post:
+            entry["content"] = post["content"]
+        if "media" in post:
+            entry["media"] = post["media"]
+        if from_x:
+            entry["mediaChecked"] = True
         store["posts"].append(entry)
         known[pid] = entry
     keep = store["settings"].get("maxPerFeed", 60)
-    mine = sorted((p for p in store["posts"] if p.get("feed") == feed["id"]),
-                  key=lambda p: p.get("date", 0), reverse=True)
+    mine = sorted(
+        (p for p in store["posts"] if p.get("feed") == feed["id"]),
+        key=lambda p: p.get("date", 0),
+        reverse=True,
+    )
     drop = {p["id"] for p in mine[keep:]}
     if drop:
         store["posts"] = [p for p in store["posts"] if p["id"] not in drop]
 
 
 def apply_result(store, result, now):
+    if result.get("skip"):
+        return
     feed = next((f for f in store["feeds"] if f["id"] == result["id"]), None)
     if feed is None:  # removed while we were fetching
         return
     feed["error"] = result["error"]
     feed["checked"] = now
+    if result.get("x_requested"):
+        feed["xChecked"] = now
+        if not result.get("x_cooldown_until"):
+            store["xMediaVersion"] = X_MEDIA_VERSION
+    if result.get("x_cooldown_until"):
+        store["xCooldownUntil"] = max(
+            int(store.get("xCooldownUntil", 0) or 0),
+            int(result["x_cooldown_until"]),
+        )
     if result["posts"] is None:
         return
     if result.get("title") and not feed.get("custom"):
         feed["title"] = result["title"]
     feed["site"] = result.get("site") or feed.get("site", "")
+    if result.get("handle"):
+        feed["handle"] = result["handle"]
     feed["etag"] = result.get("etag", "")
     feed["modified"] = result.get("modified", "")
     merge_posts(store, feed, result["posts"], now)
@@ -1075,18 +1855,103 @@ def command_refresh(only=None):
     feeds = [f for f in store["feeds"] if not only or f["id"] == only]
     if not feeds:
         return command_state()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        results = list(pool.map(pull, [dict(f) for f in feeds]))
+    now = now_ms()
+    cooldown_until = int(store.get("xCooldownUntil", 0) or 0)
+    # Older stores have no X media saved yet: allow one throttled-refresh bypass
+    # so existing tweets gain their pictures and videos promptly.
+    force_x = int(store.get("xMediaVersion", 0) or 0) < X_MEDIA_VERSION
+    results = [None] * len(feeds)
+    rss_jobs = []
+    x_jobs = []
+    for index, feed in enumerate(feeds):
+        if feed.get("kind") != "x":
+            rss_jobs.append(index)
+            continue
+        last = int(feed.get("xChecked", 0) or 0)
+        if now < cooldown_until or (
+            not force_x and last and now - last < X_MIN_INTERVAL_MS
+        ):
+            results[index] = {
+                "id": feed["id"],
+                "error": "",
+                "posts": None,
+                "skip": True,
+            }
+        else:
+            x_jobs.append(index)
+
+    if rss_jobs:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            rss_results = list(
+                pool.map(pull, [dict(feeds[index]) for index in rss_jobs])
+            )
+        for index, result in zip(rss_jobs, rss_results):
+            results[index] = result
+
+    # X accounts refresh oldest first, one at a time, with a gap and a batch
+    # cap so a burst of accounts cannot trip the public endpoint's limiter.
+    x_jobs.sort(key=lambda index: int(feeds[index].get("xChecked", 0) or 0))
+    for index in x_jobs[X_BATCH_LIMIT:]:
+        results[index] = {
+            "id": feeds[index]["id"],
+            "error": "",
+            "posts": None,
+            "skip": True,
+        }
+    x_jobs = x_jobs[:X_BATCH_LIMIT]
+    for position, index in enumerate(x_jobs):
+        if position > 0:
+            time.sleep(X_REQUEST_GAP)
+        result = pull_x(dict(feeds[index]))
+        results[index] = result
+        if result.get("x_cooldown_until"):
+            cooldown_until = max(cooldown_until, int(result["x_cooldown_until"]))
+            for rest in x_jobs[position + 1 :]:
+                results[rest] = {
+                    "id": feeds[rest]["id"],
+                    "error": "",
+                    "posts": None,
+                    "skip": True,
+                }
+            break
+
     # Icons are fetched once per feed, and again if the file went missing.
     wanted = []
     for result, feed in zip(results, feeds):
         have = feed.get("icon")
         if result["posts"] is not None and (not have or not Path(have).exists()):
-            wanted.append((feed["id"], result.get("site") or feed.get("site") or feed["url"]))
+            if feed.get("kind") == "x":
+                wanted.append(
+                    (
+                        feed["id"],
+                        "x",
+                        result.get("avatar", ""),
+                        result.get("site") or feed.get("site") or feed["url"],
+                    )
+                )
+            else:
+                wanted.append(
+                    (
+                        feed["id"],
+                        "rss",
+                        "",
+                        result.get("site") or feed.get("site") or feed["url"],
+                    )
+                )
     icons = {}
     if wanted:
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            for (fid, _), path in zip(wanted, pool.map(lambda w: fetch_icon(*w), wanted)):
+            for (fid, *_), path in zip(
+                wanted,
+                pool.map(
+                    lambda w: (
+                        fetch_x_avatar(w[0], w[2], w[3])
+                        if w[1] == "x"
+                        else fetch_icon(w[0], w[3])
+                    ),
+                    wanted,
+                ),
+            ):
                 icons[fid] = path
 
     def change(store):
@@ -1104,10 +1969,74 @@ def command_refresh(only=None):
     return mutate(change)
 
 
+def command_add_x(handle, group=""):
+    store = load()
+    if len(store["feeds"]) >= MAX_FEEDS:
+        return fail("Too many feeds")
+    if group and not any(g["id"] == group for g in store["groups"]):
+        group = ""
+    if any(
+        f.get("kind") == "x"
+        and str(f.get("handle", "")).casefold() == handle.casefold()
+        for f in store["feeds"]
+    ):
+        return fail("That feed is already added")
+    if now_ms() < int(store.get("xCooldownUntil", 0) or 0):
+        return fail("X is rate-limiting requests; try again later")
+    try:
+        title, site, posts, avatar, response = fetch_x_timeline(handle)
+    except FeedError as error:
+        if error.code == 429:
+            save_x_cooldown(x_cooldown_until(error))
+        return fail(str(error))
+    except urllib.error.HTTPError:
+        return fail("The server sent nothing")
+
+    fid = uuid.uuid4().hex[:10]
+    checked = now_ms()
+    feed = {
+        "id": fid,
+        "kind": "x",
+        "handle": handle,
+        "url": "https://x.com/" + urllib.parse.quote(handle),
+        "title": title or "@" + handle,
+        "site": site,
+        "group": group,
+        "icon": "",
+        "error": "",
+        "etag": response.get("ETag", ""),
+        "modified": response.get("Last-Modified", ""),
+        "checked": checked,
+        "xChecked": checked,
+    }
+    feed["icon"] = fetch_x_avatar(fid, avatar, site)
+
+    def change(store):
+        if any(
+            f.get("kind") == "x"
+            and str(f.get("handle", "")).casefold() == handle.casefold()
+            for f in store["feeds"]
+        ) or any(f["url"].casefold() == feed["url"].casefold() for f in store["feeds"]):
+            return "That feed is already added"
+        if len(store["feeds"]) >= MAX_FEEDS:
+            return "Too many feeds"
+        store["feeds"].append(feed)
+        merge_posts(store, feed, posts, now_ms())
+        store["xMediaVersion"] = X_MEDIA_VERSION
+        return None
+
+    return mutate(change)
+
+
 def command_add_feed(url, group=""):
     url = url.strip()
+    handle = x_handle_from_input(url)
+    if handle:
+        return command_add_x(handle, group)
+    if url.startswith("@"):
+        return fail("That is not an X account name")
     if url.startswith("feed://"):
-        url = "https://" + url[len("feed://"):]
+        url = "https://" + url[len("feed://") :]
     if url and "://" not in url:
         url = "https://" + url
     if not valid_url(url):
@@ -1225,8 +2154,10 @@ def command_rename_group(gid, name):
         return fail("The group has no name")
 
     def change(store):
-        if any(g["id"] != gid and g["name"].casefold() == name.casefold()
-               for g in store["groups"]):
+        if any(
+            g["id"] != gid and g["name"].casefold() == name.casefold()
+            for g in store["groups"]
+        ):
             return "A group with that name exists"
         for group in store["groups"]:
             if group["id"] == gid:
@@ -1302,10 +2233,21 @@ def command_set(key, value):
 
 
 USAGE = {
-    "state": (0, 0), "sweep": (0, 0), "refresh": (0, 1), "article": (1, 1), "add-feed": (1, 2),
-    "remove-feed": (1, 1), "rename-feed": (2, 2), "move-feed": (2, 2),
-    "add-group": (1, 1), "rename-group": (2, 2), "remove-group": (1, 1),
-    "read": (1, 1), "unread": (1, 1), "read-many": (1, 500), "read-all": (0, 1),
+    "state": (0, 0),
+    "sweep": (0, 0),
+    "refresh": (0, 1),
+    "article": (1, 1),
+    "add-feed": (1, 2),
+    "remove-feed": (1, 1),
+    "rename-feed": (2, 2),
+    "move-feed": (2, 2),
+    "add-group": (1, 1),
+    "rename-group": (2, 2),
+    "remove-group": (1, 1),
+    "read": (1, 1),
+    "unread": (1, 1),
+    "read-many": (1, 500),
+    "read-all": (0, 1),
     "set": (2, 2),
 }
 

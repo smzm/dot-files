@@ -1138,7 +1138,18 @@ PanelWindow {
 
             SectionCard {
                 title: "Popup interaction"
-                subtitle: "Control how long a popup stays open while moving between the bar and its card."
+                subtitle: "Control when hovering opens a popup and how long it stays open."
+                ChoiceRow {
+                    label: "Open delay"
+                    description: "How long the pointer must rest on an icon. A longer delay avoids accidental opening."
+                    options: [
+                        { label: "150 ms", value: "150" },
+                        { label: "300 ms", value: "300" },
+                        { label: "600 ms", value: "600" }
+                    ]
+                    value: String(BarState.popupOpenDelay)
+                    onSelected: value => BarState.popupOpenDelay = Number(value)
+                }
                 ChoiceRow {
                     label: "Close delay"
                     description: "A longer delay makes it easier to move the pointer between controls."

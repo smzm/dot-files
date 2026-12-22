@@ -218,7 +218,21 @@ Singleton {
         actionProc.running = true
     }
 
+    // A server picked while another one is still connecting. It starts as
+    // soon as the old attempt has stopped.
+    property var queued: null
+
     function connectTo(uuid, user, password) {
+        if (busy !== "" && starting && !aborting && actionProc.running) {
+            if (uuid === pendingUuid)
+                return
+            // Stop the old helper only. A full "cancel" would also drop the
+            // kill switch for a moment; the new connect turns the old VPN off.
+            queued = { uuid: uuid, user: user, password: password }
+            actionProc.cancelled = true
+            actionProc.running = false
+            return
+        }
         act("Connecting", ["connect", uuid], user ? user + "\n" + password : "")
     }
     function addProxy(name, kind, host, port, user, password) {
@@ -235,6 +249,7 @@ Singleton {
     function abortConnect() {
         if (aborting || !connecting)
             return
+        queued = null
         aborting = true
         actionProc.cancelled = true
         busy = "Cancelling"
@@ -376,6 +391,12 @@ Singleton {
             }
             root.refresh()
             root.geoFailedAt = 0
+            const next = root.queued
+            if (next) {
+                root.queued = null
+                Qt.callLater(() => root.connectTo(next.uuid, next.user, next.password))
+                return
+            }
             // The script died without saying why (it prints its own errors).
             Qt.callLater(() => {
                 if (code !== 0 && !actionProc.reported && !actionProc.cancelled)

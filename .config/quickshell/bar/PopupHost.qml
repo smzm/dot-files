@@ -6,6 +6,7 @@ import "../popups/bluetooth"
 import "../popups/calendar"
 import "../popups/feeds"
 import "../popups/flashcards"
+import "../popups/language"
 import "../popups/media"
 import "../popups/monitor"
 import "../popups/network"
@@ -86,7 +87,7 @@ PanelWindow {
     // ordinary window, and those are always drawn under overlay surfaces, so
     // the popup steps down a layer and lets go of the keyboard until it is
     // closed again. The popup itself stays open (see holdOpen).
-    readonly property bool dialogOpen: SchedulerData.picking || PassData.picking || vpnCard.browsing
+    readonly property bool dialogOpen: SchedulerData.picking || PassData.picking || vpnCard.browsing || flashcardsCard.browsing
 
     // A card is being typed into, or a file dialog is open: keep the popup
     // open even if the pointer has left it.
@@ -187,7 +188,7 @@ PanelWindow {
     readonly property int schedulerWidth: 424
     readonly property int notesWidth: 380
     readonly property int feedsWidth: 400
-    readonly property int flashcardsWidth: 400
+    readonly property int flashcardsWidth: 680
     readonly property int passWidth: 380
 
     // Every popup has its own horizontal anchor, expressed as an X coordinate
@@ -395,7 +396,11 @@ PanelWindow {
     // keyboard focus. On demand means the popup only takes it when clicked,
     // never on hover.
     // The reminder card needs it for its text boxes too, again only on click.
-    WlrLayershell.keyboardFocus: open && !dialogOpen && (worldClock.editing >= 0 || weather.choosing || media.searching
+    // Dictation takes the keyboard while it is pointed at, so typing lands in
+    // the answer box without a click first.
+    WlrLayershell.keyboardFocus: open && !dialogOpen && shown === "flashcards"
+            && hovered && flashcardsCard.wantsKeys ? WlrKeyboardFocus.Exclusive
+        : open && !dialogOpen && (worldClock.editing >= 0 || weather.choosing || media.searching
         || powerCard.editing || shown === "reminder" || shown === "network"
         || shown === "scheduler" || shown === "vpn" || shown === "notes"
         || shown === "feeds" || shown === "flashcards" || shown === "pass")
@@ -698,6 +703,7 @@ PanelWindow {
             id: feedsCard
             z: root.shown === "feeds" ? 2 : 0
             width: root.feedsWidth
+            screenName: root.screen ? root.screen.name : ""
 
             color: "transparent"
             border.width: 0
@@ -713,8 +719,10 @@ PanelWindow {
             onCloseRequested: root.dismiss()
         }
 
-        FlashCard {
+        LanguageCard {
             id: flashcardsCard
+            maxHeight: root.screen ? root.screen.height - 70 : 660
+            hovered: root.hovered
             z: root.shown === "flashcards" ? 2 : 0
             width: root.flashcardsWidth
             height: implicitHeight

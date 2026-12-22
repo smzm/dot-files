@@ -178,13 +178,16 @@ Rectangle {
 
     Process {
         id: browseProc
-        command: ["sh", "-c", "zenity --file-selection --title='Choose a VPN config' 2>/dev/null"
-            + " || kdialog --getopenfilename \"$HOME\" '*.ovpn *.conf' 2>/dev/null"]
+        // kdialog is used only when zenity is missing, so cancelling one
+        // chooser does not open the other.
+        command: ["sh", "-c", "if command -v zenity >/dev/null 2>&1; then"
+            + " exec zenity --file-selection --title='Choose a VPN config' 2>/dev/null;"
+            + " else exec kdialog --getopenfilename \"$HOME\" '*.ovpn *.conf' 2>/dev/null; fi"]
         stdout: StdioCollector {
             onStreamFinished: {
                 const p = text.trim()
                 if (p !== "")
-                    importField.text = p
+                    importPathField.text = p
             }
         }
     }
@@ -1684,6 +1687,17 @@ Rectangle {
                                 : row.p.country || row.p.endpoint
                         }
                     }
+                    // Change a saved user name and password.
+                    IconButton {
+                        anchors { right: parent.right; rightMargin: 86 }
+                        y: 12
+                        size: 28; iconSize: 14
+                        icon: "lock"
+                        opacity: row.p.hasLogin && (hover.hovered || row.asking) ? 1 : 0
+                        visible: opacity > 0.01
+                        Behavior on opacity { NumberAnimation { duration: 160 } }
+                        onClicked: card.authUuid = row.asking ? "" : row.p.uuid
+                    }
                     IconButton {
                         anchors { right: parent.right; rightMargin: 58 }
                         y: 12
@@ -1698,7 +1712,7 @@ Rectangle {
                         anchors { right: parent.right; rightMargin: 12 }
                         y: 15
                         on: row.isActive || row.joining
-                        enabled: (VpnData.busy === "" && !VpnData.aborting) || row.joining
+                        enabled: !VpnData.aborting && (VpnData.busy === "" || VpnData.starting)
                         onToggled: row.toggle()
                     }
 

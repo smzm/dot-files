@@ -1022,6 +1022,15 @@ Singleton {
     property bool dlAsked: false
     property string dlAskReason: ""
 
+    // Output of the current/recent download runs, kept per job in memory so
+    // the info icon on the status card can put the full log on the clipboard.
+    // Progress records and the large metadata record are omitted; the last
+    // 64 KiB of real output is enough to diagnose a failed or stuck download.
+    readonly property int downloadLogLimit: 64 * 1024
+    property string dlLogId: ""
+    property string dlLog: ""
+    property var jobLogs: ({})
+
     // Saved files by track, remembered across restarts.
     property string localFile: ""
 
@@ -1074,59 +1083,246 @@ Singleton {
     function setQuality(q) { saved.videoQuality = q }
     function setCookies(on) { saved.cookies = on }
 
-    // Subtitles saved with a download: off, manual (made by people) or auto
-    // (and automatic captions when there are none). Languages are yt-dlp
-    // patterns; the default is the language of the system, and English.
-    readonly property string subsMode: saved.subs || "auto"
+    // Subtitles saved with a download: off, a standalone file beside the
+    // video, or attached to the video (and also kept beside it for the
+    // offline player). Legacy manual/auto values map to attached.
+    readonly property string subsMode: {
+        const mode = String(saved.subs || "attach")
+        return mode === "off" || mode === "file" ? mode : "attach"
+    }
+    readonly property bool subsEnabled: root.subsMode !== "off"
     readonly property string defaultSubLangs: {
         const sys = String(Qt.locale().name || "").split(/[_-]/)[0].toLowerCase()
         return sys !== "" && sys !== "c" && sys !== "en" ? sys + ".*,en.*" : "en.*"
     }
     readonly property string subLangsValue: saved.subLangs || root.defaultSubLangs
-    readonly property var subtitleLanguageOptions: {
-        const sys = String(Qt.locale().name || "").split(/[_-]/)[0].toLowerCase()
-        const options = [
-            { code: "en", label: "English" },
-            { code: "fa", label: "Persian" },
-            { code: "pl", label: "Polish" },
-            { code: "ar", label: "Arabic" },
-            { code: "es", label: "Spanish" },
-            { code: "fr", label: "French" },
-            { code: "de", label: "German" },
-            { code: "ja", label: "Japanese" },
-            { code: "zh", label: "Chinese" },
-            { code: "ru", label: "Russian" },
-            { code: "pt", label: "Portuguese" },
-            { code: "tr", label: "Turkish" }
-        ]
-        if (sys !== "" && sys !== "c" && !options.some(o => o.code === sys))
-            options.unshift({ code: sys, label: sys.toUpperCase() + " (system)" })
-        return options
+    function setSubs(mode) {
+        saved.subs = mode === "off" || mode === "file" ? mode : "attach"
     }
-    function setSubs(mode) { saved.subs = mode }
+
+    // The choices offered by the download sheet are the subtitle tracks the
+    // playing video actually has, probed with yt-dlp (cached per page).
+    property var subtitleOptions: []
+    property string subtitleOptionsFor: ""
+    property string subtitleOptionsState: "idle"  // idle | loading | ready | error
+    property string subtitleOptionsError: ""
+    property var subtitleOptionsCache: ({})
+    readonly property var subtitleLanguageOptions: root.subtitleOptions
+    readonly property string subtitleOptionsKey: {
+        if (root.offline || root.dlKind !== "video")
+            return ""
+        const page = root.pageUrl()
+        const site = root.siteUrl()
+        if (page === "" && site === "")
+            return ""
+        return [page, site, root.useCookies ? root.playerIdentity() : ""].join("|")
+    }
+
     function subLangSelected(code) {
+        const target = String(code || "")
+        if (target === "")
+            return false
         return root.subLangsValue.split(",").some(v => {
-            const value = v.trim().toLowerCase()
-            return value === code || value === code + ".*" || value.indexOf(code + "-") === 0
+            const pattern = v.trim()
+            if (pattern === "")
+                return false
+            if (pattern === target)
+                return true
+            try {
+                return new RegExp("^(?:" + pattern + ")$", "i").test(target)
+            } catch (e) {
+                return false
+            }
         })
     }
+
     function toggleSubLang(code) {
-        const values = root.subLangsValue.split(",").map(v => v.trim()).filter(v => v !== "")
-        const selected = root.subLangSelected(code)
-        const next = values.filter(v => v.toLowerCase() !== code
-            && v.toLowerCase() !== code + ".*" && v.toLowerCase().indexOf(code + "-") !== 0)
-        if (!selected)
-            next.push(code + ".*")
+        const options = root.subtitleLanguageOptions
+        if (!options.some(o => o.code === code))
+            return
+        const selected = options.filter(o => root.subLangSelected(o.code)).map(o => o.code)
+        const i = selected.indexOf(code)
+        if (i >= 0)
+            selected.splice(i, 1)
+        else
+            selected.push(code)
         // Keep at least one language selected; an empty selection would
         // silently fall back to the system defaults.
-        if (next.length > 0)
-            saved.subLangs = next.join(",")
+        if (selected.length > 0)
+            saved.subLangs = selected.join(",")
+    }
+
+    function defaultSubtitleOption() {
+        const options = root.subtitleLanguageOptions
+        if (options.length === 0)
+            return ""
+        const sys = String(Qt.locale().name || "").split(/[_-]/)[0].toLowerCase()
+        const rank = o => {
+            const base = String(o.code || "").toLowerCase().replace(/-orig$/, "")
+            return base === sys ? 0 : base === "en" ? 1 : 2
+        }
+        const pick = (r, manualOnly) => options.find(o =>
+            rank(o) === r && (!manualOnly || !o.auto))
+        return (pick(0, true) || pick(0, false) || pick(1, true)
+            || pick(1, false) || options[0]).code
+    }
+
+    function syncSubtitleSelection() {
+        const options = root.subtitleLanguageOptions
+        if (options.length === 0 || root.subtitleOptionsFor !== root.subtitleOptionsKey)
+            return
+        let selected = options.filter(o => root.subLangSelected(o.code)).map(o => o.code)
+        if (selected.length === 0)
+            selected = [root.defaultSubtitleOption()]
+        const next = selected.join(",")
+        if (saved.subLangs !== next)
+            saved.subLangs = next
+    }
+
+    function applySubtitleTracks(text, key) {
+        if (key === "" || key !== root.subtitleOptionsKey)
+            return
+        let data = null
+        try {
+            const start = String(text || "").indexOf("{")
+            data = JSON.parse(start >= 0 ? String(text).slice(start) : String(text))
+        } catch (e) {
+            data = null
+        }
+        if (!data || data.error) {
+            root.subtitleOptions = []
+            root.subtitleOptionsFor = key
+            root.subtitleOptionsState = "error"
+            root.subtitleOptionsError = String((data && data.error)
+                || "The available subtitles could not be read")
+            return
+        }
+
+        const raw = Array.isArray(data.tracks) ? data.tracks : []
+        const seen = {}
+        const options = []
+        raw.forEach(t => {
+            if (!t || !t.code || seen[t.code])
+                return
+            seen[t.code] = true
+            options.push({
+                code: String(t.code),
+                name: String(t.name || t.code),
+                auto: t.auto === true
+            })
+        })
+        const sys = String(Qt.locale().name || "").split(/[_-]/)[0].toLowerCase()
+        const rank = o => {
+            const base = String(o.code || "").toLowerCase().replace(/-orig$/, "")
+            return base === sys ? 0 : base === "en" ? 1 : 2
+        }
+        options.sort((a, b) => {
+            const r = rank(a) - rank(b)
+            if (r !== 0)
+                return r
+            if (a.auto !== b.auto)
+                return a.auto ? 1 : -1
+            return a.name.localeCompare(b.name)
+        })
+
+        const cache = Object.assign({}, root.subtitleOptionsCache)
+        cache[key] = options
+        root.subtitleOptionsCache = cache
+        root.subtitleOptions = options
+        root.subtitleOptionsFor = key
+        root.subtitleOptionsState = "ready"
+        root.subtitleOptionsError = ""
+        root.syncSubtitleSelection()
+    }
+
+    function ensureSubtitleOptions(force) {
+        const key = root.subtitleOptionsKey
+        if (key === "") {
+            root.subtitleOptions = []
+            root.subtitleOptionsFor = ""
+            root.subtitleOptionsState = "idle"
+            root.subtitleOptionsError = ""
+            return
+        }
+        if (!force && root.subtitleOptionsFor === key
+                && (root.subtitleOptionsState === "ready"
+                    || root.subtitleOptionsState === "loading"))
+            return
+        if (!force && Array.isArray(root.subtitleOptionsCache[key])) {
+            root.subtitleOptions = root.subtitleOptionsCache[key]
+            root.subtitleOptionsFor = key
+            root.subtitleOptionsState = "ready"
+            root.subtitleOptionsError = ""
+            root.syncSubtitleSelection()
+            return
+        }
+        if (subtitleTracksProc.running) {
+            if (subtitleTracksProc.forKey === key)
+                return
+            subtitleTracksProc.restartWanted = true
+            subtitleTracksProc.pendingKey = key
+            subtitleTracksProc.pendingArgs = [
+                root.pageUrl(), root.siteUrl(), root.cookieBrowser()
+            ]
+            subtitleTracksProc.running = false
+            return
+        }
+        root.subtitleOptions = []
+        root.subtitleOptionsFor = key
+        root.subtitleOptionsState = "loading"
+        root.subtitleOptionsError = ""
+        subtitleTracksProc.launch(key, [
+            root.pageUrl(), root.siteUrl(), root.cookieBrowser()
+        ])
+    }
+
+    Process {
+        id: subtitleTracksProc
+
+        property string forKey: ""
+        property bool restartWanted: false
+        property string pendingKey: ""
+        property var pendingArgs: null
+
+        function launch(key, args) {
+            forKey = key
+            command = [
+                "python3", Quickshell.shellPath("popups/media/scripts/subtitle-tracks.py"),
+                args[0] || "", args[1] || "", args[2] || ""
+            ]
+            running = true
+        }
+
+        stdout: StdioCollector {
+            onStreamFinished: root.applySubtitleTracks(text, subtitleTracksProc.forKey)
+        }
+
+        onExited: {
+            if (!restartWanted)
+                return
+            restartWanted = false
+            const key = pendingKey
+            const args = pendingArgs
+            pendingKey = ""
+            pendingArgs = null
+            if (key !== "" && key === root.subtitleOptionsKey) {
+                root.subtitleOptions = []
+                root.subtitleOptionsFor = key
+                root.subtitleOptionsState = "loading"
+                root.subtitleOptionsError = ""
+                launch(key, args)
+            }
+        }
     }
 
     // Identity of the playing player ("dbus name|desktop entry|name"), or ""
     // when browser login is off. Resolved to a profile when a download runs.
     function cookieBrowser() {
-        if (!root.player || !root.useCookies)
+        return root.useCookies ? root.playerIdentity() : ""
+    }
+
+    function playerIdentity() {
+        if (!root.player)
             return ""
         // No browser names here: this identifies the player, and
         // scripts/cookie-spec.py finds the process that owns it and the
@@ -1425,7 +1621,9 @@ Singleton {
         if (phase === "Embedding the player artwork into the audio file")
             return "The captured player cover is replacing the source thumbnail inside the audio file. No separate cover image is created."
         if (phase === "Fetching subtitles")
-            return artworkNote + "The selected subtitle tracks are being fetched. Video subtitles remain separate subtitle files because they are not audio metadata."
+            return artworkNote + "The selected subtitle tracks that the video offers are being fetched; automatic captions are included when no manual track exists."
+        if (phase === "Attaching the selected subtitles to the video")
+            return artworkNote + "The subtitle tracks are being attached to the video as soft subtitles; copies also stay beside the video for the offline player."
         if (phase === "Finishing the media file and embedding its metadata")
             return artworkNote + "The transfer has finished. The downloader is finalizing the format, embedded tags, chapters and cover artwork."
         if (phase === "Saving the finished file to your library")
@@ -1447,6 +1645,7 @@ Singleton {
             // A new download never searches other sites unless asked again.
             allowSimilar: false,
             browser: root.cookieBrowser(),
+            player: root.playerIdentity(),
             // Capture the displayed artwork now, not when a queued job starts.
             artwork: root.artUrl,
             subs: root.dlKind === "video" ? root.subsMode : "off",
@@ -1493,11 +1692,21 @@ Singleton {
         const job = root.findJob(id)
         if (!job || job.state === "running" || job.state === "queued")
             return
-        root.updateJob(id, { state: "queued", error: "" })
+        root.updateJob(id, { state: "queued", error: "", browser: root.jobBrowser(job) })
         // Let the JsonAdapter-backed jobs binding publish the new state before
         // the queue scans it. This avoids leaving a resumed job queued if the
         // scan happens against the previous snapshot.
         Qt.callLater(root.startNext)
+    }
+
+    // The login switch as it is now, not as it was when the job was created.
+    // Older jobs have no player of their own: use the current one, but only
+    // while it is still on the same track.
+    function jobBrowser(job) {
+        if (!root.useCookies)
+            return ""
+        return job.player || job.browser
+            || (job.key === root.trackKey ? root.playerIdentity() : "")
     }
 
     // Approving the fallback is one atomic transition: record permission and
@@ -1509,7 +1718,8 @@ Singleton {
         // The confirmation controls disappear and the sheet becomes shorter.
         // Give the pointer one five-second chance to return to the popup.
         root.similarSearchPopupHoldPending = true
-        root.updateJob(id, { allowSimilar: true, state: "queued", error: "" })
+        root.updateJob(id, { allowSimilar: true, state: "queued", error: "",
+            browser: root.jobBrowser(job) })
         Qt.callLater(root.startNext)
     }
 
@@ -1532,6 +1742,7 @@ Singleton {
     function removeJob(id) {
         const dir = root.jobDir(root.findJob(id))
         saved.jobs = root.jobs.filter(j => j.id !== id)
+        root.clearDownloadLog(id)
         if (id === root.activeId)
             dlProc.running = false     // deleted once it has stopped
         else
@@ -1547,6 +1758,90 @@ Singleton {
         if (!/^[0-9a-f]{32}$/.test(id))
             return
         Quickshell.execDetached(["rm", "-rf", "--", dir + "/.partial/" + id])
+    }
+
+    function cleanDownloadLogLine(line) {
+        let text = String(line || "").replace(/\r+$/, "")
+        text = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")
+        if (text === "" || text.indexOf("QSPROG|") === 0
+                || text.indexOf("QSMETA:") === 0)
+            return ""
+        if (text.indexOf("QSPHASE|") === 0)
+            return "Phase: " + text.slice(8)
+        if (text.indexOf("QSASK|") === 0)
+            return "Ask: " + text.slice(6)
+        if (text.indexOf("QSFILE:") === 0)
+            return "File: " + text.slice(7)
+        return text
+    }
+
+    function beginDownloadLog(id) {
+        const previous = String(root.jobLogs[id] || "")
+        if (id in root.jobLogs) {
+            const logs = Object.assign({}, root.jobLogs)
+            delete logs[id]
+            root.jobLogs = logs
+        }
+        root.dlLogId = id
+        root.dlLog = previous === "" ? ""
+            : previous + (previous.slice(-1) === "\n" ? "" : "\n")
+                + "--- Resumed ---\n"
+    }
+
+    function recordDownloadLog(line) {
+        if (root.dlLogId === "")
+            return
+        const text = root.cleanDownloadLogLine(line)
+        if (text === "")
+            return
+        let next = root.dlLog + text + "\n"
+        if (next.length > root.downloadLogLimit) {
+            next = next.slice(next.length - root.downloadLogLimit)
+            const cut = next.indexOf("\n")
+            if (cut >= 0)
+                next = next.slice(cut + 1)
+        }
+        root.dlLog = next
+    }
+
+    function archiveDownloadLog(id) {
+        if (id === "" || root.dlLogId !== id)
+            return
+        if (root.findJob(id)) {
+            const logs = Object.assign({}, root.jobLogs)
+            logs[id] = root.dlLog
+            root.jobLogs = logs
+        }
+        root.dlLogId = ""
+        root.dlLog = ""
+    }
+
+    function clearDownloadLog(id) {
+        const logs = Object.assign({}, root.jobLogs)
+        if (id in logs) {
+            delete logs[id]
+            root.jobLogs = logs
+        }
+        if (root.dlLogId === id) {
+            root.dlLogId = ""
+            root.dlLog = ""
+        }
+    }
+
+    function downloadLogFor(job) {
+        if (!job)
+            return ""
+        if (job.id === root.dlLogId)
+            return root.dlLog
+        return String(root.jobLogs[job.id] || "")
+    }
+
+    function copyDownloadLog(job) {
+        const text = root.downloadLogFor(job)
+        if (text.trim() === "")
+            return false
+        Quickshell.execDetached(["wl-copy", "--", text])
+        return true
     }
 
     function startNext() {
@@ -1571,6 +1866,7 @@ Singleton {
         root.dlAskReason = ""
         root.dlInfo = ({})
         root.updateJob(job.id, { state: "running" })
+        root.beginDownloadLog(job.id)
 
         dlProc.command = [
             "bash", Quickshell.shellPath("popups/media/scripts/download.sh"),
@@ -1609,7 +1905,10 @@ Singleton {
         if (/^x (reports|did not give up)/.test(lower))
             return raw
         if (/private|members.only|sign in|login required|authentication|cookies/.test(lower))
-            return "This media needs an account or browser login. Enable browser login and try again."
+            return (root.useCookies
+                ? "The site still asks for a login although browser login is on."
+                : "This media needs an account or browser login. Enable browser login and try again.")
+                + " yt-dlp said: " + raw.slice(0, 300)
         if (/unavailable|not available|removed|has been deleted|video is private/.test(lower))
             return "The source is unavailable or private. Check that the page still works."
         if (/unsupported url|no suitable extractor/.test(lower))
@@ -1626,6 +1925,7 @@ Singleton {
     }
 
     function onDownloadLine(line) {
+        root.recordDownloadLog(line)
         if (line.indexOf("QSPROG|") === 0) {
             const f = line.split("|")
             const num = v => parseFloat(v) || 0
@@ -1720,6 +2020,7 @@ Singleton {
 
         stderr: SplitParser {
             onRead: data => {
+                root.recordDownloadLog(data)
                 const line = data.trim()
                 if (line !== "")
                     root.dlError = line.replace(/^ERROR:\s*/, "")
@@ -1746,6 +2047,7 @@ Singleton {
                 })
             // paused, cancelled or queued again: already recorded
 
+            root.archiveDownloadLog(id)
             root.activeId = ""
             Qt.callLater(root.startNext)
         }
@@ -1834,7 +2136,7 @@ Singleton {
             property string videoFormat: "mp4"
             property string videoQuality: "best"
             property bool cookies: false
-            property string subs: "auto"        // off | manual | auto
+            property string subs: "attach"       // off | file | attach (manual/auto legacy)
             property string subLangs: ""        // yt-dlp patterns; empty: the default
             property string subLang: ""         // the language last picked in the player
             property bool subOff: false         // no subtitle track is selected

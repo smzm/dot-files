@@ -59,7 +59,12 @@ Rectangle {
     property string restoreError: ""
     property bool restoreConfirm: false
 
-    readonly property bool typing: active && (focusCount > 0 || PassData.picking)
+    // Holds the popup open with the pointer elsewhere, only while keys are
+    // actually being pressed. A box that merely has focus (the lock screen
+    // focuses its own) must not keep the popup on screen.
+    readonly property bool typing: active && (focusCount > 0 && recentInput.running
+        || PassData.picking)
+    Timer { id: recentInput; interval: 4000 }
     readonly property string query: search.text
     readonly property var order: ({ lock: 0, list: 1, otp: 2, detail: 3, edit: 4, settings: 5 })
     readonly property int pageOrder: order[page] !== undefined ? order[page] : 0
@@ -521,6 +526,7 @@ Rectangle {
     // ----------------------------------------------------------- navigation
 
     function reset() {
+        recentInput.stop()
         confirmDelete = false
         revealed = false
         card.forceActiveFocus()
@@ -851,6 +857,7 @@ Rectangle {
         clip: true
         selectByMouse: true
         onActiveFocusChanged: card.focusCount = Math.max(0, card.focusCount + (activeFocus ? 1 : -1))
+        onTextEdited: recentInput.restart()
         Component.onDestruction: if (activeFocus) card.focusCount = Math.max(0, card.focusCount - 1)
     }
 
@@ -2663,6 +2670,7 @@ Rectangle {
                                 font.pixelSize: 12 * Theme.fontScale
                                 textFormat: TextEdit.PlainText
                                 selectByMouse: true
+                                onTextChanged: if (activeFocus) recentInput.restart()
                                 onActiveFocusChanged: card.focusCount = Math.max(0, card.focusCount + (activeFocus ? 1 : -1))
                                 Component.onDestruction: if (activeFocus) card.focusCount = Math.max(0, card.focusCount - 1)
                                 KeyNavigation.priority: KeyNavigation.BeforeItem

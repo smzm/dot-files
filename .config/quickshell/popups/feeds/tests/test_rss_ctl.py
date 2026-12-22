@@ -26,7 +26,7 @@ def load(name, file):
 
 rss = load("rss_ctl", "rss-ctl.py")
 
-PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00" * 40)
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40
 
 RSS = """<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>
@@ -149,7 +149,8 @@ class Base(unittest.TestCase):
         script = root / "lightpanda"
         script.write_text(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + str(root / "args.txt") + "'\n"
-            "cat <<'EOF_HTML'\n" + body + "\nEOF_HTML\nexit " + str(code) + "\n")
+            "cat <<'EOF_HTML'\n" + body + "\nEOF_HTML\nexit " + str(code) + "\n"
+        )
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
         os.environ["QS_LIGHTPANDA"] = str(script)
         return root / "args.txt"
@@ -175,7 +176,8 @@ class Base(unittest.TestCase):
 class ParseTests(unittest.TestCase):
     def test_rss_entities_dates_and_relative_links(self):
         title, site, posts = rss.parse_feed(
-            RSS.format(base="http://x.test").encode(), "http://x.test/rss.xml")
+            RSS.format(base="http://x.test").encode(), "http://x.test/rss.xml"
+        )
         self.assertEqual(title, "Example & News")
         self.assertEqual(site, "http://x.test/")
         self.assertEqual(posts[0]["title"], "First post & more")
@@ -187,7 +189,8 @@ class ParseTests(unittest.TestCase):
 
     def test_atom_prefers_alternate_and_handles_offsets(self):
         title, site, posts = rss.parse_feed(
-            ATOM.format(base="http://x.test").encode(), "http://x.test/atom.xml")
+            ATOM.format(base="http://x.test").encode(), "http://x.test/atom.xml"
+        )
         self.assertEqual(title, "Atom Blog")
         self.assertEqual(site, "http://x.test/")
         self.assertEqual(posts[0]["link"], "http://x.test/e1")
@@ -196,7 +199,8 @@ class ParseTests(unittest.TestCase):
 
     def test_rdf(self):
         title, _, posts = rss.parse_feed(
-            RDF.format(base="http://x.test").encode(), "http://x.test/rdf.xml")
+            RDF.format(base="http://x.test").encode(), "http://x.test/rdf.xml"
+        )
         self.assertEqual((title, len(posts)), ("RDF Feed", 1))
 
     def test_rejects_non_feeds(self):
@@ -239,13 +243,19 @@ RICH_PAGE = """<html><head><title>پست آزمایشی | سایت</title>
 
 class BlockTests(unittest.TestCase):
     def setUp(self):
-        self.title, self.content, self.extra = rss.extract_html(RICH_PAGE, "fallback", "https://ex.test/a/b")
+        self.title, self.content, self.extra = rss.extract_html(
+            RICH_PAGE, "fallback", "https://ex.test/a/b"
+        )
         self.blocks = self.extra["blocks"]
 
     def test_blocks_keep_the_structure_of_the_article(self):
-        self.assertEqual([b["type"] for b in self.blocks],
-                         ["p", "heading", "p", "quote", "li", "li", "pre", "p"])
-        self.assertEqual(self.blocks[1], {"type": "heading", "text": "A heading", "level": 1})
+        self.assertEqual(
+            [b["type"] for b in self.blocks],
+            ["p", "heading", "p", "quote", "li", "li", "pre", "p"],
+        )
+        self.assertEqual(
+            self.blocks[1], {"type": "heading", "text": "A heading", "level": 1}
+        )
         self.assertEqual(self.blocks[4]["text"], "First item")
 
     def test_a_heading_that_repeats_the_page_title_is_dropped(self):
@@ -258,19 +268,26 @@ class BlockTests(unittest.TestCase):
         self.assertIn("Hello bold italic world,", self.content)
 
     def test_a_line_break_stays_inside_its_paragraph_and_code_keeps_its_indent(self):
-        self.assertEqual(self.blocks[2]["text"], "Hello bold italic world,\nsecond line of the same paragraph.")
+        self.assertEqual(
+            self.blocks[2]["text"],
+            "Hello bold italic world,\nsecond line of the same paragraph.",
+        )
         self.assertEqual(self.blocks[6]["text"], "def f():\n    return 1")
 
     def test_lead_image_author_site_and_reading_time(self):
-        self.assertEqual(self.extra["image"], "https://ex.test/img/hero.jpg")  # og:image wins, made absolute
+        self.assertEqual(
+            self.extra["image"], "https://ex.test/img/hero.jpg"
+        )  # og:image wins, made absolute
         self.assertEqual(self.extra["author"], "Sara Ahmadi")
         self.assertEqual(self.extra["site"], "Example")
         self.assertEqual(self.extra["minutes"], 1)
 
     def test_unsafe_image_addresses_and_url_authors_are_ignored(self):
-        page = ('<html><head><meta property="og:image" content="javascript:alert(1)">'
-                '<meta name="author" content="https://ex.test/people/sara"></head>'
-                "<body><main><p>" + "word " * 30 + "</p></main></body></html>")
+        page = (
+            '<html><head><meta property="og:image" content="javascript:alert(1)">'
+            '<meta name="author" content="https://ex.test/people/sara"></head>'
+            "<body><main><p>" + "word " * 30 + "</p></main></body></html>"
+        )
         _, _, extra = rss.extract_html(page, "t", "https://ex.test/")
         self.assertEqual(extra["image"], "")
         self.assertEqual(extra["author"], "")
@@ -285,44 +302,66 @@ class BlockTests(unittest.TestCase):
 </main></body></html>"""
 
     def test_only_the_title_and_the_text_below_it_are_extracted(self):
-        title, content, extra = rss.extract_html(self.PAPER_PAGE, "Sparse Attention for Long Contexts")
+        title, content, extra = rss.extract_html(
+            self.PAPER_PAGE, "Sparse Attention for Long Contexts"
+        )
         self.assertEqual([b["type"] for b in extra["blocks"]], ["p", "p"])
-        self.assertTrue(extra["blocks"][0]["text"].startswith("We study sparse attention"))
+        self.assertTrue(
+            extra["blocks"][0]["text"].startswith("We study sparse attention")
+        )
         for junk in ("Another paper", "Yet another", "Related paper", "See also"):
             self.assertNotIn(junk, content)
         self.assertEqual(content, "\n".join(b["text"] for b in extra["blocks"]))
 
     def test_inline_links_inside_a_paragraph_stay(self):
-        _, content, _ = rss.extract_html(self.PAPER_PAGE, "Sparse Attention for Long Contexts")
+        _, content, _ = rss.extract_html(
+            self.PAPER_PAGE, "Sparse Attention for Long Contexts"
+        )
         self.assertIn("discusses limitations of the approach", content)
 
     def test_link_only_blocks_are_dropped_even_without_a_title_to_anchor_on(self):
-        page = ("<main><p><a href='/a'>Related paper one</a></p>"
-                "<p>" + "A real paragraph of the article. " * 3 + "</p></main>")
+        page = (
+            "<main><p><a href='/a'>Related paper one</a></p>"
+            "<p>" + "A real paragraph of the article. " * 3 + "</p></main>"
+        )
         _, content, extra = rss.extract_html(page, "No matching heading")
         self.assertEqual(len(extra["blocks"]), 1)
         self.assertNotIn("Related", content)
 
     def test_text_above_an_unmatched_heading_is_kept(self):
-        page = ("<main><p>" + "Opening paragraph of the article. " * 3 + "</p>"
-                "<h2>A section</h2><p>" + "More text. " * 8 + "</p></main>")
+        page = (
+            "<main><p>" + "Opening paragraph of the article. " * 3 + "</p>"
+            "<h2>A section</h2><p>" + "More text. " * 8 + "</p></main>"
+        )
         _, _, extra = rss.extract_html(page, "Some Other Title")
         self.assertEqual([b["type"] for b in extra["blocks"]], ["p", "heading", "p"])
 
     def test_a_leading_block_that_only_repeats_the_site_name_is_dropped(self):
-        page = ('<html><head><meta property="og:site_name" content="Example News"></head><body><main>'
-                "<p>Example News</p><p>" + "Real article text. " * 5 + "</p></main></body></html>")
+        page = (
+            '<html><head><meta property="og:site_name" content="Example News"></head><body><main>'
+            "<p>Example News</p><p>"
+            + "Real article text. " * 5
+            + "</p></main></body></html>"
+        )
         _, _, extra = rss.extract_html(page, "t")
         self.assertEqual(len(extra["blocks"]), 1)
         self.assertTrue(extra["blocks"][0]["text"].startswith("Real article"))
 
     def test_pdf_text_is_joined_into_paragraphs(self):
-        blocks = rss.blocks_from_text("A wrapped para-\ngraph that goes on\nover lines.\n\nSecond one.")
-        self.assertEqual([b["text"] for b in blocks],
-                         ["A wrapped paragraph that goes on over lines.", "Second one."])
+        blocks = rss.blocks_from_text(
+            "A wrapped para-\ngraph that goes on\nover lines.\n\nSecond one."
+        )
+        self.assertEqual(
+            [b["text"] for b in blocks],
+            ["A wrapped paragraph that goes on over lines.", "Second one."],
+        )
 
     def test_block_count_is_capped(self):
-        page = "<main>" + "".join("<p>paragraph %d</p>" % i for i in range(rss.MAX_BLOCKS + 50)) + "</main>"
+        page = (
+            "<main>"
+            + "".join("<p>paragraph %d</p>" % i for i in range(rss.MAX_BLOCKS + 50))
+            + "</main>"
+        )
         _, _, extra = rss.extract_html(page, "t")
         self.assertEqual(len(extra["blocks"]), rss.MAX_BLOCKS)
 
@@ -344,24 +383,36 @@ class StoreTests(Base):
         self.assertEqual(result["id"], "missing-post")
         self.assertIn("no longer available", result["error"])
 
-    def test_article_command_extracts_text_from_pdf_papers_when_poppler_is_available(self):
+    def test_article_command_extracts_text_from_pdf_papers_when_poppler_is_available(
+        self,
+    ):
         state = self.ok("add-feed", self.base + "/rss.xml")
         post = state["posts"][0]
         store = rss.load()
         saved = next(p for p in store["posts"] if p["id"] == post["id"])
         saved["link"] = self.base + "/paper.pdf"
         rss.save(store)
-        with mock.patch.object(rss.shutil, "which", return_value="/usr/bin/pdftotext"), \
-             mock.patch.object(rss.subprocess, "run", return_value=SimpleNamespace(
-                 returncode=0, stdout=b"Extracted paper body with enough readable text to display in the reader.",
-                 stderr=b"")):
+        with (
+            mock.patch.object(rss.shutil, "which", return_value="/usr/bin/pdftotext"),
+            mock.patch.object(
+                rss.subprocess,
+                "run",
+                return_value=SimpleNamespace(
+                    returncode=0,
+                    stdout=b"Extracted paper body with enough readable text to display in the reader.",
+                    stderr=b"",
+                ),
+            ),
+        ):
             article = self.ok("article", post["id"])
         self.assertIn("Extracted paper body", article["content"])
 
     def test_article_uses_lightpanda_when_installed(self):
-        rendered = ("<html><head><title>Rendered by JS</title></head><body><main>"
-                    "<p>Text that only exists after the page's scripts have run in the browser.</p>"
-                    "</main></body></html>")
+        rendered = (
+            "<html><head><title>Rendered by JS</title></head><body><main>"
+            "<p>Text that only exists after the page's scripts have run in the browser.</p>"
+            "</main></body></html>"
+        )
         args = self.fake_lightpanda(rendered)
         post = self.first_post()
         article = self.ok("article", post["id"])
@@ -370,14 +421,18 @@ class StoreTests(Base):
         self.assertIn("only exists after the page's scripts", article["content"])
         self.assertEqual(article["url"], post["link"])
         self.assertEqual(args.read_text().split(), ["fetch", "--dump", post["link"]])
-        self.assertNotIn("/a", [path for path, _ in Handler.hits])  # no direct fetch was needed
+        self.assertNotIn(
+            "/a", [path for path, _ in Handler.hits]
+        )  # no direct fetch was needed
 
     def test_article_answer_carries_blocks_for_the_reader(self):
         post = self.first_post()
         article = self.ok("article", post["id"])
         # The page's <h1> only repeats its title, so the reader gets the paragraphs.
         self.assertEqual([b["type"] for b in article["blocks"]], ["p", "p"])
-        self.assertIn("first paragraph of the research paper", article["blocks"][0]["text"])
+        self.assertIn(
+            "first paragraph of the research paper", article["blocks"][0]["text"]
+        )
         self.assertEqual(article["minutes"], 1)
         for key in ("image", "author", "site"):
             self.assertIn(key, article)
@@ -401,26 +456,47 @@ class StoreTests(Base):
         self.assertIn("no readable text", article["note"])
 
     def test_article_skips_lightpanda_when_switched_off(self):
-        args = self.fake_lightpanda("<html><body><main>" + "x " * 50 + "</main></body></html>")
+        args = self.fake_lightpanda(
+            "<html><body><main>" + "x " * 50 + "</main></body></html>"
+        )
         post = self.first_post()
-        self.assertFalse(self.ok("set", "useLightpanda", "false")["settings"]["useLightpanda"])
+        self.assertFalse(
+            self.ok("set", "useLightpanda", "false")["settings"]["useLightpanda"]
+        )
         article = self.ok("article", post["id"])
         self.assertEqual(article["engine"], "direct")
         self.assertFalse(args.exists())
-        self.assertTrue(self.ok("set", "useLightpanda", "true")["settings"]["useLightpanda"])
+        self.assertTrue(
+            self.ok("set", "useLightpanda", "true")["settings"]["useLightpanda"]
+        )
 
     def test_pdf_links_never_go_through_lightpanda(self):
-        args = self.fake_lightpanda("<html><body><main>" + "x " * 50 + "</main></body></html>")
+        args = self.fake_lightpanda(
+            "<html><body><main>" + "x " * 50 + "</main></body></html>"
+        )
         post = self.first_post()
         store = rss.load()
-        next(p for p in store["posts"] if p["id"] == post["id"])["link"] = self.base + "/paper.pdf"
+        next(p for p in store["posts"] if p["id"] == post["id"])["link"] = (
+            self.base + "/paper.pdf"
+        )
         rss.save(store)
-        with mock.patch.object(rss.shutil, "which", return_value="/usr/bin/pdftotext"), \
-             mock.patch.object(rss, "fetch", return_value=(b"%PDF-1.4", self.base + "/paper.pdf",
-                                                            SimpleNamespace())), \
-             mock.patch.object(rss.subprocess, "run", return_value=SimpleNamespace(
-                 returncode=0, stdout=b"Extracted paper body with enough readable text to display.",
-                 stderr=b"")):
+        with (
+            mock.patch.object(rss.shutil, "which", return_value="/usr/bin/pdftotext"),
+            mock.patch.object(
+                rss,
+                "fetch",
+                return_value=(b"%PDF-1.4", self.base + "/paper.pdf", SimpleNamespace()),
+            ),
+            mock.patch.object(
+                rss.subprocess,
+                "run",
+                return_value=SimpleNamespace(
+                    returncode=0,
+                    stdout=b"Extracted paper body with enough readable text to display.",
+                    stderr=b"",
+                ),
+            ),
+        ):
             article = self.ok("article", post["id"])
         self.assertEqual(article["engine"], "direct")
         self.assertFalse(args.exists())
@@ -456,9 +532,11 @@ class StoreTests(Base):
         self.ok("add-feed", self.base + "/rss.xml")
         code, data = self.run_cmd("add-feed", self.base + "/rss.xml")
         self.assertEqual((code, data["error"]), (1, "That feed is already added"))
-        for bad, why in (("file:///etc/passwd", "not a web address"),
-                         (self.base + "/missing", "HTTP 404"),
-                         (self.base + "/broken.xml", "Not a valid feed")):
+        for bad, why in (
+            ("file:///etc/passwd", "not a web address"),
+            (self.base + "/missing", "HTTP 404"),
+            (self.base + "/broken.xml", "Not a valid feed"),
+        ):
             code, data = self.run_cmd("add-feed", bad)
             self.assertEqual(code, 1)
             self.assertIn(why.lower(), data["error"].lower())
@@ -475,7 +553,9 @@ class StoreTests(Base):
         self.ok("add-feed", self.base + "/rss.xml")
         first = self.ok("refresh")
         again = self.ok("refresh")
-        self.assertEqual([p["id"] for p in first["posts"]], [p["id"] for p in again["posts"]])
+        self.assertEqual(
+            [p["id"] for p in first["posts"]], [p["id"] for p in again["posts"]]
+        )
         self.assertEqual(len(again["posts"]), 3)
         dates = [p["date"] for p in again["posts"]]
         self.assertEqual(dates, sorted(dates, reverse=True))
@@ -512,9 +592,15 @@ class StoreTests(Base):
         self.ok("set", "maxPerFeed", "10")
         store = rss.load()
         feed = store["feeds"][0]
-        rss.merge_posts(store, feed, [
-            {"guid": "g%d" % i, "title": "t%d" % i, "link": "", "date": 1000 + i}
-            for i in range(20)], rss.now_ms())
+        rss.merge_posts(
+            store,
+            feed,
+            [
+                {"guid": "g%d" % i, "title": "t%d" % i, "link": "", "date": 1000 + i}
+                for i in range(20)
+            ],
+            rss.now_ms(),
+        )
         self.assertEqual(len(store["posts"]), 10)
 
     def test_remove_feed_removes_posts_and_icon(self):
@@ -632,21 +718,50 @@ class AutoReadTests(Base):
 
 class SettingsTests(Base):
     def test_limits_booleans_and_unknown_keys(self):
-        self.assertEqual(self.ok("set", "refreshMinutes", "1")["settings"]["refreshMinutes"], 5)
-        self.assertEqual(self.ok("set", "autoReadHours", "-5")["settings"]["autoReadHours"], 0)
-        self.assertEqual(self.ok("set", "refreshMinutes", "abc")["settings"]["refreshMinutes"], 5)
+        self.assertEqual(
+            self.ok("set", "refreshMinutes", "1")["settings"]["refreshMinutes"], 1
+        )
+        self.assertEqual(
+            self.ok("set", "autoReadHours", "-5")["settings"]["autoReadHours"], 0
+        )
+        self.assertEqual(
+            self.ok("set", "refreshMinutes", "abc")["settings"]["refreshMinutes"], 1
+        )
+        self.assertEqual(
+            self.ok("set", "refreshMinutes", "0")["settings"]["refreshMinutes"], 0
+        )
         self.assertTrue(self.ok("set", "unreadOnly", "true")["settings"]["unreadOnly"])
-        self.assertFalse(self.ok("set", "unreadOnly", "false")["settings"]["unreadOnly"])
+        self.assertFalse(
+            self.ok("set", "unreadOnly", "false")["settings"]["unreadOnly"]
+        )
         self.assertFalse(self.ok("state")["settings"].get("markOnScroll", False))
-        self.assertTrue(self.ok("set", "markOnScroll", "true")["settings"]["markOnScroll"])
-        self.assertFalse(self.ok("set", "markOnScroll", "false")["settings"]["markOnScroll"])
+        self.assertTrue(
+            self.ok("set", "markOnScroll", "true")["settings"]["markOnScroll"]
+        )
+        self.assertFalse(
+            self.ok("set", "markOnScroll", "false")["settings"]["markOnScroll"]
+        )
         self.assertEqual(self.ok("state")["settings"].get("readerSize", 2), 2)
         self.assertEqual(self.ok("set", "readerSize", "9")["settings"]["readerSize"], 4)
-        self.assertEqual(self.ok("set", "readerSize", "-3")["settings"]["readerSize"], 0)
-        self.assertFalse(self.ok("set", "readerImages", "false")["settings"]["readerImages"])
+        self.assertEqual(
+            self.ok("set", "readerSize", "-3")["settings"]["readerSize"], 0
+        )
+        self.assertFalse(
+            self.ok("set", "readerImages", "false")["settings"]["readerImages"]
+        )
         self.assertEqual(self.run_cmd("set", "nope", "1")[0], 1)
         self.assertEqual(self.run_cmd("bogus")[0], 1)
         self.assertEqual(self.run_cmd("read")[0], 1)
+
+    def test_auto_refresh_setting_defaults_on_and_can_be_toggled(self):
+        self.assertTrue(self.ok("state")["settings"]["autoRefresh"])
+        self.assertFalse(
+            self.ok("set", "autoRefresh", "false")["settings"]["autoRefresh"]
+        )
+        self.assertFalse(self.ok("state")["settings"]["autoRefresh"])
+        self.assertTrue(
+            self.ok("set", "autoRefresh", "true")["settings"]["autoRefresh"]
+        )
 
     def test_corrupt_store_is_replaced_not_fatal(self):
         rss.STATE_DIR.mkdir(parents=True)
@@ -654,6 +769,395 @@ class SettingsTests(Base):
         self.assertEqual(self.ok("state")["feeds"], [])
         rss.STORE.write_text(json.dumps({"feeds": "x", "posts": [1, {"id": "p"}]}))
         self.assertEqual(self.ok("state")["feeds"], [])
+
+
+X_PROFILE = """<!DOCTYPE html><html><head></head><body>
+<script id="__NEXT_DATA__" type="application/json">{payload}</script>
+</body></html>"""
+
+X_MISSING = """<html><body><script id="__NEXT_DATA__" type="application/json">
+{"props":{"pageProps":{"contextProvider":{"hasResults":false},"timeline":{"entries":[]}}}}
+</script></body></html>"""
+
+
+def x_html(tweets, has_results=True):
+    entries = []
+    for tweet in tweets:
+        entries.append({"type": "tweet", "content": {"tweet": tweet}})
+    payload = {
+        "props": {
+            "pageProps": {
+                "contextProvider": {"hasResults": has_results},
+                "timeline": {"entries": entries},
+            }
+        }
+    }
+    return X_PROFILE.format(payload=json.dumps(payload))
+
+
+def x_tweet(
+    tid, text, date="Wed Sep 11 19:31:57 +0000 2024", user="DemoUser", name="Demo User"
+):
+    return {
+        "id_str": tid,
+        "full_text": text,
+        "created_at": date,
+        "permalink": "/" + user + "/status/" + tid,
+        "user": {
+            "name": name,
+            "screen_name": user,
+            "profile_image_url_https": "https://pbs.twimg.com/profile_images/1/a_normal.jpg",
+        },
+    }
+
+
+class XTests(Base):
+    def test_x_handle_inputs(self):
+        for value, handle in (
+            ("@jack", "jack"),
+            ("x.com/jack", "jack"),
+            ("https://twitter.com/jack", "jack"),
+            ("https://mobile.x.com/jack/status/123", "jack"),
+            ("https://x.com/jack/", "jack"),
+        ):
+            self.assertEqual(rss.x_handle_from_input(value), handle, value)
+        for value in ("jack", "example.com", "https://x.com/home", "@bad-name", ""):
+            self.assertIsNone(rss.x_handle_from_input(value), value)
+
+    def test_parse_public_timeline_as_posts(self):
+        page = x_html(
+            [
+                x_tweet(
+                    "123",
+                    "Hello &amp; world\nSecond line",
+                    date="Wed Sep 11 19:31:57 +0000 2024",
+                ),
+                {"type": "cursor", "content": {}},
+            ]
+        ).encode()
+        title, site, posts, avatar = rss.parse_x_timeline(page, "demouser")
+        self.assertEqual(title, "Demo User (@DemoUser)")
+        self.assertEqual(site, "https://x.com/DemoUser")
+        self.assertTrue(avatar.endswith("_normal.jpg"))
+        self.assertEqual(len(posts), 1)
+        post = posts[0]
+        self.assertEqual(post["guid"], "123")
+        self.assertEqual(post["link"], "https://x.com/DemoUser/status/123")
+        self.assertEqual(post["title"], "Hello & world Second line")
+        self.assertEqual(post["content"], "Hello & world\nSecond line")
+        self.assertEqual(post["date"], 1726083117000)
+
+    def test_private_or_missing_public_account_is_rejected(self):
+        with self.assertRaises(rss.FeedError) as caught:
+            rss.parse_x_timeline(X_MISSING.encode(), "nobody")
+        self.assertIn("No public X account", str(caught.exception))
+
+    def fake_x_fetch(self, timeline_html):
+        def get(url, headers=None, limit=None, truncate=False):
+            if "syndication.twitter.com" in url:
+                return timeline_html.encode(), url, {}
+            if "pbs.twimg.com" in url:
+                return PNG, url, {}
+            raise rss.FeedError("Unexpected URL " + url)
+
+        return get
+
+    def test_add_x_account_saves_tweets_avatar_and_reader_content(self):
+        page = x_html([x_tweet("123", "Hello &amp; world\nSecond line")])
+        with mock.patch.object(rss, "fetch", side_effect=self.fake_x_fetch(page)):
+            data = self.ok("add-feed", "@DemoUser")
+        feed = data["feeds"][0]
+        self.assertEqual(feed["kind"], "x")
+        self.assertEqual(feed["handle"], "DemoUser")
+        self.assertEqual(feed["url"], "https://x.com/DemoUser")
+        self.assertEqual(feed["title"], "Demo User (@DemoUser)")
+        self.assertTrue(Path(feed["icon"]).exists())
+        self.assertEqual(len(data["posts"]), 1)
+        post = data["posts"][0]
+        self.assertEqual(post["content"], "Hello & world\nSecond line")
+        article = self.ok("article", post["id"])
+        self.assertEqual(article["engine"], "post")
+        self.assertIn("Hello & world", article["content"])
+        self.assertEqual(article["blocks"][0]["text"], "Hello & world Second line")
+
+    def test_duplicate_x_handle_is_case_insensitive(self):
+        page = x_html([x_tweet("123", "One")])
+        with mock.patch.object(rss, "fetch", side_effect=self.fake_x_fetch(page)):
+            self.ok("add-feed", "@DemoUser")
+            code, data = self.run_cmd("add-feed", "https://x.com/demouser")
+        self.assertEqual(code, 1)
+        self.assertEqual(data["error"], "That feed is already added")
+
+    def test_missing_x_account_reports_error_on_add(self):
+        with mock.patch.object(rss, "fetch", side_effect=self.fake_x_fetch(X_MISSING)):
+            code, data = self.run_cmd("add-feed", "@nobody")
+        self.assertEqual(code, 1)
+        self.assertIn("No public X account", data["error"])
+
+    def test_refresh_x_account_adds_new_tweet_and_restores_avatar(self):
+        first = x_html([x_tweet("123", "First tweet")])
+        with mock.patch.object(rss, "fetch", side_effect=self.fake_x_fetch(first)):
+            data = self.ok("add-feed", "@DemoUser")
+        store = rss.load()
+        icon = Path(store["feeds"][0]["icon"])
+        icon.unlink()
+        store["feeds"][0]["icon"] = ""
+        store["feeds"][0]["xChecked"] = rss.now_ms() - rss.X_MIN_INTERVAL_MS - 1
+        rss.save(store)
+        second = x_html(
+            [
+                x_tweet("124", "Newer tweet", date="Thu Sep 12 19:31:57 +0000 2024"),
+                x_tweet("123", "First tweet"),
+            ]
+        )
+        with mock.patch.object(rss, "fetch", side_effect=self.fake_x_fetch(second)):
+            refreshed = self.ok("refresh")
+        self.assertEqual(len(refreshed["posts"]), 2)
+        self.assertEqual(refreshed["posts"][0]["title"], "Newer tweet")
+        self.assertEqual(refreshed["feeds"][0]["error"], "")
+        self.assertTrue(Path(refreshed["feeds"][0]["icon"]).exists())
+        # A read state survives the X refresh just like an RSS refresh.
+        pid = refreshed["posts"][1]["id"]
+        self.ok("read", pid)
+        store = rss.load()
+        store["feeds"][0]["xChecked"] = rss.now_ms() - rss.X_MIN_INTERVAL_MS - 1
+        rss.save(store)
+        with mock.patch.object(rss, "fetch", side_effect=self.fake_x_fetch(second)):
+            data = self.ok("refresh")
+        self.assertTrue(next(p for p in data["posts"] if p["id"] == pid)["read"])
+
+    def test_x_refresh_is_cached_between_requests(self):
+        page = x_html([x_tweet("123", "First tweet")])
+        with mock.patch.object(rss, "fetch", side_effect=self.fake_x_fetch(page)):
+            self.ok("add-feed", "@DemoUser")
+        with mock.patch.object(
+            rss,
+            "fetch",
+            side_effect=AssertionError("X should not be fetched again yet"),
+        ):
+            data = self.ok("refresh")
+        self.assertEqual(len(data["posts"]), 1)
+        self.assertEqual(data["feeds"][0]["error"], "")
+        self.assertEqual(rss.load()["xCooldownUntil"], 0)
+
+    def test_x_rate_limit_sets_cooldown_and_skips_until_it_expires(self):
+        first = x_html([x_tweet("123", "First tweet")])
+        with mock.patch.object(rss, "fetch", side_effect=self.fake_x_fetch(first)):
+            self.ok("add-feed", "@DemoUser")
+        store = rss.load()
+        store["feeds"][0]["xChecked"] = rss.now_ms() - rss.X_MIN_INTERVAL_MS - 1
+        rss.save(store)
+
+        def rate_limited(*args, **kwargs):
+            raise rss.FeedError("HTTP 429", code=429, retry_after=60)
+
+        with mock.patch.object(rss, "fetch", side_effect=rate_limited):
+            limited = self.ok("refresh")
+        self.assertIn("rate-limiting", limited["feeds"][0]["error"])
+        store = rss.load()
+        self.assertGreater(store["xCooldownUntil"], rss.now_ms())
+        cooldown = store["xCooldownUntil"]
+
+        with mock.patch.object(
+            rss, "fetch", side_effect=AssertionError("X should be cooling down")
+        ) as fetch_mock:
+            while_cooldown = self.ok("refresh")
+        self.assertEqual(fetch_mock.call_count, 0)
+        self.assertIn("rate-limiting", while_cooldown["feeds"][0]["error"])
+
+        second = x_html(
+            [
+                x_tweet("124", "After cooldown", date="Thu Sep 12 19:31:57 +0000 2024"),
+                x_tweet("123", "First tweet"),
+            ]
+        )
+        store = rss.load()
+        store["xCooldownUntil"] = rss.now_ms() - 1
+        store["feeds"][0]["xChecked"] = rss.now_ms() - rss.X_MIN_INTERVAL_MS - 1
+        rss.save(store)
+        with mock.patch.object(rss, "fetch", side_effect=self.fake_x_fetch(second)):
+            recovered = self.ok("refresh")
+        self.assertEqual(recovered["feeds"][0]["error"], "")
+        self.assertEqual(len(recovered["posts"]), 2)
+        self.assertEqual(recovered["posts"][0]["title"], "After cooldown")
+        self.assertNotEqual(rss.load()["xCooldownUntil"], cooldown)
+
+    def test_x_media_photos_and_videos_are_saved_for_reader(self):
+        tweet = x_tweet("200", "Look https://t.co/pic1 and https://t.co/vid1")
+        tweet["extended_entities"] = {
+            "media": [
+                {
+                    "type": "photo",
+                    "media_url_https": "https://pbs.twimg.com/media/a.jpg",
+                    "url": "https://t.co/pic1",
+                    "original_info": {"width": 1200, "height": 800},
+                },
+                {
+                    "type": "video",
+                    "media_url_https": "https://pbs.twimg.com/thumb/v.jpg",
+                    "url": "https://t.co/vid1",
+                    "video_info": {
+                        "aspect_ratio": [16, 9],
+                        "duration_millis": 12000,
+                        "variants": [
+                            {
+                                "content_type": "video/mp4",
+                                "bitrate": 256000,
+                                "url": "https://video.twimg.com/low.mp4",
+                            },
+                            {
+                                "content_type": "video/mp4",
+                                "bitrate": 2176000,
+                                "url": "https://video.twimg.com/high.mp4",
+                            },
+                            {
+                                "content_type": "application/x-mpegURL",
+                                "url": "https://video.twimg.com/playlist.m3u8",
+                            },
+                        ],
+                    },
+                },
+            ]
+        }
+        page = x_html([tweet])
+        with mock.patch.object(rss, "fetch", side_effect=self.fake_x_fetch(page)):
+            data = self.ok("add-feed", "@DemoUser")
+        post = data["posts"][0]
+        self.assertEqual(post["content"], "Look and")
+        media = post["media"]
+        self.assertEqual(len(media), 2)
+        self.assertEqual(media[0]["type"], "photo")
+        self.assertEqual(media[0]["url"], "https://pbs.twimg.com/media/a.jpg")
+        self.assertEqual(media[0]["width"], 1200)
+        self.assertEqual(media[0]["height"], 800)
+        self.assertEqual(media[1]["type"], "video")
+        self.assertEqual(media[1]["url"], "https://video.twimg.com/high.mp4")
+        self.assertEqual(media[1]["poster"], "https://pbs.twimg.com/thumb/v.jpg")
+        self.assertEqual(media[1]["duration"], 12000)
+        article = self.ok("article", post["id"])
+        self.assertEqual(article["engine"], "post")
+        self.assertEqual(article["author"], "Demo User (@DemoUser)")
+        self.assertEqual(len(article["media"]), 2)
+
+    def test_old_saved_tweet_hydrates_media_when_opened(self):
+        page = x_html([x_tweet("123", "Photo https://t.co/pic")])
+        with mock.patch.object(rss, "fetch", side_effect=self.fake_x_fetch(page)):
+            data = self.ok("add-feed", "@DemoUser")
+        pid = data["posts"][0]["id"]
+        store = rss.load()
+        post = store["posts"][0]
+        post.pop("media", None)
+        post.pop("mediaChecked", None)
+        rss.save(store)
+
+        payload = {
+            "tweet": {
+                "media": {
+                    "all": [
+                        {
+                            "type": "photo",
+                            "url": "https://pbs.twimg.com/media/a.jpg",
+                            "width": 800,
+                            "height": 600,
+                        }
+                    ]
+                }
+            }
+        }
+
+        def fx_fetch(url, headers=None, limit=None, truncate=False):
+            if "api.fxtwitter.com/status/123" in url:
+                return json.dumps(payload).encode(), url, {}
+            raise AssertionError("unexpected " + url)
+
+        with mock.patch.object(rss, "fetch", side_effect=fx_fetch):
+            article = self.ok("article", pid)
+        self.assertEqual(len(article["media"]), 1)
+        self.assertEqual(article["media"][0]["url"], "https://pbs.twimg.com/media/a.jpg")
+        saved = rss.load()["posts"][0]
+        self.assertTrue(saved["mediaChecked"])
+        self.assertEqual(len(saved["media"]), 1)
+        with mock.patch.object(
+            rss, "fetch", side_effect=AssertionError("already checked")
+        ) as fetch_mock:
+            again = self.ok("article", pid)
+        self.assertEqual(fetch_mock.call_count, 0)
+        self.assertEqual(len(again["media"]), 1)
+
+    def test_old_store_without_media_versions_refreshes_x_once(self):
+        page = x_html([x_tweet("123", "First tweet")])
+        with mock.patch.object(rss, "fetch", side_effect=self.fake_x_fetch(page)):
+            self.ok("add-feed", "@DemoUser")
+        store = rss.load()
+        # Simulate a store saved before media support.
+        store.pop("xMediaVersion", None)
+        for post in store["posts"]:
+            post.pop("content", None)
+            post.pop("media", None)
+        rss.save(store)
+        media_tweet = x_tweet("123", "First tweet https://t.co/pic")
+        media_tweet["entities"] = {
+            "media": [
+                {
+                    "type": "photo",
+                    "media_url_https": "https://pbs.twimg.com/media/a.jpg",
+                    "url": "https://t.co/pic",
+                    "original_info": {"width": 640, "height": 480},
+                }
+            ]
+        }
+        second = x_html([media_tweet])
+        with mock.patch.object(rss, "fetch", side_effect=self.fake_x_fetch(second)):
+            data = self.ok("refresh")
+        self.assertEqual(len(data["posts"][0]["media"]), 1)
+        self.assertEqual(data["posts"][0]["media"][0]["url"], "https://pbs.twimg.com/media/a.jpg")
+        self.assertEqual(rss.load()["xMediaVersion"], rss.X_MEDIA_VERSION)
+
+    def test_x_media_only_gif_tweet_opens_in_reader(self):
+        tweet = x_tweet("201", "")
+        tweet["extended_entities"] = {
+            "media": [
+                {
+                    "type": "animated_gif",
+                    "media_url_https": "https://pbs.twimg.com/thumb/g.jpg",
+                    "video_info": {
+                        "aspect_ratio": [4, 3],
+                        "variants": [
+                            {
+                                "content_type": "video/mp4",
+                                "url": "https://video.twimg.com/g.gif.mp4",
+                            }
+                        ],
+                    },
+                }
+            ]
+        }
+        page = x_html([tweet])
+        with mock.patch.object(rss, "fetch", side_effect=self.fake_x_fetch(page)):
+            data = self.ok("add-feed", "@DemoUser")
+        post = data["posts"][0]
+        self.assertEqual(post["title"], "GIF")
+        self.assertEqual(post["content"], "")
+        media = post["media"]
+        self.assertEqual(len(media), 1)
+        self.assertEqual(media[0]["type"], "animated_gif")
+        self.assertEqual(media[0]["url"], "https://video.twimg.com/g.gif.mp4")
+        self.assertEqual((media[0]["width"], media[0]["height"]), (4, 3))
+        article = self.ok("article", post["id"])
+        self.assertEqual(article["engine"], "post")
+        self.assertEqual(article["content"], "")
+        self.assertEqual(len(article["media"]), 1)
+
+    def test_adding_x_account_during_cooldown_does_not_call_x(self):
+        store = rss.empty_store()
+        store["xCooldownUntil"] = rss.now_ms() + 60000
+        rss.save(store)
+        with mock.patch.object(
+            rss, "fetch", side_effect=AssertionError("should wait for cooldown")
+        ):
+            code, data = self.run_cmd("add-feed", "@DemoUser")
+        self.assertEqual(code, 1)
+        self.assertIn("rate-limiting", data["error"])
 
 
 if __name__ == "__main__":

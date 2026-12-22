@@ -43,7 +43,10 @@ QtObject {
         id: media
 
         audioOutput: AudioOutput {}
-        videoOutput: MediaData.videoOn ? engine.output : null
+        // Decode pictures only while something shows them. With the popup
+        // closed the audio carries on and the video work stops.
+        videoOutput: MediaData.videoOn && (MediaData.activePopups > 0 || MediaData.videoFullscreen)
+            ? engine.output : null
 
         onMediaStatusChanged: {
             if (mediaStatus === MediaPlayer.EndOfMedia)
