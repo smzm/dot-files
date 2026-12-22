@@ -575,14 +575,14 @@ hl.layer_rule({
 	name = "blur-quickshell-lyric-pin",
 	match = { namespace = "quickshell-lyric-pin" },
 	blur = true,
-	ignore_alpha = 0.1,
+	ignore_alpha = 0.2,
 })
 
 hl.layer_rule({
 	name = "blur-quickshell-dock",
 	match = { namespace = "quickshell-dock" },
 	blur = true,
-	ignore_alpha = 0.1,
+	ignore_alpha = 0.2,
 })
 
 -- Hyprland-run windowrule
