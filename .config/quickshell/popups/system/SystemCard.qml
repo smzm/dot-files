@@ -402,19 +402,10 @@ Rectangle {
                         radius: 2.5
                         color: Theme.accent
                         anchors.verticalCenter: parent.verticalCenter
-
-                        SequentialAnimation on opacity {
-                            running: card.active
-                            loops: Animation.Infinite
-                            NumberAnimation {
-                                from: 1; to: 0.3; duration: 900
-                                easing.type: Easing.InOutQuad
-                            }
-                            NumberAnimation {
-                                from: 0.3; to: 1; duration: 900
-                                easing.type: Easing.InOutQuad
-                            }
-                        }
+                        // Static instead of an infinite pulse: the badge is
+                        // always visible while the card is open, and a slow
+                        // opacity loop kept the whole card repainting.
+                        opacity: 0.85
                     }
 
                     Text {

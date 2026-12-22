@@ -24,11 +24,27 @@ Item {
     Behavior on c0 { ColorAnimation { duration: 500 } }
     Behavior on c1 { ColorAnimation { duration: 500 } }
 
+    // The two soft rings expand slowly. Stepping their shared phase at 20 Hz
+    // instead of animating each frame looks the same for such a slow pulse and
+    // cuts how often the card's scene graph has to redraw.
+    property real phase: 0
+
+    Timer {
+        interval: 50
+        repeat: true
+        running: root.running && !root.off && !root.busy
+        onTriggered: root.phase = (root.phase + 50 / 2600) % 1
+    }
+
     Repeater {
         model: 2
         Rectangle {
             required property int index
-            property real t: 0
+            // Ease-out expansion, matching the original OutQuad timing.
+            readonly property real t: {
+                const p = (root.phase + index * 0.5) % 1
+                return 1 - (1 - p) * (1 - p)
+            }
             anchors.centerIn: parent
             width: root.width + t * 22
             height: width
@@ -37,14 +53,6 @@ Item {
             border.width: 1.5
             border.color: Theme.alpha(root.c1, 0.5 * (1 - t))
             visible: !root.off && root.running
-            NumberAnimation on t {
-                from: 0; to: 1
-                duration: 2600
-                loops: Animation.Infinite
-                running: root.running && !root.off && !root.busy
-                easing.type: Easing.OutQuad
-            }
-            Component.onCompleted: t = index * 0.5
         }
     }
 

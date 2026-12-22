@@ -5,9 +5,8 @@ import QtQuick
 
 // Live system statistics for the System popup and the thermal state of the
 // bar icon. While the card is open one long-lived script streams a sample
-// every 1.5 s. While only the icon needs it, a tiny thermal-only read runs
-// every 30 s (a few sysfs files, no process listing, no nvidia-smi unless the
-// GPU is already awake).
+// every 2.5 s. While only the icon needs it, a tiny thermal-only read runs
+// every 60 s (a few sysfs files, no process listing, no nvidia-smi).
 Singleton {
     id: root
 
@@ -18,7 +17,7 @@ Singleton {
     // Temperatures for the bar icon, kept from either source.
     property var thermal: ({})
 
-    // Small histories for the sparklines. 40 samples ≈ one minute while open.
+    // Small histories for the sparklines. 40 samples ≈ 100 seconds while open.
     readonly property int historyLength: 40
     property var cpuHistory: []
     property var gpuHistory: []
@@ -113,12 +112,14 @@ Singleton {
     }
 
     // Card open: one process that stays alive and prints a line per sample,
-    // instead of starting Python again every second and a half.
+    // instead of starting Python again for every sample. Each sample still
+    // launches nvidia-smi, so 2.5 s keeps the dashboard readable without
+    // polling the GPU forty times a minute.
     Process {
         id: watcher
 
         running: root.active
-        command: ["python3", Quickshell.shellPath("popups/system/scripts/system-stats.py"), "--watch", "1.5"]
+        command: ["python3", Quickshell.shellPath("popups/system/scripts/system-stats.py"), "--watch", "2.5"]
         stdout: SplitParser {
             onRead: line => root.apply(line)
         }

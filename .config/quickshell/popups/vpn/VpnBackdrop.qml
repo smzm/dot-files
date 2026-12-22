@@ -37,24 +37,29 @@ Item {
     // Shared by both layers: one loop of the wave, and the highlight's place.
     property real phase: 0
     property real sheenPos: -2
+    property real cycle: 0
 
     visible: lit
     onWantedChanged: show(wanted)
     Component.onCompleted: show(wanted)
 
-    NumberAnimation on phase {
-        from: 0; to: 1
-        duration: 9000
-        loops: Animation.Infinite
+    // The slow sway and the occasional glint advance at 20 fps instead of on
+    // every compositor frame. At this speed the steps are not visible, and
+    // the flag shader only repaints a third as often.
+    Timer {
+        interval: 50
+        repeat: true
         running: root.animate && root.lit
-    }
-    SequentialAnimation {
-        loops: Animation.Infinite
-        running: root.animate && root.lit
-        PauseAnimation { duration: 3800 }
-        NumberAnimation { target: root; property: "sheenPos"; from: -0.45; to: 1.5
-                          duration: 1800; easing.type: Easing.InOutSine }
-        ScriptAction { script: root.sheenPos = -2 }
+        onTriggered: {
+            root.phase = (root.phase + 50 / 9000) % 1
+            root.cycle = (root.cycle + 50) % 5600
+            if (root.cycle > 3800) {
+                const u = (root.cycle - 3800) / 1800
+                root.sheenPos = -0.45 + 1.95 * (0.5 - 0.5 * Math.cos(Math.PI * u))
+            } else {
+                root.sheenPos = -2
+            }
+        }
     }
 
     function show(cc) {

@@ -30,7 +30,9 @@ PanelWindow {
     // While the settings button is showing, this screen's dock shows its "+"
     // tile too. Both go away together.
     onSettingsShortcutShownChanged: BarState.setEditing(modelData.name, settingsShortcutShown)
-    Component.onDestruction: BarState.setEditing(modelData.name, false)
+    Component.onDestruction: {
+        BarState.setEditing(modelData.name, false)
+    }
 
     // Track fullscreen on this monitor so the media trigger and popup can
     // yield to the fullscreen client unless the player has been pinned.

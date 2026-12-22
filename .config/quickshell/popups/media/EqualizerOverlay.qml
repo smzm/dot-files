@@ -54,15 +54,15 @@ PanelWindow {
 
     property real phase: 0
 
-    // 30 fps is smooth for these slowly moving bars. The cost is per frame,
-    // so 60 fps would use about twice as much CPU for very little gain.
+    // 20 fps is smooth for these slowly moving bars. The cost is per frame,
+    // so 60 fps would use three times as much CPU for very little gain.
     Timer {
-        interval: 33
+        interval: 50
         repeat: true
         triggeredOnStart: true
         running: root.visible && root.pill !== null
             && root.pill.playing && !root.pill.showVolume
-        onTriggered: root.phase = (root.phase + 0.033) % 10000
+        onTriggered: root.phase = (root.phase + 0.05) % 10000
     }
 
     // When pinned over fullscreen, the bar itself may be covered. Recreate

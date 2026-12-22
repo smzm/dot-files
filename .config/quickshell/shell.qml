@@ -8,6 +8,7 @@ import "popups/media"
 import "popups/pass"
 import "popups/reminders"
 import "popups/scheduler"
+import "common"
 
 ShellRoot {
     // Global media keys. Saved files played in the popup run in the shell's

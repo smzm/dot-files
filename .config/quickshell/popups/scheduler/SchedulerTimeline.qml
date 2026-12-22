@@ -774,7 +774,11 @@ Item {
 
     Timer {
         interval: 30000
-        running: true
+        // The card closes or switches tabs without unloading this page, so
+        // only tick while the timeline is actually the visible page of an
+        // open card. triggeredOnStart updates the clock immediately on open.
+        running: root.pageActive && !!root.controller && root.controller.active
+        triggeredOnStart: true
         repeat: true
         onTriggered: root.refreshNow()
     }
