@@ -1165,6 +1165,7 @@ PanelWindow {
                     label: "Close delay"
                     description: "A longer delay makes it easier to move the pointer between controls."
                     options: [
+                        { label: "150 ms", value: "150" },
                         { label: "300 ms", value: "300" },
                         { label: "500 ms", value: "500" },
                         { label: "800 ms", value: "800" }

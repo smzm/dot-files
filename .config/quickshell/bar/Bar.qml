@@ -225,6 +225,13 @@ PanelWindow {
         }
     }
 
+    // Anywhere on the bar, empty space included, keeps an open popup alive
+    // (see pointerInside). It opens nothing: only the icons do that.
+    HoverHandler {
+        id: barHover
+        parent: bar.contentItem
+    }
+
     // Make the actual window transparent
     color: "transparent"
 
@@ -572,7 +579,7 @@ PanelWindow {
     // hover region, but it is still part of the popup interaction. So is a
     // reminder that is being typed.
     readonly property bool pointerInside:
-        pointerTarget !== "" || popup.hovered || popup.bluetoothMenuOpen
+        pointerTarget !== "" || barHover.hovered || popup.hovered || popup.bluetoothMenuOpen
         || popup.holdOpen || FeedData.videoFullscreen
 
     // Hovering opens (or switches) a popup only after the pointer has rested
@@ -596,7 +603,7 @@ PanelWindow {
         }
     }
 
-    // Leaving everything closes after 500 ms, giving the cursor a brief
+    // Leaving both the popup and the bar closes after popupCloseDelay, a brief
     // grace period to cross the gap between the popup and any trigger.
     onPointerInsideChanged: {
         if (pointerInside) {

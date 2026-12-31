@@ -81,8 +81,8 @@ Singleton {
         layoutAdapter.fontSize = 13
         layoutAdapter.accentPreset = "blue"
         layoutAdapter.backgroundOpacity = 0.0
-        layoutAdapter.popupCloseDelay = 500
-        layoutAdapter.popupOpenDelay = 300
+        layoutAdapter.popupCloseDelay = 300
+        layoutAdapter.popupOpenDelay = 150
         layoutAdapter.showWorkspaces = true
         layoutAdapter.showWeather = true
         layoutAdapter.showClock = true
@@ -128,8 +128,8 @@ Singleton {
             property int fontSize: 13
             property string accentPreset: "blue"
             property real backgroundOpacity: 0.0
-            property int popupCloseDelay: 500
-            property int popupOpenDelay: 300
+            property int popupCloseDelay: 300
+            property int popupOpenDelay: 150
             property string backupDir: ""
             property var iconPositions: ({})
             property var toolOrder: []
